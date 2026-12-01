@@ -242,6 +242,7 @@ export function ClassifierExerciseCard({
   masteryMap = {},
   courseWords,
   lessonPool = UNIT_1_WORDS,
+  unlockedClassifiers = [],
   seed = 0,
   selectedOptionId,
   isCompleted,
@@ -254,8 +255,8 @@ export function ClassifierExerciseCard({
   onInspectOpenChange = null
 }) {
   const classifierData = useMemo(
-    () => buildClassifierExerciseData(item, seed),
-    [item, seed]
+    () => buildClassifierExerciseData(item, seed, unlockedClassifiers),
+    [item, seed, unlockedClassifiers]
   );
 
   // Strict Anti-Spoiler Rule: Measure Words tests grammar/classifier recall.
@@ -1814,15 +1815,24 @@ export function AdaptiveMixedSessionModal({
 
   const fallbackClassifierItems = useMemo(() => {
     const sourcePool =
-      Array.isArray(courseWords) && courseWords.length > 0 ? courseWords : lessonWordPool;
+      Array.isArray(enrichedUnlockedWords) && enrichedUnlockedWords.length > 0
+        ? enrichedUnlockedWords
+        : lessonWordPool;
     return getUnlockedClassifierItems(sourcePool);
-  }, [courseWords, lessonWordPool]);
+  }, [enrichedUnlockedWords, lessonWordPool]);
+
+  const unlockedClassifierSymbols = useMemo(
+    () => Array.from(new Set(fallbackClassifierItems.map((it) => it.classifier))),
+    [fallbackClassifierItems]
+  );
 
   const fallbackDialoguePairs = useMemo(() => {
     const sourcePool =
-      Array.isArray(courseWords) && courseWords.length > 0 ? courseWords : lessonWordPool;
+      Array.isArray(enrichedUnlockedWords) && enrichedUnlockedWords.length > 0
+        ? enrichedUnlockedWords
+        : lessonWordPool;
     return getUnlockedDialoguePairs(sourcePool);
-  }, [courseWords, lessonWordPool]);
+  }, [enrichedUnlockedWords, lessonWordPool]);
 
   const isGenerativeModality =
     currentModality === 'translation_prod' ||
@@ -3965,6 +3975,7 @@ export function AdaptiveMixedSessionModal({
                 : lessonWordPool
             }
             lessonPool={lessonWordPool}
+            unlockedClassifiers={unlockedClassifierSymbols}
             seed={stepIdx}
             selectedOptionId={classifierSelectedId}
             isCompleted={stepCompleted}

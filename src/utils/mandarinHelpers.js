@@ -2189,15 +2189,26 @@ export function buildDynamicModalityQueue(
     baseModes.push('reverse_meaning_mc');
   }
 
-  // Phase 4 Adventure Map Run 2 & Run 3 Generative Modality Integration (strictly gated on generativeReadiness)
+  const effectiveUnlockedPool =
+    Array.isArray(unlockedWordsPool) && unlockedWordsPool.length > 0
+      ? unlockedWordsPool
+      : [...normalizedSafeWords, ...(Array.isArray(pastLessonWords) ? pastLessonWords : [])];
+
+  // Phase 4 Adventure Map Run 2 & Run 3 Generative Modality Integration (strictly gated on scoped generativeReadiness)
   const isPureWritingOnly = rawBaseModes.every((m) => m === 'writing');
   const hasWritingInNode = rawBaseModes.includes('writing');
   const isMeaningOrMultiNode =
     rawBaseModes.includes('meaning_mc') ||
     rawBaseModes.includes('reverse_meaning_mc') ||
     rawBaseModes.length > 1;
+  const isGenerativeAllowedForLesson =
+    Boolean(generativeReadiness) &&
+    (lessonIndex >= 1 ||
+      (effectiveUnlockedPool.length >= 12 &&
+        (!Number.isFinite(generativeReadiness?.unlockedWordsCount) ||
+          generativeReadiness.unlockedWordsCount <= effectiveUnlockedPool.length)));
 
-  if (generativeReadiness && !isPureWritingOnly) {
+  if (isGenerativeAllowedForLesson && !isPureWritingOnly) {
     if (cleanNodeLevel === 1) {
       // Run 2: include open_cloze in Meaning Quiz, Skill Mix & Gauntlet; include contextual_writing alongside writing in Skill Mix & Gauntlet
       if (isMeaningOrMultiNode && generativeReadiness.open_cloze?.unlocked && !baseModes.includes('open_cloze')) {
@@ -2228,15 +2239,10 @@ export function buildDynamicModalityQueue(
     }
   }
 
-  const effectiveUnlockedPool =
-    Array.isArray(unlockedWordsPool) && unlockedWordsPool.length > 0
-      ? unlockedWordsPool
-      : [...normalizedSafeWords, ...(Array.isArray(pastLessonWords) ? pastLessonWords : [])];
-
   const classifierGate = getClassifierDrillUnlockStatus(effectiveUnlockedPool);
   const dialogueGate = getDialogueQaUnlockStatus(effectiveUnlockedPool);
 
-  // Strictly enforce minimum vocabulary gates if classifier_drill / dialogue_qa or generative modes were requested
+  // Strictly enforce minimum vocabulary & lesson gates for classifier_drill, dialogue_qa, and generative modes
   const GENERATIVE_GATE_KEYS = new Set([
     'translation_prod',
     'open_cloze',
@@ -2247,10 +2253,10 @@ export function buildDynamicModalityQueue(
     'micro_reading'
   ]);
   const gatedModes = baseModes.filter((m) => {
-    if (m === 'classifier_drill') return classifierGate.unlocked;
-    if (m === 'dialogue_qa') return dialogueGate.unlocked;
+    if (m === 'classifier_drill') return lessonIndex >= 1 && classifierGate.unlocked;
+    if (m === 'dialogue_qa') return lessonIndex >= 1 && dialogueGate.unlocked;
     if (GENERATIVE_GATE_KEYS.has(m)) {
-      return Boolean(generativeReadiness?.[m]?.unlocked);
+      return isGenerativeAllowedForLesson && Boolean(generativeReadiness?.[m]?.unlocked);
     }
     return true;
   });
@@ -2264,18 +2270,12 @@ export function buildDynamicModalityQueue(
 
   const classifierMatchesWord = (item, w) => {
     if (!item || !w?.hanzi) return false;
-    if (item.sourceWord?.hanzi === w.hanzi) return true;
-    return (item.matchTriggers || []).some(
-      (trig) => trig === w.hanzi || (trig.length >= 2 && w.hanzi.includes(trig))
-    );
+    return item.nounHanzi === w.hanzi || item.sourceWord?.hanzi === w.hanzi;
   };
 
   const dialogueMatchesWord = (pair, w) => {
     if (!pair || !w?.hanzi) return false;
-    if (pair.sourceWord?.hanzi === w.hanzi) return true;
-    return (pair.requiredWordGroups || []).some((grp) =>
-      grp.some((tok) => tok === w.hanzi || (tok.length >= 2 && w.hanzi.includes(tok)))
-    );
+    return pair.sourceWord?.hanzi === w.hanzi;
   };
 
   // Core modes stay bound to safeWords; never displace a target micro-group word with an unrelated global item
@@ -2349,11 +2349,14 @@ export function buildDynamicModalityQueue(
     let dialoguePair = null;
     const stepWord = word;
 
-    // On second pass of mixed nodes, inject classifier_drill / dialogue_qa in-place ONLY when it matches this exact micro-group word
-    if (isMixedMultiSkillNode && i >= totalWords) {
+    // On second pass of mixed nodes (Lesson 2+ ONLY), inject classifier_drill / dialogue_qa in-place ONLY when its noun/sourceWord is explicitly in safeWords
+    if (lessonIndex >= 1 && isMixedMultiSkillNode && i >= totalWords) {
       if (classifierGate.unlocked && !injectedCoreClassifier) {
         const matchClf = classifierGate.items.find(
-          (it) => !usedClassifierIds.has(it.id) && classifierMatchesWord(it, word)
+          (it) =>
+            !usedClassifierIds.has(it.id) &&
+            classifierMatchesWord(it, word) &&
+            (safeWordHanziSet.has(it.nounHanzi) || safeWordHanziSet.has(it.sourceWord?.hanzi))
         );
         if (matchClf) {
           chosenModality = 'classifier_drill';
@@ -2368,7 +2371,10 @@ export function buildDynamicModalityQueue(
         !injectedCoreDialogue
       ) {
         const matchQa = dialogueGate.pairs.find(
-          (p) => !usedDialogueIds.has(p.id) && dialogueMatchesWord(p, word)
+          (p) =>
+            !usedDialogueIds.has(p.id) &&
+            dialogueMatchesWord(p, word) &&
+            Boolean(p.sourceWord?.hanzi && safeWordHanziSet.has(p.sourceWord.hanzi))
         );
         if (matchQa) {
           chosenModality = 'dialogue_qa';
@@ -2379,13 +2385,18 @@ export function buildDynamicModalityQueue(
       }
     }
 
-    // Handle explicit single-mode classifier_drill / dialogue_qa requests without displacing unrelated words
+    // Handle explicit single-mode classifier_drill / dialogue_qa requests (Lesson 2+ ONLY, strictly matching safeWords)
     if (chosenModality === 'classifier_drill' && !classifierItem) {
-      const matchClf = classifierGate.items.find(
-        (it) =>
-          !usedClassifierIds.has(it.id) &&
-          (classifierMatchesWord(it, word) || safeWordHanziSet.has(it.sourceWord?.hanzi))
-      );
+      const matchClf =
+        lessonIndex >= 1
+          ? classifierGate.items.find(
+              (it) =>
+                !usedClassifierIds.has(it.id) &&
+                (classifierMatchesWord(it, word) ||
+                  safeWordHanziSet.has(it.nounHanzi) ||
+                  safeWordHanziSet.has(it.sourceWord?.hanzi))
+            )
+          : null;
       if (matchClf) {
         classifierItem = matchClf;
         usedClassifierIds.add(matchClf.id);
@@ -2393,11 +2404,15 @@ export function buildDynamicModalityQueue(
         chosenModality = cleanNodeLevel >= 1 ? 'reverse_meaning_mc' : 'meaning_mc';
       }
     } else if (chosenModality === 'dialogue_qa' && !dialoguePair) {
-      const matchQa = dialogueGate.pairs.find(
-        (p) =>
-          !usedDialogueIds.has(p.id) &&
-          (dialogueMatchesWord(p, word) || safeWordHanziSet.has(p.sourceWord?.hanzi))
-      );
+      const matchQa =
+        lessonIndex >= 1
+          ? dialogueGate.pairs.find(
+              (p) =>
+                !usedDialogueIds.has(p.id) &&
+                Boolean(p.sourceWord?.hanzi && safeWordHanziSet.has(p.sourceWord.hanzi)) &&
+                (dialogueMatchesWord(p, word) || safeWordHanziSet.has(p.sourceWord?.hanzi))
+            )
+          : null;
       if (matchQa) {
         dialoguePair = matchQa;
         usedDialogueIds.add(matchQa.id);
@@ -2438,42 +2453,6 @@ export function buildDynamicModalityQueue(
   if (cleanNodeLevel >= 2 && coreQueue.length > 2) {
     const shuffledCore = shuffleArrayWithGuarantee(coreQueue, 2);
     coreQueue.splice(0, coreQueue.length, ...shuffledCore);
-  }
-
-  // Append up to 1-2 supplemental classifier_drill / dialogue_qa steps on mixed nodes without displacing the target micro-group words
-  if (isMixedMultiSkillNode && classifierGate.unlocked && !injectedCoreClassifier && classifierGate.items.length > 0) {
-    const suppClf =
-      classifierGate.items.find((it) => !usedClassifierIds.has(it.id)) || classifierGate.items[0];
-    if (suppClf) {
-      usedClassifierIds.add(suppClf.id);
-      const suppWord = suppClf.sourceWord || normalizedSafeWords[0];
-      coreQueue.push({
-        stepId: `supp_${suppWord.id}_classifier_drill_${coreQueue.length}`,
-        word: suppWord,
-        modality: 'classifier_drill',
-        classifierItem: suppClf,
-        dialoguePair: null,
-        isPastLessonReview: false,
-        reason: `${badgeText} • ${MODALITY_META.classifier_drill?.label || 'classifier_drill'}`
-      });
-    }
-  }
-  if (isMixedMultiSkillNode && dialogueGate.unlocked && !injectedCoreDialogue && dialogueGate.pairs.length > 0) {
-    const suppQa =
-      dialogueGate.pairs.find((p) => !usedDialogueIds.has(p.id)) || dialogueGate.pairs[0];
-    if (suppQa) {
-      usedDialogueIds.add(suppQa.id);
-      const suppWord = suppQa.sourceWord || normalizedSafeWords[0];
-      coreQueue.push({
-        stepId: `supp_${suppWord.id}_dialogue_qa_${coreQueue.length}`,
-        word: suppWord,
-        modality: 'dialogue_qa',
-        classifierItem: null,
-        dialoguePair: suppQa,
-        isPastLessonReview: false,
-        reason: `${badgeText} • ${MODALITY_META.dialogue_qa?.label || 'dialogue_qa'}`
-      });
-    }
   }
 
   // Sporadic Spiral Review of Past Lessons (Strictly Excluding Writing)
@@ -3567,7 +3546,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '口',
     acceptedClassifiers: ['口'],
     nounHanzi: '人',
-    matchTriggers: ['家', '口', '家人'],
+    matchTriggers: ['人'],
     fullPhraseHanzi: '三口人',
     fullPhrasePinyin: 'sān kǒu rén',
     englishMeaning: 'a family of three people (household members)',
@@ -3629,7 +3608,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '条',
     acceptedClassifiers: ['条'],
     nounHanzi: '裤子',
-    matchTriggers: ['裤子', '裙子'],
+    matchTriggers: ['裤子'],
     fullPhraseHanzi: '一条裤子',
     fullPhrasePinyin: 'yī tiáo kùzi',
     englishMeaning: 'a pair of pants',
@@ -3654,7 +3633,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '件',
     acceptedClassifiers: ['件'],
     nounHanzi: '事情',
-    matchTriggers: ['事情', '事'],
+    matchTriggers: ['事情'],
     fullPhraseHanzi: '一件事情',
     fullPhrasePinyin: 'yī jiàn shìqing',
     englishMeaning: 'a matter / affair',
@@ -3667,7 +3646,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '家',
     acceptedClassifiers: ['家'],
     nounHanzi: '饭馆',
-    matchTriggers: ['饭馆', '饭店', '餐厅'],
+    matchTriggers: ['饭馆'],
     fullPhraseHanzi: '一家饭馆',
     fullPhrasePinyin: 'yī jiā fànguǎn',
     englishMeaning: 'a restaurant',
@@ -3765,7 +3744,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '张',
     acceptedClassifiers: ['张'],
     nounHanzi: '照片',
-    matchTriggers: ['照片', '票'],
+    matchTriggers: ['照片'],
     fullPhraseHanzi: '一张照片',
     fullPhrasePinyin: 'yī zhāng zhàopiàn',
     englishMeaning: 'a photograph',
@@ -3778,7 +3757,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '块',
     acceptedClassifiers: ['块'],
     nounHanzi: '钱',
-    matchTriggers: ['钱', '块'],
+    matchTriggers: ['钱'],
     fullPhraseHanzi: '十块钱',
     fullPhrasePinyin: 'shí kuài qián',
     englishMeaning: 'ten yuan (money)',
@@ -3803,7 +3782,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '个',
     acceptedClassifiers: ['个'],
     nounHanzi: '苹果',
-    matchTriggers: ['苹果', '水果'],
+    matchTriggers: ['苹果'],
     fullPhraseHanzi: '两个苹果',
     fullPhrasePinyin: 'liǎng gè píngguǒ',
     englishMeaning: 'two apples',
@@ -3815,7 +3794,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '个',
     acceptedClassifiers: ['个'],
     nounHanzi: '学生',
-    matchTriggers: ['学生', '同学'],
+    matchTriggers: ['学生'],
     fullPhraseHanzi: '三个学生',
     fullPhrasePinyin: 'sān gè xuésheng',
     englishMeaning: 'three students',
@@ -3827,7 +3806,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '个',
     acceptedClassifiers: ['个'],
     nounHanzi: '星期',
-    matchTriggers: ['星期', '月'],
+    matchTriggers: ['星期'],
     fullPhraseHanzi: '一个星期',
     fullPhrasePinyin: 'yī gè xīngqī',
     englishMeaning: 'one week',
@@ -3839,7 +3818,7 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
     classifier: '个',
     acceptedClassifiers: ['个'],
     nounHanzi: '杯子',
-    matchTriggers: ['杯子', '东西', '电脑', '名字'],
+    matchTriggers: ['杯子'],
     fullPhraseHanzi: '一个杯子',
     fullPhrasePinyin: 'yī gè bēizi',
     englishMeaning: 'a cup / mug (the object itself)',
@@ -3849,33 +3828,39 @@ export const ATTESTED_CLASSIFIER_PHRASES = [
 
 /**
  * Matches attested [Number + Classifier + Noun] phrases from the learner's unlocked vocabulary.
+ * Strictly requires BOTH exact `phrase.nounHanzi` AND `phrase.classifier` to be present in `unlockedWords`.
  */
 export function getUnlockedClassifierItems(unlockedWords = []) {
   const safePool = Array.isArray(unlockedWords) ? unlockedWords : [];
   if (safePool.length === 0) return [];
 
-  const findMatchingWord = (triggers = []) => {
-    for (const trig of triggers) {
-      const exact = safePool.find((w) => w && w.hanzi === trig);
-      if (exact) return exact;
+  const unlockedHanziMap = new Map();
+  const unlockedCharSet = new Set();
+
+  safePool.forEach((w) => {
+    if (!w || typeof w.hanzi !== 'string') return;
+    const h = w.hanzi.trim();
+    if (!h) return;
+    if (!unlockedHanziMap.has(h)) {
+      unlockedHanziMap.set(h, w);
     }
-    for (const trig of triggers) {
-      if (trig.length >= 2) {
-        const contained = safePool.find(
-          (w) => w && typeof w.hanzi === 'string' && w.hanzi.includes(trig)
-        );
-        if (contained) return contained;
-      }
+    for (const ch of Array.from(h)) {
+      unlockedCharSet.add(ch);
     }
-    return null;
-  };
+  });
 
   const matched = [];
   const seenIds = new Set();
 
   ATTESTED_CLASSIFIER_PHRASES.forEach((phrase) => {
-    const matchedWord = findMatchingWord(phrase.matchTriggers);
-    if (matchedWord && !seenIds.has(phrase.id)) {
+    const matchedWord = unlockedHanziMap.get(phrase.nounHanzi) || null;
+    if (!matchedWord) return;
+
+    const hasClassifier =
+      unlockedHanziMap.has(phrase.classifier) || unlockedCharSet.has(phrase.classifier);
+    if (!hasClassifier) return;
+
+    if (!seenIds.has(phrase.id)) {
       seenIds.add(phrase.id);
       matched.push({
         ...phrase,
@@ -3907,7 +3892,7 @@ export function getClassifierDrillUnlockStatus(unlockedWords = []) {
   };
 }
 
-export function buildClassifierExerciseData(classifierItem, seed = 0) {
+export function buildClassifierExerciseData(classifierItem, seed = 0, unlockedClassifiers = []) {
   const item = classifierItem || {
     ...ATTESTED_CLASSIFIER_PHRASES[0],
     blankPhraseHanzi: `${ATTESTED_CLASSIFIER_PHRASES[0].numberHanzi} [ ___ ] ${ATTESTED_CLASSIFIER_PHRASES[0].nounHanzi}`,
@@ -3915,11 +3900,34 @@ export function buildClassifierExerciseData(classifierItem, seed = 0) {
   };
   const accepted = new Set(item.acceptedClassifiers || [item.classifier]);
   const allClassifiers = Object.keys(HSK1_CLASSIFIER_CATALOG);
-  const distractorPool = allClassifiers.filter((clf) => !accepted.has(clf));
+  const validUnlockedPool = Array.from(
+    new Set(
+      (Array.isArray(unlockedClassifiers) ? unlockedClassifiers : []).filter(
+        (clf) => typeof clf === 'string' && HSK1_CLASSIFIER_CATALOG[clf] && !accepted.has(clf)
+      )
+    )
+  );
+  const fallbackPool = allClassifiers.filter((clf) => !accepted.has(clf));
+  const primaryPool = validUnlockedPool.length >= 3 ? validUnlockedPool : fallbackPool;
 
   const chosenDistractors = [];
-  for (let i = 0; i < distractorPool.length && chosenDistractors.length < 3; i++) {
-    const pick = distractorPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % distractorPool.length];
+  if (validUnlockedPool.length > 0 && validUnlockedPool.length < 3) {
+    validUnlockedPool.forEach((clf) => {
+      if (chosenDistractors.length < 3 && !chosenDistractors.includes(clf)) {
+        chosenDistractors.push(clf);
+      }
+    });
+  }
+  for (let i = 0; i < primaryPool.length && chosenDistractors.length < 3; i++) {
+    const pick =
+      primaryPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % primaryPool.length];
+    if (!chosenDistractors.includes(pick)) {
+      chosenDistractors.push(pick);
+    }
+  }
+  for (let i = 0; i < fallbackPool.length && chosenDistractors.length < 3; i++) {
+    const pick =
+      fallbackPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % fallbackPool.length];
     if (!chosenDistractors.includes(pick)) {
       chosenDistractors.push(pick);
     }

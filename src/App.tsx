@@ -43,6 +43,7 @@ import {
   normalizeWordEntry,
   computeUnlockedWordsPool,
   buildDynamicModalityQueue,
+  partitionLessonWordsIntoChunks,
   buildProportionalUnitNodes,
   collectPastLessonWords,
   getWordMasteryLevel,
@@ -1147,6 +1148,59 @@ export default function App() {
     };
     const currentNodeLevel = getNodeCompletionLevel(currentLessonProg, stage.id);
 
+    // Compute strictly scoped vocabulary up to the current node in activeCourse ONLY
+    const scopedMap = new window.Map<string, any>();
+    const registerScopedWord = (w: any, idx: number) => {
+      if (!w) return;
+      const norm = normalizeWordEntry(w, idx);
+      if (norm.hanzi && !scopedMap.has(norm.hanzi)) {
+        scopedMap.set(norm.hanzi, norm);
+      }
+    };
+
+    const courseLessons = Array.isArray(activeCourse?.lessons) ? activeCourse.lessons : [];
+    for (let li = 0; li < activeLessonIndex; li++) {
+      const pastLesson = courseLessons[li];
+      if (pastLesson && Array.isArray(pastLesson.words)) {
+        pastLesson.words.forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+      }
+    }
+
+    const lessonChunks = partitionLessonWordsIntoChunks(activeWords);
+    const rawChunkIndex =
+      typeof stage?.chunkIndex === 'number' && Number.isFinite(stage.chunkIndex)
+        ? Math.floor(stage.chunkIndex)
+        : null;
+    if (rawChunkIndex !== null && rawChunkIndex >= 0 && lessonChunks.length > 0) {
+      const maxChunkIdx = Math.min(rawChunkIndex, lessonChunks.length - 1);
+      for (let ci = 0; ci <= maxChunkIdx; ci++) {
+        (lessonChunks[ci] || []).forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+      }
+    } else {
+      targetWords.forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+    }
+    targetWords.forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+
+    const nodeScopedWords = Array.from(scopedMap.values());
+    const scopedEnrichedPool = (() => {
+      try {
+        return enrichWordsCollection(
+          nodeScopedWords,
+          progress.wordLinguisticOverrides,
+          progress.wordPriorityOverrides
+        );
+      } catch {
+        return nodeScopedWords;
+      }
+    })();
+    const scopedGenerativeReadiness = (() => {
+      try {
+        return getGenerativeEngineReadiness(scopedEnrichedPool);
+      } catch {
+        return createLockedGenerativeReadiness(scopedEnrichedPool.length);
+      }
+    })();
+
     // Run 2+ adds +1 past-lesson review item to non-writing nodes (strictly excluding writing)
     const enrichedPastLessonWords = pastLessonWords.map((pw: any) =>
       enrichWordEntry(pw, progress.wordLinguisticOverrides, progress.wordPriorityOverrides)
@@ -1181,13 +1235,14 @@ export default function App() {
           activeLessonIndex,
           enrichedPastLessonWords,
           currentNodeLevel,
-          enrichedUnlockedWords,
-          generativeReadiness
+          scopedEnrichedPool,
+          scopedGenerativeReadiness
         );
         setActiveModal({
           type: 'mixed_session',
           stageId: stage.id,
           nodeLevel: currentNodeLevel,
+          scopedUnlockedWords: scopedEnrichedPool,
           sessionConfig: {
             title: stage.title,
             badgeText: stage.badgeText,
@@ -1262,13 +1317,14 @@ export default function App() {
         activeLessonIndex,
         enrichedPastLessonWords,
         currentNodeLevel,
-        enrichedUnlockedWords,
-        generativeReadiness
+        scopedEnrichedPool,
+        scopedGenerativeReadiness
       );
       setActiveModal({
         type: 'mixed_session',
         stageId: stage.id,
         nodeLevel: currentNodeLevel,
+        scopedUnlockedWords: scopedEnrichedPool,
         sessionConfig: {
           title: stage.title,
           badgeText: stage.badgeText,
@@ -2835,7 +2891,7 @@ export default function App() {
           <AdaptiveMixedSessionModal
             sessionConfig={activeModal.sessionConfig}
             courseWords={allUniqueWordsArray}
-            enrichedUnlockedWords={enrichedUnlockedWords}
+            enrichedUnlockedWords={activeModal.scopedUnlockedWords || enrichedUnlockedWords}
             progress={progress}
             wordNotes={progress.wordNotes}
             onSaveWordNote={handleSaveWordNote}
