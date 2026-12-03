@@ -18,8 +18,8 @@
     -webkit-tap-highlight-color: transparent;
     letter-spacing: 0em;
     background-image:
-      linear-gradient(rgba(30, 41, 59, 0.35) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(30, 41, 59, 0.35) 1px, transparent 1px);
+      linear-gradient(rgba(30, 41, 59, 0.22) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(30, 41, 59, 0.22) 1px, transparent 1px);
     background-size: 16px 16px;
   }
 }
@@ -71,12 +71,16 @@
   box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.08), 0 4px 0 #020617;
 }
 
-/* Global 16-bit RPG sharp-cornered dialogue box overrides for cards & containers */
+/* Global 16-bit RPG sharp 2px square corners across cards & inner containers */
 #root .rounded-3xl,
 #root .rounded-2xl,
 #root .rounded-xl,
 #root .rounded-lg {
   border-radius: 2px !important;
+}
+
+/* Heavy 2px pixel bezel + hard pixel drop shadow restricted to primary outer cards */
+#root .rounded-3xl:not(.game-btn-3d) {
   border-width: 2px;
   box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.07), 0 4px 0 #020617;
 }

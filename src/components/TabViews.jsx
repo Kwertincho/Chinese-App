@@ -19,6 +19,7 @@ import {
   Headphones,
   Mic,
   Volume2,
+  VolumeX,
   Upload,
   Download,
   Plus,
@@ -38,10 +39,8 @@ import {
   AlertTriangle,
   FlaskConical,
   ScrollText,
-  Pencil,
   Tag,
-  LayoutGrid,
-  Compass
+  LayoutGrid
 } from 'lucide-react';
 import {
   soundFX,
@@ -76,7 +75,6 @@ import {
   formatTotalStudyTime,
   formatTodayStudyTime,
   getWordSkillTelemetry,
-  partitionLessonWordsIntoChunks,
   buildProportionalUnitNodes,
   getNodeCompletionLevel,
   computeNodeLevelXpMultiplier,
@@ -100,7 +98,6 @@ import {
 } from '../utils/mandarinHelpers.js';
 import { getMasterLexiconMap } from '../engine/linguisticDataLoader.js';
 import {
-  MandarinAudioControls,
   CharacterInspectModal,
   MasterySegmentedBar,
   PixelFlameSprite,
@@ -136,13 +133,14 @@ export function ProgressionMapView({
   onSelectCourseAndLesson,
   speakMandarin,
   onSelectStageNode,
-  onOpenLibraryImporter,
-  onOpenModesGuide
+  onOpenLibraryImporter
 }) {
   const [selectedStagePreview, setSelectedStagePreview] = useState(null);
   const [courseBandFilter, setCourseBandFilter] = useState('all');
   const [lessonPage, setLessonPage] = useState(0);
+  const [isCourseSelectorOpen, setIsCourseSelectorOpen] = useState(false);
   const [isGrammarDrawerOpen, setIsGrammarDrawerOpen] = useState(false);
+  const [isUnitWordsOpen, setIsUnitWordsOpen] = useState(false);
 
   const filteredMapCourses = useMemo(
     () =>
@@ -259,10 +257,6 @@ export function ProgressionMapView({
     () => buildProportionalUnitNodes(activeWords),
     [activeWords]
   );
-  const totalChunksCount = useMemo(
-    () => partitionLessonWordsIntoChunks(activeWords).length,
-    [activeWords]
-  );
 
   const getNodeHorizontalPercent = (idx, total) => {
     if (idx === total - 1) return 50;
@@ -278,289 +272,242 @@ export function ProgressionMapView({
 
   return (
     <div className="p-4 space-y-4">
-      {/* Course & Lesson Selector Card */}
-      <div className="rounded-2xl bg-slate-800/90 border border-slate-700/80 p-3.5 space-y-2.5 shadow-lg">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-400">
-            Adventure World &amp; Unit Selector
-          </span>
-          <div className="flex items-center gap-2">
-            {onOpenModesGuide && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playPop();
-                  onOpenModesGuide();
-                }}
-                className="text-[11px] font-bold text-amber-300 hover:text-amber-200 flex items-center gap-1"
-              >
-                <Compass className="w-3 h-3" />
-                <span>Modes Guide</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onOpenLibraryImporter}
-              className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1"
-            >
-              <Upload className="w-3 h-3" />
-              <span>+ Import HSK / JSON</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Refined HSK Band Filter Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          {COURSE_HSK_FILTER_PILLS.map((pill) => {
-            const count = (Array.isArray(courses) ? courses : []).filter((c) =>
-              matchesCourseHskFilter(c, pill.id)
-            ).length;
-            const isSelected = courseBandFilter === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => {
-                  soundFX.playPop();
-                  setCourseBandFilter(pill.id);
-                  const matching = sortCoursesCanonically(
-                    (Array.isArray(courses) ? courses : []).filter((c) =>
-                      matchesCourseHskFilter(c, pill.id)
-                    )
-                  );
-                  if (matching.length > 0 && !matching.some((c) => c.id === activeCourse.id)) {
-                    onSelectCourseAndLesson(matching[0].id, null);
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-xl text-[10px] font-black shrink-0 border transition-all flex items-center gap-1 ${
-                  isSelected
-                    ? 'bg-rose-600 text-white border-rose-400 shadow'
-                    : count === 0
-                    ? 'bg-slate-950/60 text-slate-600 border-slate-800/80'
-                    : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
-                }`}
-              >
-                <span>{pill.label}</span>
-                <span
-                  className={`text-[9px] px-1 rounded ${
-                    isSelected ? 'bg-rose-800/70 text-rose-100' : 'bg-slate-900 text-slate-400'
-                  }`}
-                >
-                  {count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2">
-          <div className="relative">
-            <select
-              value={
-                filteredMapCourses.some((c) => c.id === activeCourse.id)
-                  ? activeCourse.id
-                  : filteredMapCourses[0]?.id || ''
-              }
-              disabled={filteredMapCourses.length === 0}
-              onChange={(e) => {
-                if (e.target.value) {
-                  onSelectCourseAndLesson(e.target.value, null);
-                }
-              }}
-              className="w-full appearance-none bg-slate-950 border border-slate-700 focus:border-rose-500 disabled:opacity-60 rounded-xl px-3.5 py-2.5 pr-8 text-xs font-extrabold text-white outline-none"
-            >
-              {filteredMapCourses.length > 0 ? (
-                filteredMapCourses.map((course) => (
-                  <option key={course.id} value={course.id}>
-                    {course.courseName} ({course.lessons?.length || 1} Unit
-                    {(course.lessons?.length || 1) > 1 ? 's' : ''})
-                  </option>
-                ))
-              ) : (
-                <option value="">No courses in this HSK band yet</option>
-              )}
-            </select>
-            <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          </div>
-
-          <div className="rounded-[2px] bg-slate-950/90 border border-slate-800 px-3 py-1.5 flex items-center justify-between gap-2">
-            <span className="text-[10px] font-black uppercase text-amber-400 shrink-0">
-              Active Course:
+      {/* Collapsible 1-Line Course & Unit Selector */}
+      <div className="rounded-2xl bg-slate-800/90 border border-slate-700/80 shadow-lg overflow-hidden">
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.playPop();
+            setIsCourseSelectorOpen((prev) => !prev);
+          }}
+          aria-expanded={isCourseSelectorOpen}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <div className="min-w-0 flex-1 flex items-center gap-1.5">
+            <span className="text-xs font-extrabold text-amber-300 truncate shrink min-w-0 max-w-[48%]">
+              {activeCourse.courseName}
             </span>
-            <ScrollingText
-              text={`${activeCourse.courseName} — ${activeLesson.title} (${activeWords.length} Words)`}
-              className="text-xs font-extrabold text-slate-200 flex-1"
+            <span className="text-slate-500 text-xs font-black shrink-0">•</span>
+            <span className="font-hanzi text-xs font-extrabold text-white truncate flex-1 min-w-0">
+              {activeLesson.title}
+            </span>
+          </div>
+          <div className="flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-sky-300 shrink-0">
+            <span>Change</span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                isCourseSelectorOpen ? 'rotate-180' : ''
+              }`}
             />
           </div>
+        </button>
 
-          {activeCourseLessons.length > 1 && (
-            <div className="space-y-2 pt-0.5">
-              {shouldPaginateLessons && (
-                <div className="flex items-center justify-between gap-1.5 flex-wrap rounded-xl bg-slate-950/90 border border-slate-800 px-2.5 py-1.5">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={safeLessonPage <= 0}
-                      onClick={() => {
-                        soundFX.playPop();
-                        setLessonPage((p) => Math.max(0, p - 1));
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
-                    >
-                      <ChevronLeft className="w-3 h-3" />
-                      <span>Prev</span>
-                    </button>
-                    <span className="text-[10px] font-extrabold text-slate-300 px-1.5 tabular-nums">
-                      Units {pageStartIndex + 1}–
-                      {Math.min(pageStartIndex + MAP_UNITS_PER_PAGE, activeCourseLessons.length)}{' '}
-                      of {activeCourseLessons.length}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={safeLessonPage >= totalLessonPages - 1}
-                      onClick={() => {
-                        soundFX.playPop();
-                        setLessonPage((p) => Math.min(totalLessonPages - 1, p + 1));
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
-                    >
-                      <span>Next</span>
-                      <ChevronRight className="w-3 h-3" />
-                    </button>
-                  </div>
+        {isCourseSelectorOpen && (
+          <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-700/70 space-y-2.5 bg-slate-900/60">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-rose-400">
+                Course &amp; Unit Selector
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsCourseSelectorOpen(false);
+                  onOpenLibraryImporter();
+                }}
+                className="text-[11px] font-bold text-sky-400 hover:text-sky-300 flex items-center gap-1"
+              >
+                <Upload className="w-3 h-3" />
+                <span>+ Import HSK / JSON</span>
+              </button>
+            </div>
+
+            {/* HSK Band Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {COURSE_HSK_FILTER_PILLS.map((pill) => {
+                const count = (Array.isArray(courses) ? courses : []).filter((c) =>
+                  matchesCourseHskFilter(c, pill.id)
+                ).length;
+                const isSelected = courseBandFilter === pill.id;
+                return (
                   <button
+                    key={pill.id}
                     type="button"
                     onClick={() => {
                       soundFX.playPop();
-                      const targetLesson = activeCourseLessons[firstIncompleteLessonIndex];
-                      setLessonPage(Math.floor(firstIncompleteLessonIndex / MAP_UNITS_PER_PAGE));
-                      if (targetLesson?.id && targetLesson.id !== activeLesson.id) {
-                        onSelectCourseAndLesson(activeCourse.id, targetLesson.id);
+                      setCourseBandFilter(pill.id);
+                      const matching = sortCoursesCanonically(
+                        (Array.isArray(courses) ? courses : []).filter((c) =>
+                          matchesCourseHskFilter(c, pill.id)
+                        )
+                      );
+                      if (matching.length > 0 && !matching.some((c) => c.id === activeCourse.id)) {
+                        onSelectCourseAndLesson(matching[0].id, null);
                       }
                     }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[10px] font-black text-amber-200"
+                    className={`px-2.5 py-1 rounded-xl text-[10px] font-black shrink-0 border transition-all flex items-center gap-1 ${
+                      isSelected
+                        ? 'bg-rose-600 text-white border-rose-400 shadow'
+                        : count === 0
+                        ? 'bg-slate-950/60 text-slate-600 border-slate-800/80'
+                        : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-600'
+                    }`}
                   >
-                    Jump to Current
-                  </button>
-                </div>
-              )}
-
-              <div
-                className={
-                  shouldPaginateLessons
-                    ? 'grid grid-cols-2 sm:grid-cols-3 gap-1.5'
-                    : 'flex items-center gap-1.5 overflow-x-auto pb-1'
-                }
-              >
-                {visibleMapLessons.map((lesson) => {
-                  const isSelected = lesson.id === activeLesson.id;
-                  const isCompleted = isCourseLessonCompleted(lesson);
-                  const wordCount = lesson.words?.length || 0;
-                  return (
-                    <button
-                      key={lesson.id}
-                      type="button"
-                      onClick={() => onSelectCourseAndLesson(activeCourse.id, lesson.id)}
-                      className={`game-btn-3d px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
-                        shouldPaginateLessons ? 'w-full min-w-0' : 'shrink-0 max-w-[210px]'
-                      } ${
-                        isSelected
-                          ? 'bg-rose-600 text-white border-rose-400 shadow'
-                          : isCompleted
-                          ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40 hover:border-emerald-400'
-                          : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                    <span>{pill.label}</span>
+                    <span
+                      className={`text-[9px] px-1 rounded ${
+                        isSelected ? 'bg-rose-800/70 text-rose-100' : 'bg-slate-900 text-slate-400'
                       }`}
                     >
-                      {isCompleted && (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
-                      )}
-                      <ScrollingText text={`${lesson.title} (${wordCount}w)`} className="flex-1" />
-                    </button>
-                  );
-                })}
-              </div>
-
-              {shouldPaginateLessons && (
-                <div className="flex items-center justify-between gap-1.5 flex-wrap rounded-xl bg-slate-950/90 border border-slate-800 px-2.5 py-1.5">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={safeLessonPage <= 0}
-                      onClick={() => {
-                        soundFX.playPop();
-                        setLessonPage((p) => Math.max(0, p - 1));
-                      }}
-                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
-                    >
-                      <ChevronLeft className="w-3 h-3" />
-                      <span>Prev</span>
-                    </button>
-                    <span className="text-[10px] font-extrabold text-slate-300 px-1.5 tabular-nums">
-                      Units {pageStartIndex + 1}–
-                      {Math.min(pageStartIndex + MAP_UNITS_PER_PAGE, activeCourseLessons.length)}{' '}
-                      of {activeCourseLessons.length}
+                      {count}
                     </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Course Dropdown */}
+            <div className="relative">
+              <select
+                value={
+                  filteredMapCourses.some((c) => c.id === activeCourse.id)
+                    ? activeCourse.id
+                    : filteredMapCourses[0]?.id || ''
+                }
+                disabled={filteredMapCourses.length === 0}
+                onChange={(e) => {
+                  if (e.target.value) {
+                    onSelectCourseAndLesson(e.target.value, null);
+                  }
+                }}
+                className="w-full appearance-none bg-slate-950 border border-slate-700 focus:border-rose-500 disabled:opacity-60 rounded-xl px-3.5 py-2.5 pr-8 text-xs font-extrabold text-white outline-none"
+              >
+                {filteredMapCourses.length > 0 ? (
+                  filteredMapCourses.map((course) => (
+                    <option key={course.id} value={course.id}>
+                      {course.courseName} ({course.lessons?.length || 1} Unit
+                      {(course.lessons?.length || 1) > 1 ? 's' : ''})
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No courses in this HSK band yet</option>
+                )}
+              </select>
+              <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            </div>
+
+            {/* Lesson Chips & Pagination */}
+            {activeCourseLessons.length > 1 && (
+              <div className="space-y-2 pt-0.5">
+                {shouldPaginateLessons && (
+                  <div className="flex items-center justify-between gap-1.5 flex-wrap rounded-xl bg-slate-950/90 border border-slate-800 px-2.5 py-1.5">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={safeLessonPage <= 0}
+                        onClick={() => {
+                          soundFX.playPop();
+                          setLessonPage((p) => Math.max(0, p - 1));
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
+                      >
+                        <ChevronLeft className="w-3 h-3" />
+                        <span>Prev</span>
+                      </button>
+                      <span className="text-[10px] font-extrabold text-slate-300 px-1.5 tabular-nums">
+                        Units {pageStartIndex + 1}–
+                        {Math.min(pageStartIndex + MAP_UNITS_PER_PAGE, activeCourseLessons.length)}{' '}
+                        of {activeCourseLessons.length}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeLessonPage >= totalLessonPages - 1}
+                        onClick={() => {
+                          soundFX.playPop();
+                          setLessonPage((p) => Math.min(totalLessonPages - 1, p + 1));
+                        }}
+                        className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="w-3 h-3" />
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      disabled={safeLessonPage >= totalLessonPages - 1}
                       onClick={() => {
                         soundFX.playPop();
-                        setLessonPage((p) => Math.min(totalLessonPages - 1, p + 1));
+                        const targetLesson = activeCourseLessons[firstIncompleteLessonIndex];
+                        setLessonPage(Math.floor(firstIncompleteLessonIndex / MAP_UNITS_PER_PAGE));
+                        if (targetLesson?.id && targetLesson.id !== activeLesson.id) {
+                          onSelectCourseAndLesson(activeCourse.id, targetLesson.id);
+                        }
+                        setIsCourseSelectorOpen(false);
                       }}
-                      className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-700 text-[10px] font-black text-slate-200 inline-flex items-center gap-0.5"
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[10px] font-black text-amber-200"
                     >
-                      <span>Next</span>
-                      <ChevronRight className="w-3 h-3" />
+                      Jump to Current
                     </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.playPop();
-                      const targetLesson = activeCourseLessons[firstIncompleteLessonIndex];
-                      setLessonPage(Math.floor(firstIncompleteLessonIndex / MAP_UNITS_PER_PAGE));
-                      if (targetLesson?.id && targetLesson.id !== activeLesson.id) {
-                        onSelectCourseAndLesson(activeCourse.id, targetLesson.id);
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[10px] font-black text-amber-200"
-                  >
-                    Jump to Current
-                  </button>
+                )}
+
+                <div
+                  className={
+                    shouldPaginateLessons
+                      ? 'grid grid-cols-2 sm:grid-cols-3 gap-1.5'
+                      : 'flex items-center gap-1.5 overflow-x-auto pb-1'
+                  }
+                >
+                  {visibleMapLessons.map((lesson) => {
+                    const isSelected = lesson.id === activeLesson.id;
+                    const isCompleted = isCourseLessonCompleted(lesson);
+                    const wordCount = lesson.words?.length || 0;
+                    return (
+                      <button
+                        key={lesson.id}
+                        type="button"
+                        onClick={() => {
+                          soundFX.playPop();
+                          onSelectCourseAndLesson(activeCourse.id, lesson.id);
+                          setIsCourseSelectorOpen(false);
+                        }}
+                        className={`game-btn-3d px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                          shouldPaginateLessons ? 'w-full min-w-0' : 'shrink-0 max-w-[210px]'
+                        } ${
+                          isSelected
+                            ? 'bg-rose-600 text-white border-rose-400 shadow'
+                            : isCompleted
+                            ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40 hover:border-emerald-400'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        {isCompleted && (
+                          <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                        )}
+                        <ScrollingText text={`${lesson.title} (${wordCount}w)`} className="flex-1" />
+                      </button>
+                    );
+                  })}
                 </div>
-              )}
-            </div>
-          )}
-        </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Active Unit Adventure World Banner */}
-      <div className="rounded-[2px] bg-gradient-to-br from-rose-700 via-red-800 to-amber-800 border-2 border-amber-400 p-4 relative overflow-hidden">
-        <div className="flex items-center justify-between gap-2 relative z-10 flex-wrap">
-          <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-[2px] bg-slate-950/80 text-amber-300 border-2 border-amber-400/50">
-            Proportional Path • {totalChunksCount} Chunk{totalChunksCount === 1 ? '' : 's'} ({activeWords.length} Words)
-          </span>
-          <span className="font-pixel-header text-[9px] text-amber-200 flex items-center gap-1.5 bg-slate-950/80 px-2.5 py-1 rounded-[2px] border-2 border-amber-400/50">
+      {/* Active Unit Adventure World Banner (Compact) */}
+      <div className="rounded-[2px] bg-gradient-to-br from-rose-700 via-red-800 to-amber-800 border-2 border-amber-400 px-4 py-3 relative overflow-hidden">
+        <div className="flex items-center justify-between gap-2.5 relative z-10">
+          <ScrollingText
+            text={activeLesson.title}
+            className="font-hanzi text-lg font-black text-white flex-1 min-w-0"
+          />
+          <span className="font-pixel-header text-[9px] text-amber-200 flex items-center gap-1.5 bg-slate-950/80 px-2.5 py-1 rounded-[2px] border-2 border-amber-400/50 shrink-0">
             <PixelCrownSprite className="w-3.5 h-3.5" />
             <span>
               {currentLessonProg.completedStages.filter((id) => id <= stagesList.length).length}/
               {stagesList.length} Stages
             </span>
           </span>
-        </div>
-        <div className="mt-2 relative z-10">
-          <ScrollingText
-            text={activeLesson.title}
-            className="font-hanzi text-lg font-black text-white"
-          />
-        </div>
-        <div className="mt-0.5 relative z-10">
-          <ScrollingText
-            text={`Discovery → Meaning Quiz → Calligraphy → Skill Mix${
-              activeWords.length >= 6 ? ' → Context Gauntlet' : ''
-            } → Unit Boss Battle`}
-            className="text-[11px] text-rose-100/95 font-semibold"
-          />
         </div>
       </div>
 
@@ -743,15 +690,6 @@ export function ProgressionMapView({
                 ? 'bg-sky-500/20 text-sky-300 border-sky-400/70'
                 : 'bg-slate-950 text-slate-300 border-slate-600';
 
-            const categoryBadgeStyle =
-              stage.nodeCategory === 'gauntlet'
-                ? 'bg-fuchsia-500/25 border-fuchsia-400/60 text-fuchsia-200'
-                : stage.nodeCategory === 'mix'
-                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                : stage.nodeCategory === 'boss'
-                ? 'bg-purple-500/25 border-purple-400/50 text-purple-200'
-                : 'bg-sky-500/20 border-sky-400/40 text-sky-200';
-
             return (
               <div
                 key={stage.id}
@@ -838,37 +776,30 @@ export function ProgressionMapView({
                   )}
                 </div>
 
-                {/* Node Title, 3-Level Pixel Sub-Badge & Category Badge */}
-                <div className="mt-1 flex flex-col items-center gap-0.5">
-                  <div className="flex items-center justify-center gap-1">
-                    <span
-                      className={`text-[11px] font-black px-2 py-0.5 rounded-[2px] border whitespace-nowrap ${
-                        isMaxed
-                          ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
-                          : nodeLevel === 2
-                          ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
-                          : nodeLevel === 1
-                          ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
-                          : isCurrent
-                          ? 'bg-rose-500/20 border-rose-400/50 text-white'
-                          : 'bg-slate-900/90 border-slate-800 text-slate-400'
-                      }`}
-                    >
-                      {stage.shortTitle}
-                    </span>
-                    {isUnlocked && (
-                      <span
-                        className={`font-pixel-header text-[8px] px-1.5 py-0.5 rounded-[2px] border whitespace-nowrap ${levelSubBadgeClass}`}
-                      >
-                        {levelSubBadgeText}
-                      </span>
-                    )}
-                  </div>
+                {/* Node Title & 3-Level Pixel Sub-Badge */}
+                <div className="mt-1 flex items-center justify-center gap-1">
                   <span
-                    className={`text-[9px] font-black uppercase tracking-wider px-2 py-0.2 rounded-[2px] border whitespace-nowrap ${categoryBadgeStyle}`}
+                    className={`text-[11px] font-black px-2 py-0.5 rounded-[2px] border whitespace-nowrap ${
+                      isMaxed
+                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                        : nodeLevel === 2
+                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                        : nodeLevel === 1
+                        ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                        : isCurrent
+                        ? 'bg-rose-500/20 border-rose-400/50 text-white'
+                        : 'bg-slate-900/90 border-slate-800 text-slate-400'
+                    }`}
                   >
-                    {stage.badgeText}
+                    {stage.shortTitle}
                   </span>
+                  {isUnlocked && (
+                    <span
+                      className={`font-pixel-header text-[8px] px-1.5 py-0.5 rounded-[2px] border whitespace-nowrap ${levelSubBadgeClass}`}
+                    >
+                      {levelSubBadgeText}
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -970,41 +901,68 @@ export function ProgressionMapView({
         })()}
       </div>
 
-      {/* Character Mastery Strip */}
-      <div className="rounded-2xl bg-slate-800/75 border border-slate-700/80 p-3.5 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
-            Unit Vocabulary Mastery (Lv 0–10)
+      {/* Collapsible Unit Vocabulary Drawer */}
+      <div className="rounded-2xl bg-slate-800/75 border border-slate-700/80 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.playPop();
+            setIsUnitWordsOpen((prev) => !prev);
+          }}
+          aria-expanded={isUnitWordsOpen}
+          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800/90 transition-colors cursor-pointer"
+        >
+          <span className="text-xs font-extrabold text-slate-200 flex items-center gap-1.5">
+            <BookOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Unit Words ({activeWords.length})</span>
           </span>
-          <span className="text-[11px] font-bold text-emerald-400">Tap Card for Audio</span>
-        </div>
-        <div className="grid grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-0.5">
-          {activeWords.map((word) => {
-            const level = getWordMasteryLevel(progress.mastery, word);
-            return (
-              <div
-                key={word.id}
-                onClick={() => {
-                  soundFX.playPop();
-                  speakMandarin(word.hanzi, progress.preferredSpeed);
-                }}
-                className="game-btn-3d cursor-pointer rounded-2xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 p-2.5 text-center transition-all flex flex-col justify-between"
-              >
-                <div className="font-clarity min-w-0">
-                  <div className="font-hanzi text-lg font-black text-white truncate">{word.hanzi}</div>
-                  <div className="font-clarity text-sm font-extrabold text-rose-400 truncate">{word.pinyin}</div>
-                  <ScrollingText
-                    text={(word.meaning || word.english).split(/[/;]/)[0]}
-                    className="font-clarity text-xs text-slate-300 mt-0.5"
-                  />
-                </div>
-                <div className="mt-2 pt-1.5 border-t border-slate-800/80">
-                  <MasterySegmentedBar level={level} compact={true} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="text-[10px] font-bold text-emerald-400">
+              {isUnitWordsOpen ? 'Tap Card for Audio' : 'View Mastery'}
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                isUnitWordsOpen ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
+
+        {isUnitWordsOpen && (
+          <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-700/70">
+            <div className="grid grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-0.5">
+              {activeWords.map((word) => {
+                const level = getWordMasteryLevel(progress.mastery, word);
+                return (
+                  <div
+                    key={word.id}
+                    onClick={() => {
+                      soundFX.playPop();
+                      speakMandarin(word.hanzi, progress.preferredSpeed);
+                    }}
+                    className="game-btn-3d cursor-pointer rounded-2xl bg-slate-900/90 hover:bg-slate-900 border border-slate-800 p-2.5 text-center transition-all flex flex-col justify-between"
+                  >
+                    <div className="font-clarity min-w-0">
+                      <div className="font-hanzi text-lg font-black text-white truncate">
+                        {word.hanzi}
+                      </div>
+                      <div className="font-clarity text-sm font-extrabold text-rose-400 truncate">
+                        {word.pinyin}
+                      </div>
+                      <ScrollingText
+                        text={(word.meaning || word.english).split(/[/;]/)[0]}
+                        className="font-clarity text-xs text-slate-300 mt-0.5"
+                      />
+                    </div>
+                    <div className="mt-2 pt-1.5 border-t border-slate-800/80">
+                      <MasterySegmentedBar level={level} compact={true} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1046,6 +1004,10 @@ export function SmartReviewArenaView({
 }) {
   const safeCorpusStats = corpusStats || { totalCorpusSentences: 0, i0Count: 0, i1Count: 0 };
   const [reviewFilter, setReviewFilter] = useState('all_weak');
+  const [arenaTab, setArenaTab] = useState('daily');
+  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
+  const [isLockedGrammarOpen, setIsLockedGrammarOpen] = useState(false);
+  const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
 
   const isSentenceBuilderUnlocked =
     unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder;
@@ -1586,998 +1548,936 @@ export function SmartReviewArenaView({
     progress
   ]);
 
+  // Partition the 9 Generative Grammar Lab modes into Unlocked vs Locked
+  const allLabCards = [
+    {
+      modeKey: 'translation_prod',
+      tag: 'EN → ZH',
+      title: 'EN → ZH Translation',
+      subtitle: 'Blocks or Pinyin/Hanzi',
+      icon: Languages,
+      unlockedClass:
+        'bg-gradient-to-br from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 hover:to-orange-500/30 border-amber-400/60',
+      tagClass: 'text-amber-300',
+      iconClass: 'text-amber-400'
+    },
+    {
+      modeKey: 'open_cloze',
+      tag: '自由填空',
+      title: 'Open Cloze',
+      subtitle: 'Free-Text Grammar Fill',
+      icon: Sparkles,
+      unlockedClass:
+        'bg-gradient-to-br from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border-cyan-400/60',
+      tagClass: 'text-cyan-300 font-hanzi',
+      iconClass: 'text-cyan-400'
+    },
+    {
+      modeKey: 'syntax_transform',
+      tag: '句型转换',
+      title: 'Syntax Transform',
+      subtitle: 'Negate • Question • Past',
+      icon: ArrowRight,
+      unlockedClass:
+        'bg-gradient-to-br from-violet-500/20 to-indigo-500/20 hover:from-violet-500/30 hover:to-indigo-500/30 border-violet-400/60',
+      tagClass: 'text-violet-300 font-hanzi',
+      iconClass: 'text-violet-400'
+    },
+    {
+      modeKey: 'error_spotter',
+      tag: '病句修改',
+      title: 'Error Spotter',
+      subtitle: 'Spot & Fix L2 Bugs',
+      icon: AlertTriangle,
+      unlockedClass:
+        'bg-gradient-to-br from-rose-500/20 to-pink-500/20 hover:from-rose-500/30 hover:to-pink-500/30 border-rose-400/60',
+      tagClass: 'text-rose-300 font-hanzi',
+      iconClass: 'text-rose-400'
+    },
+    {
+      modeKey: 'contextual_writing',
+      tag: '语境书写',
+      title: 'Contextual Writing',
+      subtitle: 'Deduce & Draw in Context',
+      icon: PenTool,
+      unlockedClass:
+        'bg-gradient-to-br from-red-500/20 to-amber-500/20 hover:from-red-500/30 hover:to-amber-500/30 border-rose-400/60',
+      tagClass: 'text-rose-300 font-hanzi',
+      iconClass: 'text-rose-400'
+    },
+    {
+      modeKey: 'grammar_lab',
+      tag: '离合词',
+      title: 'Separables & Particles',
+      subtitle: '离合词 & Aspect Lab',
+      icon: FlaskConical,
+      unlockedClass:
+        'bg-gradient-to-br from-fuchsia-500/20 to-purple-500/20 hover:from-fuchsia-500/30 hover:to-purple-500/30 border-fuchsia-400/60',
+      tagClass: 'text-fuchsia-300 font-hanzi',
+      iconClass: 'text-fuchsia-400'
+    },
+    {
+      modeKey: 'micro_reading',
+      tag: '短文阅读',
+      title: 'Micro-Reading',
+      subtitle: '3-Sentence Story Q&A',
+      icon: ScrollText,
+      unlockedClass:
+        'bg-gradient-to-br from-amber-500/20 to-yellow-500/20 hover:from-amber-500/30 hover:to-yellow-500/30 border-amber-400/60',
+      tagClass: 'text-amber-300 font-hanzi',
+      iconClass: 'text-amber-400'
+    },
+    {
+      modeKey: 'corpus_immersion',
+      tag: '语料沉浸',
+      title: 'i+0 Corpus Immersion',
+      subtitle: 'Natural Sentence Mix',
+      icon: BookMarked,
+      customStatus: {
+        unlocked: safeCorpusStats.i0Count >= 6,
+        detailProgressText: `Unlocks at 6 i+0 sentences (${safeCorpusStats.i0Count}/6 ready)`
+      },
+      unlockedClass:
+        'bg-gradient-to-br from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 border-emerald-400/60',
+      tagClass: 'text-emerald-300 font-hanzi',
+      iconClass: 'text-emerald-400'
+    },
+    {
+      modeKey: 'confusable_chars',
+      tag: '形近字/同音字',
+      title: 'Confusable Twins',
+      subtitle: 'Visual & Homophone Contrast',
+      icon: Eye,
+      customStatus: {
+        unlocked: confusableItemsPreview.length >= 3,
+        detailProgressText: `Unlocks at 3 confusable sets (${confusableItemsPreview.length}/3 ready)`
+      },
+      unlockedClass:
+        'bg-gradient-to-br from-teal-500/20 to-cyan-500/20 hover:from-teal-500/30 hover:to-cyan-500/30 border-teal-400/60',
+      tagClass: 'text-teal-300 font-hanzi',
+      iconClass: 'text-teal-400'
+    }
+  ].map((card) => {
+    const status = card.customStatus ||
+      generativeReadiness?.[card.modeKey] || {
+        unlocked: false,
+        detailProgressText: `Unlock more vocabulary words (${unlockedWordsCount} unlocked).`
+      };
+    return {
+      ...card,
+      status,
+      isUnlocked: Boolean(status.unlocked)
+    };
+  });
+
+  const unlockedLabCards = allLabCards.filter((c) => c.isUnlocked);
+  const lockedLabCards = allLabCards.filter((c) => !c.isUnlocked);
+
+  // Partition the 8 Progressive Workbook / Exam modes into Unlocked vs Locked
+  const allDrillCards = [
+    {
+      key: 'sentence_builder',
+      isUnlocked: isSentenceBuilderUnlocked,
+      tag: 'Word Order Puzzle',
+      title: 'Sentence Builder',
+      subtitle: 'Reconstruct Examples',
+      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Words Required)',
+      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or import more words!`,
+      icon: Sparkles,
+      unlockedClass:
+        'bg-gradient-to-br from-purple-500/20 to-indigo-500/20 hover:from-purple-500/30 hover:to-indigo-500/30 border-purple-400/50',
+      tagClass: 'text-purple-300',
+      iconClass: 'text-purple-400',
+      onLaunch: () => onLaunchSentenceBuilderDrill()
+    },
+    {
+      key: 'tone_sandhi',
+      isUnlocked: isToneDrillUnlocked,
+      tag: '声调辨析 • Ear Drill',
+      tagHanzi: true,
+      title: 'Tone & Sandhi Drill',
+      subtitle: '3+3 → 2+3 & 不/一 Sandhi',
+      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Words Required)',
+      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or unlock more units!`,
+      icon: Headphones,
+      unlockedClass:
+        'bg-gradient-to-br from-emerald-500/20 to-amber-500/20 hover:from-emerald-500/30 hover:to-amber-500/30 border-emerald-400/50',
+      tagClass: 'text-emerald-300',
+      iconClass: 'text-emerald-400',
+      onLaunch: () => onLaunchToneSandhiDrill(effectiveUnlockedPool)
+    },
+    {
+      key: 'classifiers',
+      isUnlocked: isClassifierUnlocked,
+      tag: '量词 • Classifiers',
+      tagHanzi: true,
+      title: 'Measure Words',
+      subtitle: `${classifierStatus.distinctClassifiersCount} classifiers • ${classifierStatus.items.length} phrases`,
+      lockedDetail: `Unlocks at 15+ words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 • ${classifierStatus.distinctClassifiersCount}/3)`,
+      lockedToastTitle: 'Mode Locked (Measure Words • 量词)',
+      lockedToastMsg: `Unlocks at 15+ words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 words • ${classifierStatus.distinctClassifiersCount}/3 classifiers).`,
+      icon: Layers,
+      unlockedClass:
+        'bg-gradient-to-br from-teal-500/20 to-emerald-500/20 hover:from-teal-500/30 hover:to-emerald-500/30 border-teal-400/50',
+      tagClass: 'text-teal-300',
+      iconClass: 'text-teal-400',
+      onLaunch: () => onLaunchClassifierDrill?.(classifierStatus.items)
+    },
+    {
+      key: 'dialogue_qa',
+      isUnlocked: isDialogueQaUnlocked,
+      tag: '问答 • Mini-Dialogues',
+      tagHanzi: true,
+      title: 'Conversational Q&A',
+      subtitle: `${dialogueStatus.pairsCount} Q&A patterns unlocked`,
+      lockedDetail: `Unlocks at 20+ words & 4 patterns (${dialogueStatus.unlockedWordsCount}/20 • ${dialogueStatus.pairsCount}/4)`,
+      lockedToastTitle: 'Mode Locked (Conversational Q&A • 问答)',
+      lockedToastMsg: `Unlocks at 20+ words & 4 dialogue patterns (${dialogueStatus.unlockedWordsCount}/20 words • ${dialogueStatus.pairsCount}/4 patterns).`,
+      icon: MessageSquare,
+      unlockedClass:
+        'bg-gradient-to-br from-fuchsia-500/20 to-rose-500/20 hover:from-fuchsia-500/30 hover:to-rose-500/30 border-fuchsia-400/50',
+      tagClass: 'text-fuchsia-300',
+      iconClass: 'text-fuchsia-400',
+      onLaunch: () => onLaunchDialogueQaDrill?.(dialogueStatus.pairs)
+    },
+    {
+      key: 'cloze',
+      isUnlocked: isClozeUnlocked,
+      tag: '选词填空 • Cloze',
+      tagHanzi: true,
+      title: 'Fill-in-the-Blank',
+      subtitle: '[ ___ ] 4-Option Context',
+      lockedDetail: `Unlocks at 25 words — ${unlockedWordsCount}/25`,
+      lockedToastTitle: 'Mode Locked (25+ Words Required)',
+      lockedToastMsg: `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`,
+      icon: BookOpen,
+      unlockedClass:
+        'bg-gradient-to-br from-cyan-500/20 to-teal-500/20 hover:from-cyan-500/30 hover:to-teal-500/30 border-cyan-400/50',
+      tagClass: 'text-cyan-300',
+      iconClass: 'text-cyan-400',
+      onLaunch: () => onLaunchClozeDrill(effectiveUnlockedPool)
+    },
+    {
+      key: 'blitz_match',
+      isUnlocked: isBlitzUnlocked,
+      tag: 'Arcade Mini-Game',
+      title: '60s Blitz Match',
+      subtitle: '4x4 Pairs • +2s / -2s',
+      lockedDetail: `Unlocks at 25 words — ${unlockedWordsCount}/25`,
+      lockedToastTitle: 'Mode Locked (25+ Words Required)',
+      lockedToastMsg: `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`,
+      icon: Clock,
+      unlockedClass:
+        'bg-gradient-to-br from-amber-500/20 to-rose-500/20 hover:from-amber-500/30 hover:to-rose-500/30 border-amber-400/50',
+      tagClass: 'text-amber-300',
+      iconClass: 'text-amber-400',
+      onLaunch: () => onLaunchBlitzMatch(effectiveUnlockedPool)
+    },
+    {
+      key: 'numbers_time',
+      isUnlocked: isNumbersTimeUnlocked,
+      wide: true,
+      badgeGlyph: '数',
+      tag: '数字与时间',
+      tagHanzi: true,
+      title: 'Numbers, Time & Prices Lab',
+      subtitle: '0–999, Clock/Dates & RMB Prices (Listen + Read)',
+      lockedDetail: `Unlocks at 25+ words & 4 number/time chars (${numbersTimeStatus.unlockedWordsCount}/25 • ${numbersTimeStatus.matchedCoreCharsCount}/4)`,
+      lockedToastTitle: 'Mode Locked (Numbers, Time & Prices • 数字与时间)',
+      lockedToastMsg: `Unlocks at 25+ words & number/time basics (${numbersTimeStatus.unlockedWordsCount}/25 words • ${numbersTimeStatus.matchedCoreCharsCount}/4 number/time chars).`,
+      icon: Clock,
+      unlockedClass:
+        'bg-gradient-to-r from-sky-600/25 via-cyan-600/20 to-emerald-500/25 hover:from-sky-600/35 hover:to-emerald-500/35 border-sky-400/70',
+      tagClass: 'text-sky-300',
+      iconClass: 'text-sky-300',
+      onLaunch: () => onLaunchNumbersTimeLab?.(effectiveUnlockedPool)
+    },
+    {
+      key: 'hsk_mock',
+      isUnlocked: isHskMockUnlocked,
+      wide: true,
+      badgeGlyph: 'HSK',
+      tag: '模拟测试',
+      tagHanzi: true,
+      title: 'HSK Mock Test (20 Questions)',
+      subtitle: '10 Listening + 10 Reading/Cloze • 15m Timer • Pass: 12/20',
+      lockedDetail: `Unlocks at 40 words — ${unlockedWordsCount}/40 (Lesson 3 done)`,
+      lockedToastTitle: 'Mode Locked (40+ Words Required)',
+      lockedToastMsg: `Unlocks at 40 words — ${unlockedWordsCount}/40 unlocked (Lesson 3 done).`,
+      icon: Target,
+      unlockedClass:
+        'bg-gradient-to-r from-indigo-600/30 via-purple-600/30 to-amber-500/25 hover:from-indigo-600/40 hover:to-amber-500/35 border-amber-400/60',
+      tagClass: 'text-amber-300',
+      iconClass: 'text-amber-300',
+      onLaunch: () => onLaunchHskMockExam(effectiveUnlockedPool)
+    }
+  ];
+
+  const unlockedDrillCards = allDrillCards.filter((c) => c.isUnlocked);
+  const lockedDrillCards = allDrillCards.filter((c) => !c.isUnlocked);
+
   return (
-    <div className="p-4 space-y-4">
-      <div className="rounded-3xl bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 border border-rose-500/30 p-4 space-y-3.5 shadow-xl">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 flex items-center gap-1">
-            <Sparkles className="w-3 h-3" />
-            <span>Adaptive Spaced Repetition</span>
-          </span>
-          <div className="flex items-center gap-1.5">
-            {isSrsActive && (
-              <span
-                className={`px-2 py-0.5 rounded-[2px] border font-pixel-header text-[8px] uppercase tracking-wider ${
-                  reviewAnalytics.dueWordsCount > 0
-                    ? 'bg-rose-600/30 border-rose-400 text-rose-200'
-                    : 'bg-emerald-600/25 border-emerald-400 text-emerald-200'
-                }`}
-              >
-                {reviewAnalytics.dueWordsCount > 0
-                  ? `${reviewAnalytics.dueWordsCount} Due`
-                  : 'SRS Clear'}
-              </span>
-            )}
-            <span className="text-[11px] font-bold text-amber-300">
-              {unlockedWordsCount} Unlocked Words
-            </span>
-          </div>
-        </div>
+    <div className="p-4 space-y-3.5">
+      {/* Top Segmented 3-Tab Switcher */}
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-950 border-2 border-slate-800 shadow-lg">
+        {[
+          { id: 'daily', label: 'Daily' },
+          { id: 'grammar', label: 'Grammar Lab' },
+          { id: 'drills', label: 'Drills & Exams' }
+        ].map((tab) => {
+          const isActive = arenaTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                setArenaTab(tab.id);
+              }}
+              className={`game-btn-3d py-2 px-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+                isActive
+                  ? 'bg-rose-600 text-white border border-rose-400 shadow'
+                  : 'text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
 
-        <div>
-          <h1 className="text-lg font-black text-white">Smart Review Arena</h1>
-          <p className="text-xs text-slate-300 mt-0.5">
-            {isSrsActive
-              ? 'Temporal SRS active: overdue characters are prioritized first along the forgetting curve.'
-              : 'Automatically prioritizes your lowest-mastery characters and unlocks advanced workbook modes as your unlocked vocabulary grows.'}
-          </p>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2">
-          <div className="rounded-2xl bg-rose-500/15 border border-rose-500/40 p-3 text-center">
-            <div className="text-2xl font-black text-rose-300">
-              {reviewAnalytics.wordsToReview.length}
-            </div>
-            <div className="text-[10px] font-black uppercase text-rose-200 mt-0.5">
-              Words to Review
-            </div>
-            <div className="text-[9px] text-rose-300/80">Discovered Lv. 0–4</div>
-          </div>
-
-          <div className="rounded-2xl bg-amber-500/15 border border-amber-500/40 p-3 text-center">
-            <div className="text-2xl font-black text-amber-300">
-              {reviewAnalytics.consolidatingWords.length}
-            </div>
-            <div className="text-[10px] font-black uppercase text-amber-200 mt-0.5">
-              Consolidating
-            </div>
-            <div className="text-[9px] text-amber-300/80">Mastery Lv. 5–7</div>
-          </div>
-
-          <div className="rounded-2xl bg-emerald-500/15 border border-emerald-500/40 p-3 text-center">
-            <div className="text-2xl font-black text-emerald-300">
-              {reviewAnalytics.masteredWords.length}
-            </div>
-            <div className="text-[10px] font-black uppercase text-emerald-200 mt-0.5">
-              Mastered
-            </div>
-            <div className="text-[9px] text-emerald-300/80">Mastery Lv. 8–10</div>
-          </div>
-        </div>
-
-        <div className="rounded-2xl bg-slate-950/90 border border-slate-800 p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1">
-              <Target className="w-3.5 h-3.5" />
-              <span>Weakest Modality Indicator</span>
-            </span>
-            <span className="text-[11px] font-black text-rose-300">
-              Focus: {reviewAnalytics.weakestGlobalModality?.label}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            {reviewAnalytics.sortedModalities.map((mod, idx) => {
-              const isWeakest = idx === 0;
-              return (
-                <div
-                  key={mod.key}
-                  className={`rounded-xl p-2.5 border ${
-                    isWeakest
-                      ? 'bg-rose-500/15 border-rose-500/50'
-                      : 'bg-slate-900/90 border-slate-800'
+      {/* TAB 1: DAILY REVIEW */}
+      {arenaTab === 'daily' && (
+        <div className="space-y-3.5">
+          {/* Compact Header Strip + Filter + Launch */}
+          <div className="rounded-2xl bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 border border-rose-500/30 p-3.5 space-y-3 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <h1 className="text-base font-black text-white">Smart Review Arena</h1>
+              {isSrsActive && (
+                <span
+                  className={`px-2 py-0.5 rounded-[2px] border font-pixel-header text-[8px] uppercase tracking-wider shrink-0 ${
+                    reviewAnalytics.dueWordsCount > 0
+                      ? 'bg-rose-600/30 border-rose-400 text-rose-200'
+                      : 'bg-emerald-600/25 border-emerald-400 text-emerald-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-extrabold text-white truncate">
-                      {mod.label}
-                    </span>
-                    {isWeakest && (
-                      <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-500 text-white">
-                        Weakest
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-slate-400 mt-1">
-                    <span className="text-rose-300 font-bold">{mod.mistakes} mistakes</span>
-                    <span className="text-emerald-300 font-bold">{mod.completions} done</span>
-                  </div>
+                  {reviewAnalytics.dueWordsCount > 0
+                    ? `${reviewAnalytics.dueWordsCount} Due`
+                    : 'SRS Clear'}
+                </span>
+              )}
+            </div>
+
+            {/* 3 Compact Inline Counters */}
+            <div className="grid grid-cols-3 gap-1.5">
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/35 px-2 py-1.5 text-center">
+                <div className="text-base font-black text-rose-300 leading-tight">
+                  {reviewAnalytics.wordsToReview.length}
                 </div>
-              );
-            })}
-          </div>
-        </div>
+                <div className="text-[9px] font-black uppercase text-rose-200 mt-0.5">
+                  To Review
+                </div>
+              </div>
+              <div className="rounded-xl bg-amber-500/15 border border-amber-500/35 px-2 py-1.5 text-center">
+                <div className="text-base font-black text-amber-300 leading-tight">
+                  {reviewAnalytics.consolidatingWords.length}
+                </div>
+                <div className="text-[9px] font-black uppercase text-amber-200 mt-0.5">
+                  Consolidating
+                </div>
+              </div>
+              <div className="rounded-xl bg-emerald-500/15 border border-emerald-500/35 px-2 py-1.5 text-center">
+                <div className="text-base font-black text-emerald-300 leading-tight">
+                  {reviewAnalytics.masteredWords.length}
+                </div>
+                <div className="text-[9px] font-black uppercase text-emerald-200 mt-0.5">
+                  Mastered
+                </div>
+              </div>
+            </div>
 
-        <div className="space-y-1.5">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 block">
-            Smart Review Filter Mode
-          </span>
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-950 border border-slate-800">
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.playPop();
-                setReviewFilter('all_weak');
-              }}
-              className={`game-btn-3d py-2 px-2 rounded-xl text-xs font-extrabold transition-all ${
-                reviewFilter === 'all_weak'
-                  ? 'bg-rose-600 text-white shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              All Weak Words
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.playPop();
-                setReviewFilter('writing_audio');
-              }}
-              className={`game-btn-3d py-2 px-2 rounded-xl text-xs font-extrabold transition-all ${
-                reviewFilter === 'writing_audio'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              Struggling Writing/Audio
-            </button>
-          </div>
-        </div>
+            {/* Review Filter Toggle */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setReviewFilter('all_weak');
+                }}
+                className={`game-btn-3d py-1.5 px-2 rounded-lg text-xs font-extrabold transition-all ${
+                  reviewFilter === 'all_weak'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                All Weak Words
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setReviewFilter('writing_audio');
+                }}
+                className={`game-btn-3d py-1.5 px-2 rounded-lg text-xs font-extrabold transition-all ${
+                  reviewFilter === 'writing_audio'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Writing &amp; Audio
+              </button>
+            </div>
 
-        {adaptiveSmartQueue.length > 0 ? (
+            {/* Primary Weakest Word Review Launch Button */}
+            {adaptiveSmartQueue.length > 0 ? (
+              <button
+                type="button"
+                onClick={() =>
+                  onLaunchSmartReviewSession(
+                    adaptiveSmartQueue,
+                    reviewFilter === 'writing_audio'
+                      ? 'Struggling Writing/Audio'
+                      : 'All Weak Words'
+                  )
+                }
+                className="game-btn-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950 font-black text-sm shadow-xl border-b-4 border-amber-700 flex items-center justify-center gap-2"
+              >
+                <Zap className="w-4 h-4 fill-slate-950" />
+                <span>
+                  Start Weakest Word Review ({adaptiveSmartQueue.length} Word
+                  {adaptiveSmartQueue.length === 1 ? '' : 's'})
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="w-full py-3.5 px-4 rounded-2xl bg-slate-900 border-2 border-slate-700 text-slate-400 font-extrabold text-xs flex items-center justify-center gap-2 cursor-not-allowed opacity-80"
+              >
+                <Lock className="w-4 h-4 text-slate-500 shrink-0" />
+                <span>Complete a lesson on the Map to unlock Weakest Word Review</span>
+              </button>
+            )}
+          </div>
+
+          {/* DEDICATED LEECH REMEDIATION CARD (ONLY RENDERED WHEN LEECHES EXIST) */}
+          {leechWords.length > 0 && (
+            <div className="rounded-2xl bg-gradient-to-br from-rose-950/90 via-amber-950/45 to-slate-900 border-2 border-rose-500/70 p-3.5 space-y-2.5 shadow-lg">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-[2px] bg-rose-500/25 text-rose-200 border border-rose-400/60 inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3 text-amber-300" />
+                  <span>Leech Remediation</span>
+                </span>
+                <span className="text-[10px] font-black px-2 py-0.5 rounded-[2px] bg-amber-500/20 text-amber-200 border border-amber-400/50">
+                  {leechWords.length} Stubborn Word{leechWords.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="flex items-center flex-wrap gap-1.5">
+                {leechWords.slice(0, 6).map((lw, lIdx) => {
+                  const leechEntry = getWordSrsEntry(activeSrsMap, lw);
+                  return (
+                    <span
+                      key={`leech_chip_${lw.hanzi || lw.id}_${lIdx}`}
+                      className="px-2 py-0.5 rounded-[2px] bg-slate-950/90 border border-rose-500/50 text-[11px] font-bold text-white inline-flex items-center gap-1"
+                    >
+                      <span className="font-hanzi text-sm text-rose-200">{lw.hanzi}</span>
+                      <span className="font-clarity text-[10px] text-amber-300">
+                        {leechEntry?.lapseCount || 0}×
+                      </span>
+                    </span>
+                  );
+                })}
+                {leechWords.length > 6 && (
+                  <span className="text-[10px] font-bold text-rose-300">
+                    +{leechWords.length - 6} more
+                  </span>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onLaunchLeechRemediation?.(leechWords)}
+                className="game-btn-3d w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white font-black text-xs border-b-4 border-rose-900 flex items-center justify-center gap-2"
+              >
+                <Swords className="w-4 h-4 text-amber-100" />
+                <span>
+                  Attack {leechWords.length} Leech Word{leechWords.length === 1 ? '' : 's'} (+35 XP)
+                </span>
+              </button>
+            </div>
+          )}
+
+          {/* Compact Hands-Free Shadowing Launch Card */}
           <button
             type="button"
-            onClick={() =>
-              onLaunchSmartReviewSession(
-                adaptiveSmartQueue,
-                reviewFilter === 'writing_audio'
-                  ? 'Struggling Writing/Audio'
-                  : 'All Weak Words'
-              )
-            }
-            className="game-btn-3d w-full py-4 rounded-2xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950 font-black text-sm shadow-xl border-b-4 border-amber-700 flex items-center justify-center gap-2"
+            onClick={() => onOpenShadowing?.()}
+            className="game-btn-3d w-full p-3 rounded-[2px] border-2 bg-gradient-to-r from-indigo-600/25 via-violet-600/20 to-emerald-500/20 hover:from-indigo-600/35 hover:to-emerald-500/30 border-indigo-400/70 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer"
           >
-            <Zap className="w-4 h-4 fill-slate-950" />
-            <span>
-              Start Weakest Word Review ({adaptiveSmartQueue.length} Discovered Word
-              {adaptiveSmartQueue.length === 1 ? '' : 's'})
-            </span>
-          </button>
-        ) : (
-          <button
-            type="button"
-            disabled
-            className="w-full py-3.5 px-4 rounded-2xl bg-slate-900 border-2 border-slate-700 text-slate-400 font-extrabold text-xs flex items-center justify-center gap-2 cursor-not-allowed opacity-80"
-          >
-            <Lock className="w-4 h-4 text-slate-500 shrink-0" />
-            <span>Complete a lesson on the Map to unlock Weakest Word Review</span>
-          </button>
-        )}
-
-        {/* DEDICATED LEECH REMEDIATION CARD */}
-        {leechWords.length > 0 ? (
-          <div className="rounded-2xl bg-gradient-to-br from-rose-950/90 via-amber-950/45 to-slate-900 border-2 border-rose-500/70 p-3.5 space-y-2.5 shadow-lg">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0 text-left">
+              <div className="w-9 h-9 rounded-[2px] border-2 bg-indigo-500/25 border-indigo-400 text-indigo-200 flex items-center justify-center shrink-0">
+                <Headphones className="w-4 h-4" />
+              </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-[2px] bg-rose-500/25 text-rose-200 border border-rose-400/60 inline-flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3 text-amber-300" />
-                    <span>Leech Remediation</span>
-                  </span>
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-[2px] bg-amber-500/20 text-amber-200 border border-amber-400/50">
-                    {leechWords.length} Stubborn Word{leechWords.length === 1 ? '' : 's'}
+                  <span className="text-xs font-black text-white">Hands-Free Shadowing</span>
+                  <span className="font-clarity text-[9px] font-black uppercase px-1.5 py-0.5 rounded-[2px] bg-indigo-500/25 text-indigo-200 border border-indigo-400/40">
+                    Audio Loop
                   </span>
                 </div>
-                <p className="font-clarity text-xs text-slate-200 mt-1.5 leading-snug">
-                  High-retention attack drill (Listening, Reverse Hanzi, Cloze &amp; Writing) to clear stubborn memory lapses.
+                <p className="text-[10px] text-slate-300 truncate mt-0.5">
+                  English Cue → Recall Pause → 1.0x &amp; 0.65x Mandarin
                 </p>
               </div>
             </div>
+            <ChevronRight className="w-4 h-4 text-indigo-300 shrink-0" />
+          </button>
 
-            <div className="flex items-center flex-wrap gap-1.5">
-              {leechWords.slice(0, 6).map((lw, lIdx) => {
-                const leechEntry = getWordSrsEntry(activeSrsMap, lw);
-                return (
-                  <span
-                    key={`leech_chip_${lw.hanzi || lw.id}_${lIdx}`}
-                    className="px-2 py-0.5 rounded-[2px] bg-slate-950/90 border border-rose-500/50 text-[11px] font-bold text-white inline-flex items-center gap-1"
-                  >
-                    <span className="font-hanzi text-sm text-rose-200">{lw.hanzi}</span>
-                    <span className="font-clarity text-[10px] text-amber-300">
-                      {leechEntry?.lapseCount || 0}×
-                    </span>
-                  </span>
-                );
-              })}
-              {leechWords.length > 6 && (
-                <span className="text-[10px] font-bold text-rose-300">
-                  +{leechWords.length - 6} more
-                </span>
-              )}
-            </div>
-
+          {/* Combined Collapsible Accordion: Skill Diagnostics & Adaptive Queue */}
+          <div className="rounded-2xl bg-slate-800/75 border border-slate-700/80 overflow-hidden">
             <button
               type="button"
-              onClick={() => onLaunchLeechRemediation?.(leechWords)}
-              className="game-btn-3d w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white font-black text-xs border-b-4 border-rose-900 flex items-center justify-center gap-2"
+              onClick={() => {
+                soundFX.playPop();
+                setIsDiagnosticsOpen((prev) => !prev);
+              }}
+              aria-expanded={isDiagnosticsOpen}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800 transition-colors cursor-pointer"
             >
-              <Swords className="w-4 h-4 text-amber-100" />
-              <span>Attack {leechWords.length} Leech Word{leechWords.length === 1 ? '' : 's'} (+35 XP)</span>
+              <span className="text-xs font-extrabold text-slate-200 flex items-center gap-1.5">
+                <Target className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Skill Diagnostics &amp; Queue ({adaptiveSmartQueue.length})</span>
+              </span>
+              <ChevronDown
+                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                  isDiagnosticsOpen ? 'rotate-180' : ''
+                }`}
+              />
             </button>
-          </div>
-        ) : (
-          <div className="rounded-2xl bg-slate-900/80 border border-emerald-500/35 px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <div className="min-w-0">
-                <p className="text-xs font-extrabold text-emerald-300">
-                  Leech Remediation • 0 Leeches — Memory Stable
-                </p>
-                <p className="font-clarity text-[10px] text-slate-400 leading-snug">
-                  Words with 4+ lapses &amp; low ease automatically surface here for targeted drills.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
 
-        <div className="flex items-center justify-between pt-2 border-t border-slate-800">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-            Progressive Practice Modes
-          </span>
-          <span className="text-[10px] font-bold text-amber-300">
-            Milestones: 12 • 15 • 20 • 25 • 40
-          </span>
+            {isDiagnosticsOpen && (
+              <div className="px-3.5 pb-3.5 pt-2.5 border-t border-slate-700/70 space-y-3.5">
+                {/* Weakest Modality Indicator */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
+                      Weakest Modality Indicator
+                    </span>
+                    <span className="text-[10px] font-black text-rose-300">
+                      Focus: {reviewAnalytics.weakestGlobalModality?.label}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {reviewAnalytics.sortedModalities.map((mod, idx) => {
+                      const isWeakest = idx === 0;
+                      return (
+                        <div
+                          key={mod.key}
+                          className={`rounded-xl p-2 border ${
+                            isWeakest
+                              ? 'bg-rose-500/15 border-rose-500/50'
+                              : 'bg-slate-900/90 border-slate-800'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[11px] font-extrabold text-white truncate">
+                              {mod.label}
+                            </span>
+                            {isWeakest && (
+                              <span className="text-[8px] font-black uppercase px-1 py-0.5 rounded bg-rose-500 text-white shrink-0">
+                                Weakest
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center justify-between text-[10px] text-slate-400 mt-0.5">
+                            <span className="text-rose-300 font-bold">{mod.mistakes} miss</span>
+                            <span className="text-emerald-300 font-bold">{mod.completions} ok</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Adaptive Queue Preview */}
+                <div className="space-y-2 pt-2.5 border-t border-slate-700/70">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-300">
+                      {isSrsActive ? 'Adaptive Queue (SRS Due First)' : 'Adaptive Queue (Weakest First)'}
+                    </span>
+                    <span className="text-[10px] font-bold text-amber-300">
+                      {adaptiveSmartQueue.length} Steps
+                    </span>
+                  </div>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {adaptiveSmartQueue.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 text-center">
+                        <p className="font-clarity text-xs text-slate-400">
+                          Complete a lesson on the Map to populate your adaptive review queue.
+                        </p>
+                      </div>
+                    ) : (
+                      adaptiveSmartQueue.map((item, idx) => {
+                        const modMeta = MODALITY_META[item.modality] || MODALITY_META.recognition;
+                        return (
+                          <div
+                            key={item.stepId}
+                            className="p-2 rounded-xl bg-slate-900/95 border border-slate-800 flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span className="w-5 h-5 rounded-md bg-slate-800 text-slate-400 font-black text-[10px] flex items-center justify-center shrink-0">
+                                {idx + 1}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-hanzi text-sm font-black text-white">
+                                    {item.word.hanzi}
+                                  </span>
+                                  <span className="font-clarity text-xs font-bold text-rose-400">
+                                    {item.word.pinyin}
+                                  </span>
+                                  {isSrsActive && item.isDue && (
+                                    <span className="px-1.5 py-0.5 rounded-[2px] bg-rose-600/90 border border-rose-300 text-white font-pixel-header text-[7px] uppercase tracking-wider leading-none">
+                                      Due
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-slate-400 truncate">{item.reason}</p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span
+                                className={`inline-flex flex-col items-center justify-center leading-tight px-1.5 py-0.5 shrink-0 rounded-lg border ${
+                                  getMasteryTierMeta(item.mastery).badgeClass
+                                }`}
+                              >
+                                <span className="text-[10px] font-black leading-tight">
+                                  Lv.{item.mastery}
+                                </span>
+                              </span>
+                              <span
+                                className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${modMeta.badgeClass}`}
+                              >
+                                {modMeta.shortLabel}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
+      )}
 
-        <div className="grid grid-cols-2 gap-2.5">
-          {/* 12+ Words: Sentence Builder */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isSentenceBuilderUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (12+ Words Required)',
-                  `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or import more words!`
-                );
-                return;
-              }
-              onLaunchSentenceBuilderDrill();
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isSentenceBuilderUnlocked
-                ? 'bg-gradient-to-br from-purple-500/20 to-indigo-500/20 hover:from-purple-500/30 hover:to-indigo-500/30 border-purple-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isSentenceBuilderUnlocked ? 'text-purple-300' : 'text-slate-500'
-                }`}
-              >
-                Word Order Puzzle
-              </span>
-              {isSentenceBuilderUnlocked ? (
-                <Sparkles className="w-3.5 h-3.5 text-purple-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">Sentence Builder</div>
-              {isSentenceBuilderUnlocked ? (
-                <div className="text-[10px] text-slate-300">Reconstruct Examples</div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5">
-                  Unlocks at 12 words — {unlockedWordsCount}/12
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* 12+ Words: Tone & Sandhi Drill */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isToneDrillUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (12+ Words Required)',
-                  `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or unlock more units!`
-                );
-                return;
-              }
-              onLaunchToneSandhiDrill(effectiveUnlockedPool);
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isToneDrillUnlocked
-                ? 'bg-gradient-to-br from-emerald-500/20 to-amber-500/20 hover:from-emerald-500/30 hover:to-amber-500/30 border-emerald-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isToneDrillUnlocked ? 'text-emerald-300' : 'text-slate-500'
-                }`}
-              >
-                <span className="font-hanzi">声调辨析</span> • Ear Drill
-              </span>
-              {isToneDrillUnlocked ? (
-                <Headphones className="w-3.5 h-3.5 text-emerald-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">Tone & Sandhi Drill</div>
-              {isToneDrillUnlocked ? (
-                <div className="text-[10px] text-slate-300">3+3 → 2+3 & 不/一 Sandhi</div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5">
-                  Unlocks at 12 words — {unlockedWordsCount}/12
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* 15+ Words & 3+ Classifiers: Measure Words Trainer (量词) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isClassifierUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (Measure Words • 量词)',
-                  `Unlocks at 15+ words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 words • ${classifierStatus.distinctClassifiersCount}/3 classifiers).`
-                );
-                return;
-              }
-              onLaunchClassifierDrill?.(classifierStatus.items);
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isClassifierUnlocked
-                ? 'bg-gradient-to-br from-teal-500/20 to-emerald-500/20 hover:from-teal-500/30 hover:to-emerald-500/30 border-teal-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isClassifierUnlocked ? 'text-teal-300' : 'text-slate-500'
-                }`}
-              >
-                <span className="font-hanzi">量词</span> • Classifiers
-              </span>
-              {isClassifierUnlocked ? (
-                <Layers className="w-3.5 h-3.5 text-teal-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">Measure Words</div>
-              {isClassifierUnlocked ? (
-                <div className="text-[10px] text-slate-300">
-                  {classifierStatus.distinctClassifiersCount} classifiers • {classifierStatus.items.length} phrases
-                </div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
-                  Unlocks at 15+ words & 3 classifiers ({classifierStatus.unlockedWordsCount}/15 • {classifierStatus.distinctClassifiersCount}/3)
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* 20+ Words & 4+ Dialogue Patterns: Conversational Q&A (问答) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isDialogueQaUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (Conversational Q&A • 问答)',
-                  `Unlocks at 20+ words & 4 dialogue patterns (${dialogueStatus.unlockedWordsCount}/20 words • ${dialogueStatus.pairsCount}/4 patterns).`
-                );
-                return;
-              }
-              onLaunchDialogueQaDrill?.(dialogueStatus.pairs);
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isDialogueQaUnlocked
-                ? 'bg-gradient-to-br from-fuchsia-500/20 to-rose-500/20 hover:from-fuchsia-500/30 hover:to-rose-500/30 border-fuchsia-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isDialogueQaUnlocked ? 'text-fuchsia-300' : 'text-slate-500'
-                }`}
-              >
-                <span className="font-hanzi">问答</span> • Mini-Dialogues
-              </span>
-              {isDialogueQaUnlocked ? (
-                <MessageSquare className="w-3.5 h-3.5 text-fuchsia-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">Conversational Q&A</div>
-              {isDialogueQaUnlocked ? (
-                <div className="text-[10px] text-slate-300">
-                  {dialogueStatus.pairsCount} Q&A patterns unlocked
-                </div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
-                  Unlocks at 20+ words & 4 dialogue patterns ({dialogueStatus.unlockedWordsCount}/20 • {dialogueStatus.pairsCount}/4)
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* 25+ Words: Fill-in-the-Blank (Cloze) */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isClozeUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (25+ Words Required)',
-                  `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`
-                );
-                return;
-              }
-              onLaunchClozeDrill(effectiveUnlockedPool);
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isClozeUnlocked
-                ? 'bg-gradient-to-br from-cyan-500/20 to-teal-500/20 hover:from-cyan-500/30 hover:to-teal-500/30 border-cyan-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isClozeUnlocked ? 'text-cyan-300' : 'text-slate-500'
-                }`}
-              >
-                <span className="font-hanzi">选词填空</span> • Cloze
-              </span>
-              {isClozeUnlocked ? (
-                <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">Fill-in-the-Blank</div>
-              {isClozeUnlocked ? (
-                <div className="text-[10px] text-slate-300">[ ___ ] 4-Option Context</div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5">
-                  Unlocks at 25 words — {unlockedWordsCount}/25
-                </div>
-              )}
-            </div>
-          </button>
-
-          {/* 25+ Words: 60s Blitz Match */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isBlitzUnlocked) {
-                soundFX.playMistake();
-                triggerToast?.(
-                  'Mode Locked (25+ Words Required)',
-                  `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`
-                );
-                return;
-              }
-              onLaunchBlitzMatch(effectiveUnlockedPool);
-            }}
-            className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
-              isBlitzUnlocked
-                ? 'bg-gradient-to-br from-amber-500/20 to-rose-500/20 hover:from-amber-500/30 hover:to-rose-500/30 border-amber-400/50'
-                : 'bg-slate-900/75 border-slate-800 opacity-75'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span
-                className={`text-[10px] font-black uppercase ${
-                  isBlitzUnlocked ? 'text-amber-300' : 'text-slate-500'
-                }`}
-              >
-                Arcade Mini-Game
-              </span>
-              {isBlitzUnlocked ? (
-                <Clock className="w-3.5 h-3.5 text-amber-400" />
-              ) : (
-                <Lock className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </div>
-            <div className="mt-1">
-              <div className="text-xs font-black text-white">60s Blitz Match</div>
-              {isBlitzUnlocked ? (
-                <div className="text-[10px] text-slate-300">4x4 Pairs • +2s / -2s</div>
-              ) : (
-                <div className="text-[10px] font-bold text-amber-300 mt-0.5">
-                  Unlocks at 25 words — {unlockedWordsCount}/25
-                </div>
-              )}
-            </div>
-          </button>
-        </div>
-
-        {/* 25+ Words & 4+ Core Number/Time Morphemes: Procedural Numbers, Time & Prices Lab (数字与时间) */}
-        <button
-          type="button"
-          onClick={() => {
-            if (!isNumbersTimeUnlocked) {
-              soundFX.playMistake();
-              triggerToast?.(
-                'Mode Locked (Numbers, Time & Prices • 数字与时间)',
-                `Unlocks at 25+ words & number/time basics (${numbersTimeStatus.unlockedWordsCount}/25 words • ${numbersTimeStatus.matchedCoreCharsCount}/4 number/time chars).`
-              );
-              return;
-            }
-            onLaunchNumbersTimeLab?.(effectiveUnlockedPool);
-          }}
-          className={`game-btn-3d w-full p-3.5 rounded-[2px] border-2 flex items-center justify-between gap-3 shadow-lg transition-all ${
-            isNumbersTimeUnlocked
-              ? 'bg-gradient-to-r from-sky-600/25 via-cyan-600/20 to-emerald-500/25 hover:from-sky-600/35 hover:to-emerald-500/35 border-sky-400/70'
-              : 'bg-slate-900/85 border-slate-700 opacity-80'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0 text-left">
-            <div
-              className={`w-10 h-10 rounded-[2px] border-2 flex items-center justify-center shrink-0 font-hanzi font-black text-sm ${
-                isNumbersTimeUnlocked
-                  ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                  : 'bg-slate-950 border-slate-700 text-slate-500'
-              }`}
-            >
-              {isNumbersTimeUnlocked ? '数' : <Lock className="w-4 h-4 text-amber-400" />}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-black text-white">
-                  Numbers, Time & Prices Lab
-                </span>
-                <span className="font-hanzi text-[9px] font-black uppercase px-2 py-0.5 rounded-[2px] bg-sky-500/20 text-sky-300 border border-sky-400/40">
-                  数字与时间
-                </span>
-              </div>
-              {isNumbersTimeUnlocked ? (
-                <p className="text-[10px] text-slate-300 truncate mt-0.5">
-                  Infinite Procedural Lab • 0–999, Clock/Dates & RMB Prices (Listen + Read)
-                </p>
-              ) : (
-                <p className="text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
-                  Unlocks at 25+ words & number/time basics ({numbersTimeStatus.unlockedWordsCount}/25 words • {numbersTimeStatus.matchedCoreCharsCount}/4 chars)
-                </p>
-              )}
-            </div>
-          </div>
-          {isNumbersTimeUnlocked ? (
-            <ChevronRight className="w-4 h-4 text-sky-300 shrink-0" />
-          ) : (
-            <Lock className="w-4 h-4 text-slate-500 shrink-0" />
-          )}
-        </button>
-
-        {/* Hands-Free Audio Shadowing Mode (Always Available — Passive Listening & Speaking) */}
-        <button
-          type="button"
-          onClick={() => onOpenShadowing?.()}
-          className="game-btn-3d w-full p-3.5 rounded-[2px] border-2 bg-gradient-to-r from-indigo-600/25 via-violet-600/20 to-emerald-500/20 hover:from-indigo-600/35 hover:to-emerald-500/30 border-indigo-400/70 flex items-center justify-between gap-3 shadow-lg transition-all"
-        >
-          <div className="flex items-center gap-3 min-w-0 text-left">
-            <div className="w-10 h-10 rounded-[2px] border-2 bg-indigo-500/25 border-indigo-400 text-indigo-200 flex items-center justify-center shrink-0">
-              <Headphones className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-black text-white">
-                  Hands-Free Shadowing
-                </span>
-                <span className="font-clarity text-[9px] font-black uppercase px-2 py-0.5 rounded-[2px] bg-indigo-500/25 text-indigo-200 border border-indigo-400/40">
-                  Audio Loop
-                </span>
-              </div>
-              <p className="text-[10px] text-slate-300 truncate mt-0.5">
-                English Cue → Recall Pause → 1.0x &amp; 0.65x Mandarin • Screen Wake Lock
-              </p>
-            </div>
-          </div>
-          <ChevronRight className="w-4 h-4 text-indigo-300 shrink-0" />
-        </button>
-
-        {/* Generative Grammar & Production Lab (Phase 3-5 Gated Launch Grid) */}
-        <div className="pt-2 border-t border-slate-800 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+      {/* TAB 2: GRAMMAR LAB */}
+      {arenaTab === 'grammar' && (
+        <div className="space-y-3.5">
+          {/* Compact Status Row */}
+          <div className="rounded-xl bg-slate-950/90 border border-emerald-500/35 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-black text-amber-300 flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span>Generative Grammar &amp; Production Lab</span>
+              <span>{generativeReadiness?.activeSchemasCount ?? 0} Patterns</span>
             </span>
-            <span className="text-[10px] font-bold text-slate-400">
-              {generativeReadiness?.activeSchemasCount ?? 0} Patterns Active
-            </span>
-          </div>
-
-          {/* Bilingual Corpus (i+0 / i+1) Counter Pill */}
-          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[2px] bg-slate-950/90 border border-emerald-500/35">
-            <span className="font-clarity text-[10px] font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-              <BookOpen className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span>Bilingual Corpus (i+0 / i+1)</span>
-            </span>
-            <span className="font-clarity text-[10px] font-bold text-emerald-200">
+            <span className="font-clarity text-[11px] font-bold text-emerald-200">
               {safeCorpusStats.i0Count} i+0 Ready • {safeCorpusStats.i1Count} i+1
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            {[
-              {
-                modeKey: 'translation_prod',
-                tag: 'EN → ZH',
-                title: 'EN → ZH Translation',
-                subtitle: 'Blocks or Pinyin/Hanzi',
-                icon: Languages,
-                unlockedClass:
-                  'bg-gradient-to-br from-amber-500/20 to-orange-500/20 hover:from-amber-500/30 hover:to-orange-500/30 border-amber-400/60',
-                tagClass: 'text-amber-300',
-                iconClass: 'text-amber-400'
-              },
-              {
-                modeKey: 'open_cloze',
-                tag: '自由填空',
-                title: 'Open Cloze',
-                subtitle: 'Free-Text Grammar Fill',
-                icon: Sparkles,
-                unlockedClass:
-                  'bg-gradient-to-br from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border-cyan-400/60',
-                tagClass: 'text-cyan-300 font-hanzi',
-                iconClass: 'text-cyan-400'
-              },
-              {
-                modeKey: 'syntax_transform',
-                tag: '句型转换',
-                title: 'Syntax Transform',
-                subtitle: 'Negate • Question • Past',
-                icon: ArrowRight,
-                unlockedClass:
-                  'bg-gradient-to-br from-violet-500/20 to-indigo-500/20 hover:from-violet-500/30 hover:to-indigo-500/30 border-violet-400/60',
-                tagClass: 'text-violet-300 font-hanzi',
-                iconClass: 'text-violet-400'
-              },
-              {
-                modeKey: 'error_spotter',
-                tag: '病句修改',
-                title: 'Error Spotter',
-                subtitle: 'Spot & Fix L2 Bugs',
-                icon: AlertTriangle,
-                unlockedClass:
-                  'bg-gradient-to-br from-rose-500/20 to-pink-500/20 hover:from-rose-500/30 hover:to-pink-500/30 border-rose-400/60',
-                tagClass: 'text-rose-300 font-hanzi',
-                iconClass: 'text-rose-400'
-              },
-              {
-                modeKey: 'contextual_writing',
-                tag: '语境书写',
-                title: 'Contextual Writing',
-                subtitle: 'Deduce & Draw in Context',
-                icon: PenTool,
-                unlockedClass:
-                  'bg-gradient-to-br from-red-500/20 to-amber-500/20 hover:from-red-500/30 hover:to-amber-500/30 border-rose-400/60',
-                tagClass: 'text-rose-300 font-hanzi',
-                iconClass: 'text-rose-400'
-              },
-              {
-                modeKey: 'grammar_lab',
-                tag: '离合词',
-                title: 'Separables & Particles',
-                subtitle: '离合词 & Aspect Lab',
-                icon: FlaskConical,
-                unlockedClass:
-                  'bg-gradient-to-br from-fuchsia-500/20 to-purple-500/20 hover:from-fuchsia-500/30 hover:to-purple-500/30 border-fuchsia-400/60',
-                tagClass: 'text-fuchsia-300 font-hanzi',
-                iconClass: 'text-fuchsia-400'
-              },
-              {
-                modeKey: 'micro_reading',
-                tag: '短文阅读',
-                title: 'Micro-Reading',
-                subtitle: '3-Sentence Story Q&A',
-                icon: ScrollText,
-                unlockedClass:
-                  'bg-gradient-to-br from-amber-500/20 to-yellow-500/20 hover:from-amber-500/30 hover:to-yellow-500/30 border-amber-400/60',
-                tagClass: 'text-amber-300 font-hanzi',
-                iconClass: 'text-amber-400'
-              },
-              {
-                modeKey: 'corpus_immersion',
-                tag: '语料沉浸',
-                title: 'i+0 Corpus Immersion',
-                subtitle: 'Natural Sentence Mix',
-                icon: BookMarked,
-                customStatus: {
-                  unlocked: safeCorpusStats.i0Count >= 6,
-                  detailProgressText: `Unlocks at 6 i+0 sentences (${safeCorpusStats.i0Count}/6 ready)`
-                },
-                unlockedClass:
-                  'bg-gradient-to-br from-emerald-500/20 to-teal-500/20 hover:from-emerald-500/30 hover:to-teal-500/30 border-emerald-400/60',
-                tagClass: 'text-emerald-300 font-hanzi',
-                iconClass: 'text-emerald-400'
-              },
-              {
-                modeKey: 'confusable_chars',
-                tag: '形近字/同音字',
-                title: 'Confusable Twins',
-                subtitle: 'Visual & Homophone Contrast',
-                icon: Eye,
-                customStatus: {
-                  unlocked: confusableItemsPreview.length >= 3,
-                  detailProgressText: `Unlocks at 3 confusable sets (${confusableItemsPreview.length}/3 ready)`
-                },
-                unlockedClass:
-                  'bg-gradient-to-br from-teal-500/20 to-cyan-500/20 hover:from-teal-500/30 hover:to-cyan-500/30 border-teal-400/60',
-                tagClass: 'text-teal-300 font-hanzi',
-                iconClass: 'text-teal-400'
-              }
-            ].map((card) => {
-              const status = card.customStatus ||
-                generativeReadiness?.[card.modeKey] || {
-                  unlocked: false,
-                  detailProgressText: `Unlock more vocabulary words (${unlockedWordsCount} unlocked).`
-                };
-              const isModeUnlocked = Boolean(status.unlocked);
-              const IconComp = card.icon;
-
-              return (
-                <button
-                  key={card.modeKey}
-                  type="button"
-                  onClick={() => {
-                    if (!isModeUnlocked) {
-                      soundFX.playMistake();
-                      triggerToast?.(
-                        `Mode Locked (${card.title})`,
-                        status.detailProgressText || 'Unlock more vocabulary words to activate this lab.'
-                      );
-                      return;
-                    }
-                    onLaunchGenerativeDrill?.(card.modeKey);
-                  }}
-                  className={`game-btn-3d p-3 rounded-[2px] border-2 text-left flex flex-col justify-between transition-all cursor-pointer ${
-                    isModeUnlocked
-                      ? card.unlockedClass
-                      : 'bg-slate-900/80 border-slate-800 opacity-75'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span
-                      className={`text-[10px] font-black uppercase ${
-                        isModeUnlocked ? card.tagClass : 'text-slate-500'
-                      }`}
-                    >
-                      {card.tag}
-                    </span>
-                    {isModeUnlocked ? (
+          {/* 2-Column Grid of Unlocked Lab Modes Only */}
+          {unlockedLabCards.length > 0 ? (
+            <div className="grid grid-cols-2 gap-2.5">
+              {unlockedLabCards.map((card) => {
+                const IconComp = card.icon;
+                return (
+                  <button
+                    key={card.modeKey}
+                    type="button"
+                    onClick={() => onLaunchGenerativeDrill?.(card.modeKey)}
+                    className={`game-btn-3d p-3 rounded-[2px] border-2 text-left flex flex-col justify-between transition-all cursor-pointer ${card.unlockedClass}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`text-[10px] font-black uppercase ${card.tagClass}`}>
+                        {card.tag}
+                      </span>
                       <IconComp className={`w-3.5 h-3.5 shrink-0 ${card.iconClass}`} />
-                    ) : (
-                      <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    )}
-                  </div>
-                  <div className="mt-1.5">
-                    <div className="text-xs font-black text-white leading-tight">
-                      {card.title}
                     </div>
-                    {isModeUnlocked ? (
+                    <div className="mt-1.5">
+                      <div className="text-xs font-black text-white leading-tight">
+                        {card.title}
+                      </div>
                       <div className="font-clarity text-[10px] text-slate-300 mt-0.5 leading-snug">
                         {card.subtitle}
                       </div>
-                    ) : (
-                      <div className="font-clarity text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
-                        {status.detailProgressText}
-                      </div>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 40+ Words: HSK Mock Exam Mode */}
-        <button
-          type="button"
-          onClick={() => {
-            if (!isHskMockUnlocked) {
-              soundFX.playMistake();
-              triggerToast?.(
-                'Mode Locked (40+ Words Required)',
-                `Unlocks at 40 words — ${unlockedWordsCount}/40 unlocked (Lesson 3 done).`
-              );
-              return;
-            }
-            onLaunchHskMockExam(effectiveUnlockedPool);
-          }}
-          className={`game-btn-3d w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 shadow-lg transition-all ${
-            isHskMockUnlocked
-              ? 'bg-gradient-to-r from-indigo-600/30 via-purple-600/30 to-amber-500/25 hover:from-indigo-600/40 hover:to-amber-500/35 border-amber-400/50'
-              : 'bg-slate-900/80 border-slate-800 opacity-75'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0 text-left">
-            <div
-              className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 font-black text-sm ${
-                isHskMockUnlocked
-                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-500'
-              }`}
-            >
-              {isHskMockUnlocked ? 'HSK' : <Lock className="w-4 h-4 text-amber-400" />}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-black text-white">
-                  HSK Mock Test (20 Questions)
-                </span>
-                <span className="font-hanzi text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
-                  模拟测试
-                </span>
-              </div>
-              {isHskMockUnlocked ? (
-                <p className="text-[10px] text-slate-300 truncate mt-0.5">
-                  10 Listening + 10 Reading/Cloze • 15m Timer • Pass: 12/20 (60%)
-                </p>
-              ) : (
-                <p className="text-[10px] font-bold text-amber-300 mt-0.5">
-                  Unlocks at 40 words — {unlockedWordsCount}/40 (Complete Lesson 3 or import HSK deck)
-                </p>
-              )}
-            </div>
-          </div>
-          {isHskMockUnlocked ? (
-            <ChevronRight className="w-4 h-4 text-amber-300 shrink-0" />
           ) : (
-            <Lock className="w-4 h-4 text-slate-500 shrink-0" />
-          )}
-        </button>
-      </div>
-
-      {/* UPCOMING SMART REVIEW QUEUE PREVIEW */}
-      <div className="rounded-2xl bg-slate-800/75 border border-slate-700/80 p-4 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
-            {isSrsActive
-              ? 'Adaptive Queue Preview (SRS Due First)'
-              : 'Adaptive Queue Preview (Lowest Mastery First)'}
-          </h2>
-          <span className="text-[11px] font-bold text-amber-300">
-            {adaptiveSmartQueue.length} Steps Queued
-          </span>
-        </div>
-
-        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-          {adaptiveSmartQueue.length === 0 ? (
-            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 text-center space-y-1">
-              <p className="text-xs font-bold text-slate-300">
-                No discovered words queued yet.
+            <div className="rounded-2xl bg-slate-900/85 border border-slate-700/80 p-4 text-center space-y-1">
+              <p className="text-xs font-extrabold text-slate-200">
+                No Grammar Lab modes unlocked yet
               </p>
               <p className="font-clarity text-[11px] text-slate-400">
-                Complete a lesson on the Map to populate your adaptive SRS review queue.
+                Complete lessons on the Adventure Map to unlock vocabulary patterns and generative drills.
               </p>
             </div>
-          ) : (
-            adaptiveSmartQueue.map((item, idx) => {
-              const modMeta = MODALITY_META[item.modality] || MODALITY_META.recognition;
-              return (
-                <div
-                  key={item.stepId}
-                  className="p-2.5 rounded-xl bg-slate-900/95 border border-slate-800 flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span className="w-6 h-6 rounded-lg bg-slate-800 text-slate-400 font-black text-[11px] flex items-center justify-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-hanzi text-sm font-black text-white">{item.word.hanzi}</span>
-                        <span className="font-clarity text-xs font-bold text-rose-400">{item.word.pinyin}</span>
-                        {isSrsActive && item.isDue && (
-                          <span className="px-1.5 py-0.5 rounded-[2px] bg-rose-600/90 border border-rose-300 text-white font-pixel-header text-[7px] uppercase tracking-wider leading-none">
-                            Due
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[10px] text-slate-400 truncate">{item.reason}</p>
-                    </div>
-                  </div>
+          )}
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span className={`inline-flex flex-col items-center justify-center leading-tight px-2 py-1 shrink-0 rounded-lg border ${getMasteryTierMeta(item.mastery).badgeClass}`}>
-                      <span className="text-[11px] font-black leading-tight">Lv.{item.mastery}/10</span>
-                      <span className="text-[10px] font-bold leading-tight">{getMasteryTierMeta(item.mastery).tier}</span>
-                    </span>
-                    <span
-                      className={`text-[10px] font-black uppercase px-2.5 py-1 rounded-full border shrink-0 ${modMeta.badgeClass}`}
+          {/* Closed-by-Default Accordion for Locked Lab Modes */}
+          {lockedLabCards.length > 0 && (
+            <div className="rounded-2xl bg-slate-900/75 border border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsLockedGrammarOpen((prev) => !prev);
+                }}
+                aria-expanded={isLockedGrammarOpen}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800/70 transition-colors cursor-pointer"
+              >
+                <span className="text-xs font-extrabold text-slate-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Locked Lab Modes ({lockedLabCards.length})</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    isLockedGrammarOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isLockedGrammarOpen && (
+                <div className="px-3 pb-3 pt-2 border-t border-slate-800 grid grid-cols-2 gap-2">
+                  {lockedLabCards.map((card) => (
+                    <button
+                      key={card.modeKey}
+                      type="button"
+                      onClick={() => {
+                        soundFX.playMistake();
+                        triggerToast?.(
+                          `Mode Locked (${card.title})`,
+                          card.status.detailProgressText ||
+                            'Unlock more vocabulary words to activate this lab.'
+                        );
+                      }}
+                      className="p-2.5 rounded-[2px] border border-slate-800 bg-slate-950/75 text-left flex flex-col justify-between opacity-80 hover:opacity-100 transition-opacity cursor-pointer"
                     >
-                      {modMeta.shortLabel}
-                    </span>
-                  </div>
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[10px] font-black uppercase text-slate-500">
+                          {card.tag}
+                        </span>
+                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                      </div>
+                      <div className="mt-1">
+                        <div className="text-xs font-black text-slate-200 leading-tight">
+                          {card.title}
+                        </div>
+                        <div className="font-clarity text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
+                          {card.status.detailProgressText}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
                 </div>
-              );
-            })
+              )}
+            </div>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Direct Single-Skill Drills & Custom Decks Access */}
-      <div className="rounded-2xl bg-slate-800/60 border border-slate-700/80 p-4 space-y-2.5">
-        <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
-          Focused Single-Skill Drills ({activeLesson?.title || 'Active Unit'})
-        </h3>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => onLaunchActivity('writing')}
-            className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/30 text-left"
-          >
-            <span className="text-[10px] font-black uppercase text-amber-400 block">
-              Calligraphy
-            </span>
-            <span className="text-xs font-extrabold text-white">Stroke Order (<span className="font-hanzi">米字格</span>)</span>
-          </button>
+      {/* TAB 3: DRILLS & EXAMS */}
+      {arenaTab === 'drills' && (
+        <div className="space-y-3.5">
+          {/* Unlocked Progressive Workbook & Exam Modes */}
+          {unlockedDrillCards.length > 0 && (
+            <div className="grid grid-cols-2 gap-2.5">
+              {unlockedDrillCards.map((card) => {
+                const IconComp = card.icon;
+                if (card.wide) {
+                  return (
+                    <button
+                      key={card.key}
+                      type="button"
+                      onClick={card.onLaunch}
+                      className={`col-span-2 game-btn-3d w-full p-3 rounded-[2px] border-2 flex items-center justify-between gap-3 shadow-lg transition-all cursor-pointer ${card.unlockedClass}`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0 text-left">
+                        <div className="w-9 h-9 rounded-[2px] border-2 bg-slate-950/60 border-current flex items-center justify-center shrink-0 font-hanzi font-black text-xs text-white">
+                          {card.badgeGlyph}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black text-white">{card.title}</span>
+                            <span
+                              className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-[2px] bg-slate-950/60 border border-current ${card.tagClass} ${
+                                card.tagHanzi ? 'font-hanzi' : ''
+                              }`}
+                            >
+                              {card.tag}
+                            </span>
+                          </div>
+                          <p className="text-[10px] text-slate-300 truncate mt-0.5">
+                            {card.subtitle}
+                          </p>
+                        </div>
+                      </div>
+                      <ChevronRight className={`w-4 h-4 shrink-0 ${card.iconClass}`} />
+                    </button>
+                  );
+                }
 
-          <button
-            type="button"
-            onClick={() => onLaunchActivity('dictation_only')}
-            className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-left"
-          >
-            <span className="text-[10px] font-black uppercase text-emerald-400 block">
-              Ear Training
-            </span>
-            <span className="text-xs font-extrabold text-white">Pinyin / Hanzi Dictation</span>
-          </button>
+                return (
+                  <button
+                    key={card.key}
+                    type="button"
+                    onClick={card.onLaunch}
+                    className={`game-btn-3d p-3 rounded-2xl border text-left flex flex-col justify-between transition-all cursor-pointer ${card.unlockedClass}`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`text-[10px] font-black uppercase ${card.tagClass} ${
+                          card.tagHanzi ? 'font-hanzi' : ''
+                        }`}
+                      >
+                        {card.tag}
+                      </span>
+                      <IconComp className={`w-3.5 h-3.5 shrink-0 ${card.iconClass}`} />
+                    </div>
+                    <div className="mt-1">
+                      <div className="text-xs font-black text-white">{card.title}</div>
+                      <div className="text-[10px] text-slate-300 mt-0.5">{card.subtitle}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          <button
-            type="button"
-            onClick={() => onLaunchActivity('speaking_only')}
-            className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-sky-500/30 text-left"
-          >
-            <span className="text-[10px] font-black uppercase text-sky-400 block">
-              Oral Check
-            </span>
-            <span className="text-xs font-extrabold text-white">Speech Recognition</span>
-          </button>
+          {/* Focused Single-Skill Drills (Always Available for Active Unit) */}
+          <div className="rounded-2xl bg-slate-800/60 border border-slate-700/80 p-3.5 space-y-2.5">
+            <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+              Focused Single-Skill Drills ({activeLesson?.title || 'Active Unit'})
+            </h3>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => onLaunchActivity('writing')}
+                className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-500/30 text-left"
+              >
+                <span className="text-[10px] font-black uppercase text-amber-400 block">
+                  Calligraphy
+                </span>
+                <span className="text-xs font-extrabold text-white">
+                  Stroke Order (<span className="font-hanzi">米字格</span>)
+                </span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onLaunchActivity('flashcards')}
-            className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-rose-500/30 text-left"
-          >
-            <span className="text-[10px] font-black uppercase text-rose-400 block">
-              Discovery
-            </span>
-            <span className="text-xs font-extrabold text-white">3D Flashcards</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => onLaunchActivity('dictation_only')}
+                className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-left"
+              >
+                <span className="text-[10px] font-black uppercase text-emerald-400 block">
+                  Ear Training
+                </span>
+                <span className="text-xs font-extrabold text-white">
+                  Pinyin / Hanzi Dictation
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onLaunchActivity('speaking_only')}
+                className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-sky-500/30 text-left"
+              >
+                <span className="text-[10px] font-black uppercase text-sky-400 block">
+                  Oral Check
+                </span>
+                <span className="text-xs font-extrabold text-white">Speech Recognition</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onLaunchActivity('flashcards')}
+                className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-rose-500/30 text-left"
+              >
+                <span className="text-[10px] font-black uppercase text-rose-400 block">
+                  Discovery
+                </span>
+                <span className="text-xs font-extrabold text-white">3D Flashcards</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Closed-by-Default Accordion for Locked Workbook/Exam Modes */}
+          {lockedDrillCards.length > 0 && (
+            <div className="rounded-2xl bg-slate-900/75 border border-slate-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsLockedDrillsOpen((prev) => !prev);
+                }}
+                aria-expanded={isLockedDrillsOpen}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800/70 transition-colors cursor-pointer"
+              >
+                <span className="text-xs font-extrabold text-slate-300 flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Locked Modes ({lockedDrillCards.length})</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 ${
+                    isLockedDrillsOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isLockedDrillsOpen && (
+                <div className="px-3 pb-3 pt-2 border-t border-slate-800 grid grid-cols-2 gap-2">
+                  {lockedDrillCards.map((card) => (
+                    <button
+                      key={card.key}
+                      type="button"
+                      onClick={() => {
+                        soundFX.playMistake();
+                        triggerToast?.(card.lockedToastTitle, card.lockedToastMsg);
+                      }}
+                      className="p-2.5 rounded-xl border border-slate-800 bg-slate-950/75 text-left flex flex-col justify-between opacity-80 hover:opacity-100 transition-opacity cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className={`text-[10px] font-black uppercase text-slate-500 ${
+                            card.tagHanzi ? 'font-hanzi' : ''
+                          }`}
+                        >
+                          {card.tag}
+                        </span>
+                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                      </div>
+                      <div className="mt-1">
+                        <div className="text-xs font-black text-slate-200 leading-tight">
+                          {card.title}
+                        </div>
+                        <div className="font-clarity text-[10px] font-bold text-amber-300 mt-0.5 leading-snug">
+                          {card.lockedDetail}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -3016,7 +2916,7 @@ export function LibraryView({
   const [librarySection, setLibrarySection] = useState('decks');
   const [strokesSubTab, setStrokesSubTab] = useState('strokes');
   const [referenceTab, setReferenceTab] = useState('vocab'); // 'vocab' | 'corpus'
-  const [editingCategoryWordKey, setEditingCategoryWordKey] = useState(null);
+  const [expandedVocabKey, setExpandedVocabKey] = useState(null);
   const [confirmDeleteCourseId, setConfirmDeleteCourseId] = useState(null);
   const [studioToolMode, setStudioToolMode] = useState('none');
   const [searchQuery, setSearchQuery] = useState('');
@@ -3775,26 +3675,21 @@ export function LibraryView({
 
   return (
     <div className="p-4 space-y-4 relative pb-28">
-      <div className="rounded-3xl bg-slate-800/90 border border-slate-700/80 p-4 space-y-3">
+      <div className="rounded-3xl bg-slate-800/90 border border-slate-700/80 p-3.5 space-y-2.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/30 truncate">
-            Orthography &amp; Vocabulary Studio
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-bold text-slate-400 hidden sm:inline">
-              {allLoadedCharactersBaseMap.size} Chars • 25 Radicals
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenShadowing?.()}
-              title="Open Hands-Free Audio Shadowing"
-              aria-label="Open Hands-Free Audio Shadowing"
-              className="game-btn-3d px-2.5 py-1.5 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 flex items-center gap-1.5 text-[11px] font-black transition-all"
-            >
-              <Headphones className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-              <span>Shadow</span>
-            </button>
-          </div>
+          <h1 className="font-pixel-header text-[10px] uppercase tracking-wider text-sky-300 truncate">
+            Library Studio
+          </h1>
+          <button
+            type="button"
+            onClick={() => onOpenShadowing?.()}
+            title="Open Hands-Free Audio Shadowing"
+            aria-label="Open Hands-Free Audio Shadowing"
+            className="game-btn-3d px-2.5 py-1 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 flex items-center gap-1.5 text-[11px] font-black transition-all shrink-0"
+          >
+            <Headphones className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+            <span>Shadow</span>
+          </button>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
@@ -5003,44 +4898,40 @@ export function LibraryView({
                       const sentKey = sent.id || `corpus_${sIdx}`;
                       const isRevealed =
                         !hideCorpusTranslations || Boolean(revealedCorpusIds[sentKey]);
-                      const inputBadgeClass =
+                      const inputTextClass =
                         sent.inputLevel === 'i+0'
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
+                          ? 'text-emerald-300'
                           : sent.inputLevel === 'i+1'
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
-                          : 'bg-slate-900 text-slate-400 border-slate-700';
+                          ? 'text-sky-300'
+                          : 'text-slate-400';
                       const formattedTopic = String(sent.topic || 'general')
                         .replace(/_/g, ' ')
                         .replace(/\b\w/g, (m) => m.toUpperCase());
+                      const isSpeakingSent =
+                        Boolean(speakingState?.isSpeaking) &&
+                        speakingState?.activeText === sent.hanzi;
 
                       return (
                         <div
                           key={sentKey}
-                          className="rounded-2xl bg-slate-800/70 border border-slate-700/80 p-3.5 space-y-2"
+                          className="rounded-2xl bg-slate-800/70 border border-slate-700/80 p-3 space-y-1.5"
                         >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-[2px] border ${inputBadgeClass}`}
-                              >
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-400">
+                            <span className="truncate">
+                              <span className={`font-black ${inputTextClass}`}>
                                 {sent.inputLevel}
                               </span>
-                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] bg-indigo-500/15 text-indigo-300 border border-indigo-400/35">
-                                HSK {sent.hskLevel || 1}
-                              </span>
-                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-[2px] bg-slate-900 text-slate-300 border border-slate-700">
-                                {formattedTopic}
-                              </span>
-                            </div>
+                              <span> · HSK {sent.hskLevel || 1} · {formattedTopic}</span>
+                            </span>
                             {sent.inputLevel === 'i+1' && sent.unknownTokens?.[0] && (
-                              <span className="font-hanzi text-[10px] font-bold text-sky-300">
+                              <span className="font-hanzi text-[10px] font-bold text-sky-300 shrink-0">
                                 +1: {sent.unknownTokens[0]}
                               </span>
                             )}
                           </div>
 
                           <div className="flex items-start justify-between gap-2.5">
-                            <div className="flex-1 min-w-0 space-y-1.5">
+                            <div className="flex-1 min-w-0 space-y-1">
                               <InteractiveExampleText
                                 sentence={sent.hanzi}
                                 speakMandarin={speakMandarin}
@@ -5079,17 +4970,22 @@ export function LibraryView({
                               )}
                             </div>
 
-                            <div className="shrink-0">
-                              <MandarinAudioControls
-                                text={sent.hanzi}
-                                isSlowMode={isSlowMode}
-                                onSetSlowMode={onSetSlowMode}
-                                speakMandarin={speakMandarin}
-                                speakingState={speakingState}
-                                size="sm"
-                                vertical={true}
-                              />
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundFX.playPop();
+                                speakMandarin?.(sent.hanzi);
+                              }}
+                              title={`Play audio (${isSlowMode ? '0.65x' : '1.0x'})`}
+                              aria-label={`Play audio for ${sent.hanzi}`}
+                              className={`game-btn-3d p-2 rounded-lg border shrink-0 transition-all cursor-pointer ${
+                                isSpeakingSent
+                                  ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                                  : 'bg-slate-900 hover:bg-slate-800 border-slate-600 text-sky-300'
+                              }`}
+                            >
+                              <Volume2 className="w-4 h-4" />
+                            </button>
                           </div>
                         </div>
                       );
@@ -5114,15 +5010,22 @@ export function LibraryView({
 
             {referenceTab === 'vocab' && filteredWordsList.slice(0, vocabVisibleCount).map((word, idx) => {
               const masteryLv = getWordMasteryLevel(progress.mastery, word);
-              const tierTitle = getMasteryTierMeta(masteryLv).tier;
-              const enrichedWord = enrichWordEntry(
-                word,
-                progress.wordLinguisticOverrides,
-                progress.wordPriorityOverrides
-              );
-              const linguisticBadges = getLinguisticBadgeSummary(enrichedWord);
-              const priorityTier = enrichedWord.priorityTier || 'standard';
-              const hasManualPriority = Boolean(enrichedWord.priorityOverride);
+              const wordCardKey = `${word.hanzi || word.id}_${idx}`;
+              const isExpanded = expandedVocabKey === wordCardKey;
+              const isSpeakingWord =
+                Boolean(speakingState?.isSpeaking) &&
+                speakingState?.activeText === word.hanzi;
+
+              const enrichedWord = isExpanded
+                ? enrichWordEntry(
+                    word,
+                    progress.wordLinguisticOverrides,
+                    progress.wordPriorityOverrides
+                  )
+                : null;
+              const linguisticBadges = enrichedWord ? getLinguisticBadgeSummary(enrichedWord) : [];
+              const priorityTier = enrichedWord?.priorityTier || 'standard';
+              const hasManualPriority = Boolean(enrichedWord?.priorityOverride);
               const priorityBadgeLabel =
                 priorityTier === 'core'
                   ? 'Core ★'
@@ -5135,164 +5038,166 @@ export function LibraryView({
                   : priorityTier === 'niche'
                   ? 'bg-slate-900/90 text-slate-400 border-slate-700 hover:bg-slate-800'
                   : 'bg-indigo-500/15 text-indigo-200 border-indigo-400/35 hover:bg-indigo-500/25';
-              const wordCardKey = `${word.hanzi || word.id}_${idx}`;
               const existingLingOverride =
                 progress.wordLinguisticOverrides?.[word.hanzi] || null;
               const currentCategoryKey = resolveWordCategoryPresetKey(existingLingOverride);
-              const isEditingCategory = editingCategoryWordKey === wordCardKey;
+
               return (
                 <div
                   key={wordCardKey}
-                  className="rounded-2xl bg-slate-800/70 border border-slate-700/80 p-3.5 space-y-2"
+                  className="rounded-2xl bg-slate-800/70 border border-slate-700/80 p-3"
                 >
                   <div className="flex items-center justify-between gap-2.5">
-                    {/* Left: Chinese characters */}
+                    {/* Left: Hanzi */}
                     <div className="shrink-0">
                       <span className="font-hanzi text-2xl font-black text-white block leading-tight">
                         {word.hanzi}
                       </span>
                     </div>
 
-                    {/* Center: Pinyin & English meaning */}
+                    {/* Center: Pinyin + English meaning (2-line clamp) + tiny Leech tag if applicable */}
                     <div className="flex-1 min-w-0">
-                      <div className="font-clarity text-base font-bold text-rose-400 leading-snug break-words">
-                        {word.pinyin}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-clarity text-sm font-bold text-rose-400 leading-snug break-words">
+                          {word.pinyin}
+                        </span>
+                        {word._isLeech && (
+                          <span
+                            title={`Flagged Leech • ${word._srsEntry?.lapseCount || 0} lapses`}
+                            className="font-clarity text-[9px] font-black uppercase px-1.5 py-0.5 rounded-[2px] border bg-rose-500/20 text-amber-200 border-rose-400/60 shrink-0 leading-none"
+                          >
+                            Leech
+                          </span>
+                        )}
                       </div>
                       <div className="font-clarity text-xs font-medium text-slate-200 leading-snug line-clamp-2 mt-0.5">
                         {word.meaning || word.english}
                       </div>
                     </div>
 
-                    {/* Right: Compact 2-line stacked mastery box + vertically stacked audio column */}
+                    {/* Right: Compact Lv pill + single tactile Play button + small expand chevron */}
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="flex flex-col items-center justify-center px-2 py-1 border border-slate-700 bg-slate-900/90 min-w-[64px] rounded-[2px]">
-                        <span className="text-[11px] font-bold text-slate-200 leading-tight">
-                          Lv.{masteryLv}/10
-                        </span>
-                        <span className="text-[9px] text-amber-300 font-bold leading-tight">
-                          {tierTitle}
-                        </span>
-                      </div>
-                      <MandarinAudioControls
-                        text={word.hanzi}
-                        isSlowMode={isSlowMode}
-                        onSetSlowMode={onSetSlowMode}
-                        speakMandarin={speakMandarin}
-                        speakingState={speakingState}
-                        size="sm"
-                        vertical={true}
-                      />
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-                    {word._isLeech && (
                       <span
-                        title={`Flagged Leech • Ease ${(word._srsEntry?.easeFactor ?? 1.5).toFixed(2)}`}
-                        className="font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border bg-rose-500/20 text-amber-200 border-rose-400/60"
+                        className={`text-[10px] font-black px-1.5 py-1 rounded-[2px] border whitespace-nowrap ${getMasteryPillStyle(
+                          masteryLv
+                        )}`}
                       >
-                        Leech • {word._srsEntry?.lapseCount || 0} lapses
+                        Lv.{masteryLv}/10
                       </span>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => onCycleWordPriority?.(word)}
-                      title={`Priority: ${priorityBadgeLabel} (${
-                        hasManualPriority ? 'Manual override' : 'Auto-classified'
-                      }) — tap to cycle`}
-                      className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border transition-colors cursor-pointer ${priorityBadgeClass}`}
-                    >
-                      {priorityBadgeLabel}
-                      {hasManualPriority ? ' •' : ''}
-                    </button>
-                    {linguisticBadges.map((badge, bIdx) => (
-                      <span
-                        key={`${word.id}_lb_${bIdx}`}
-                        className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded-[2px] border ${
-                          badge.includes('Separable')
-                            ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
-                            : badge.startsWith('CL:')
-                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
-                            : 'bg-slate-900/90 text-sky-300 border-slate-700'
-                        }`}
-                      >
-                        {badge}
-                      </span>
-                    ))}
-                    {onSaveWordLinguisticOverride && (
                       <button
                         type="button"
                         onClick={() => {
                           soundFX.playPop();
-                          setEditingCategoryWordKey((prev) =>
+                          speakMandarin?.(word.hanzi);
+                        }}
+                        title={`Play audio (${isSlowMode ? '0.65x' : '1.0x'})`}
+                        aria-label={`Play pronunciation for ${word.hanzi}`}
+                        className={`game-btn-3d p-1.5 rounded-lg border transition-all cursor-pointer ${
+                          isSpeakingWord
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-slate-900 hover:bg-slate-800 border-slate-600 text-sky-300'
+                        }`}
+                      >
+                        <Volume2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.playPop();
+                          setExpandedVocabKey((prev) =>
                             prev === wordCardKey ? null : wordCardKey
                           );
                         }}
-                        title={
-                          existingLingOverride
-                            ? 'Edit linguistic category (Manual override active)'
-                            : 'Edit grammatical category for sentence engine'
-                        }
-                        aria-label={`Edit linguistic category for ${word.hanzi}`}
-                        className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border transition-colors cursor-pointer inline-flex items-center gap-1 ${
-                          isEditingCategory
-                            ? 'bg-sky-600/30 text-sky-200 border-sky-400'
-                            : existingLingOverride
-                            ? 'bg-sky-500/20 text-sky-200 border-sky-400/60 hover:bg-sky-500/30'
-                            : 'bg-slate-900/90 text-slate-300 border-slate-700 hover:border-sky-400/60 hover:text-sky-200'
+                        aria-expanded={isExpanded}
+                        aria-label={`Toggle details for ${word.hanzi}`}
+                        className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                          isExpanded
+                            ? 'bg-slate-700/80 border-slate-500 text-white'
+                            : 'bg-slate-900/70 hover:bg-slate-800 border-slate-700/80 text-slate-400 hover:text-slate-200'
                         }`}
                       >
-                        <Tag className="w-2.5 h-2.5" />
-                        <Pencil className="w-2.5 h-2.5" />
-                        {existingLingOverride ? <span>•</span> : null}
-                      </button>
-                    )}
-                  </div>
-                  {isEditingCategory && onSaveWordLinguisticOverride && (
-                    <div className="pt-1.5 border-t border-slate-700/60 flex items-center gap-2">
-                      <label
-                        htmlFor={`cat-select-${idx}`}
-                        className="font-clarity text-[10px] font-extrabold uppercase tracking-wider text-sky-300 shrink-0"
-                      >
-                        Grammar Tag
-                      </label>
-                      <select
-                        id={`cat-select-${idx}`}
-                        value={currentCategoryKey}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
-                          soundFX.playPop();
-                          if (nextVal === 'auto' || !QUICK_ADD_CATEGORY_PRESETS[nextVal]) {
-                            onSaveWordLinguisticOverride(word, null);
-                          } else {
-                            onSaveWordLinguisticOverride(word, {
-                              ...QUICK_ADD_CATEGORY_PRESETS[nextVal],
-                              categoryKey: nextVal
-                            });
-                          }
-                        }}
-                        className="font-clarity flex-1 min-w-0 bg-slate-950 border border-sky-500/60 focus:border-sky-400 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white outline-none"
-                      >
-                        {QUICK_ADD_CATEGORY_OPTIONS.map((opt) => (
-                          <option key={opt.value} value={opt.value}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          soundFX.playPop();
-                          setEditingCategoryWordKey(null);
-                        }}
-                        className="px-2 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-extrabold text-slate-300 shrink-0"
-                      >
-                        Done
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                            isExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
                       </button>
                     </div>
-                  )}
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 border-t border-slate-800 pt-1.5">
-                    <ScrollingText text={word.sourceBadge} className="flex-1" />
                   </div>
+
+                  {/* Flat Expandable Detail Drawer */}
+                  {isExpanded && (
+                    <div className="mt-2.5 pt-2.5 border-t border-slate-700/70 space-y-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onCycleWordPriority?.(word)}
+                          title={`Priority: ${priorityBadgeLabel} (${
+                            hasManualPriority ? 'Manual override' : 'Auto-classified'
+                          }) — tap to cycle`}
+                          className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border transition-colors cursor-pointer ${priorityBadgeClass}`}
+                        >
+                          {priorityBadgeLabel}
+                          {hasManualPriority ? ' •' : ''}
+                        </button>
+                        {linguisticBadges.map((badge, bIdx) => (
+                          <span
+                            key={`${word.id}_lb_${bIdx}`}
+                            className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded-[2px] border ${
+                              badge.includes('Separable')
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
+                                : badge.startsWith('CL:')
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                                : 'bg-slate-900/90 text-sky-300 border-slate-700'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        ))}
+                      </div>
+
+                      {onSaveWordLinguisticOverride && (
+                        <div className="flex items-center gap-2">
+                          <label
+                            htmlFor={`cat-select-${idx}`}
+                            className="font-clarity text-[10px] font-extrabold uppercase tracking-wider text-sky-300 shrink-0 inline-flex items-center gap-1"
+                          >
+                            <Tag className="w-3 h-3" />
+                            <span>Grammar Tag</span>
+                          </label>
+                          <select
+                            id={`cat-select-${idx}`}
+                            value={currentCategoryKey}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              soundFX.playPop();
+                              if (nextVal === 'auto' || !QUICK_ADD_CATEGORY_PRESETS[nextVal]) {
+                                onSaveWordLinguisticOverride(word, null);
+                              } else {
+                                onSaveWordLinguisticOverride(word, {
+                                  ...QUICK_ADD_CATEGORY_PRESETS[nextVal],
+                                  categoryKey: nextVal
+                                });
+                              }
+                            }}
+                            className="font-clarity flex-1 min-w-0 bg-slate-950 border border-slate-700 focus:border-sky-400 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white outline-none"
+                          >
+                            {QUICK_ADD_CATEGORY_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {word.sourceBadge && (
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
+                          <ScrollingText text={word.sourceBadge} className="flex-1" />
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -5853,6 +5758,8 @@ export function ProfileView({
   defaultDataBaseUrl = 'https://cdn.jsdelivr.net/gh/Kwertincho/hanziapp-data@main',
   getDataBaseUrl,
   onToggleSpeed,
+  soundMuted = false,
+  onToggleMuteSfx,
   speakMandarin,
   onExportAllData,
   onImportBackupData,
@@ -6283,6 +6190,37 @@ export function ProfileView({
           </button>
         </div>
 
+        {/* UI SOUND EFFECTS (SFX) ON/OFF TOGGLE */}
+        <div className="flex items-center justify-between pt-2 border-t border-slate-700/70">
+          <div>
+            <p className="text-xs font-bold text-white">UI Sound Effects (SFX)</p>
+            <p className="text-[11px] text-slate-400">
+              Synthesized 16-bit taps, chimes &amp; battle cues
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleMuteSfx?.()}
+            className={`game-btn-3d px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 ${
+              soundMuted
+                ? 'bg-rose-500/15 border-rose-400/60 text-rose-300'
+                : 'bg-emerald-500/20 border-emerald-400/60 text-emerald-300'
+            }`}
+          >
+            {soundMuted ? (
+              <>
+                <VolumeX className="w-3.5 h-3.5" />
+                <span>Off</span>
+              </>
+            ) : (
+              <>
+                <Volume2 className="w-3.5 h-3.5" />
+                <span>On</span>
+              </>
+            )}
+          </button>
+        </div>
+
         {/* MANDARIN VOICE SELECTOR DROPDOWN & TEST VOICE BUTTON */}
         <div className="pt-2.5 border-t border-slate-700/70 space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -6323,8 +6261,11 @@ export function ProfileView({
                 : 'System Default zh-CN'}
               )
             </option>
-            {availableVoices.map((v) => (
-              <option key={v.voiceURI || v.name} value={v.voiceURI || v.name}>
+            {availableVoices.map((v, idx) => (
+              <option
+                key={`${v.voiceURI || v.name || 'voice'}_${v.lang || ''}_${v.localService ? 'l' : 'n'}_${idx}`}
+                value={v.voiceURI || v.name}
+              >
                 {v.name} ({v.lang}) {v.localService ? '• Local' : '• Neural/Online'}
               </option>
             ))}

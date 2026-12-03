@@ -134,9 +134,18 @@ export function getAvailableMandarinVoices() {
     );
   });
 
-  return [...zhVoices].sort(
+  const sorted = [...zhVoices].sort(
     (a, b) => scoreMandarinVoiceQuality(b) - scoreMandarinVoiceQuality(a)
   );
+
+  // Deduplicate identical browser TTS entries (some OS/browser locales return duplicate voice records)
+  const seenKeys = new Set();
+  return sorted.filter((v) => {
+    const dedupKey = `${String(v?.voiceURI || v?.name || '').trim()}|${String(v?.lang || '').trim().toLowerCase()}|${v?.localService ? '1' : '0'}`;
+    if (seenKeys.has(dedupKey)) return false;
+    seenKeys.add(dedupKey);
+    return true;
+  });
 }
 
 export function resolveMandarinVoice(preferredOverrideURI = undefined) {

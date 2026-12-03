@@ -31,6 +31,7 @@ import {
   validateDictationInput,
   computeSpeechSimilarity,
   getWordMasteryLevel,
+  getWordWritingCompletions,
   getMasteryTierMeta,
   getAdaptiveWritingConfig,
   useSessionTimer,
@@ -464,13 +465,37 @@ export function WritingStageModal({
     return sanitized.length > 0 ? sanitized : UNIT_1_WORDS;
   }, [rawWords]);
 
+  const initialWritingCompletionsRef = useRef(null);
+  if (initialWritingCompletionsRef.current === null) {
+    const snapshot = new window.Map();
+    words.forEach((w) => {
+      const key = w?.hanzi || w?.id;
+      if (key && !snapshot.has(key)) {
+        snapshot.set(key, getWordWritingCompletions(progress, w));
+      }
+    });
+    initialWritingCompletionsRef.current = snapshot;
+  }
+
+  const getSnapshottedWritingCompletions = useCallback(
+    (wordObj) => {
+      const key = wordObj?.hanzi || wordObj?.id;
+      if (key && initialWritingCompletionsRef.current?.has(key)) {
+        return initialWritingCompletionsRef.current.get(key);
+      }
+      return getWordWritingCompletions(progress, wordObj);
+    },
+    [progress]
+  );
+
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const [wordIndex, setWordIndex] = useState(0);
   const [charIndex, setCharIndex] = useState(0);
   const [charStage, setCharStage] = useState(() =>
     getAdaptiveWritingConfig(
       getWordMasteryLevel(progress?.mastery, words[0]),
-      nodeLevel
+      nodeLevel,
+      getSnapshottedWritingCompletions(words[0])
     ).initialStage
   ); // 1: Guided, 2: Trace, 3: Memory
   const [showPinyinHint, setShowPinyinHint] = useState(false);
@@ -513,7 +538,12 @@ export function WritingStageModal({
   const currentChar = currentWord.chars[charIndex] || currentWord.chars[0];
   const masteryLevel = getWordMasteryLevel(progress?.mastery, currentWord);
   const tierMeta = getMasteryTierMeta(masteryLevel);
-  const writingConfig = getAdaptiveWritingConfig(masteryLevel, nodeLevel);
+  const currentWritingCompletions = getSnapshottedWritingCompletions(currentWord);
+  const writingConfig = getAdaptiveWritingConfig(
+    masteryLevel,
+    nodeLevel,
+    currentWritingCompletions
+  );
   const stageMeta = getWritingStageMeta(charStage);
   const knownCharMeta = KNOWN_CHARACTER_INFO[currentChar] || null;
 
@@ -532,16 +562,24 @@ export function WritingStageModal({
   const totalStageSteps = useMemo(() => {
     return words.reduce((acc, w) => {
       const wLv = getWordMasteryLevel(progress?.mastery, w);
-      const wCfg = getAdaptiveWritingConfig(wLv, nodeLevel);
+      const wCfg = getAdaptiveWritingConfig(
+        wLv,
+        nodeLevel,
+        getSnapshottedWritingCompletions(w)
+      );
       return acc + (w.chars?.length || 1) * wCfg.stagesCount;
     }, 0);
-  }, [words, progress?.mastery, nodeLevel]);
+  }, [words, progress?.mastery, nodeLevel, getSnapshottedWritingCompletions]);
 
   const completedStageSteps = useMemo(() => {
     let count = 0;
     for (let i = 0; i < wordIndex; i++) {
       const wLv = getWordMasteryLevel(progress?.mastery, words[i]);
-      const wCfg = getAdaptiveWritingConfig(wLv, nodeLevel);
+      const wCfg = getAdaptiveWritingConfig(
+        wLv,
+        nodeLevel,
+        getSnapshottedWritingCompletions(words[i])
+      );
       count += (words[i]?.chars?.length || 1) * wCfg.stagesCount;
     }
     count += completedCharsInWord.length * writingConfig.stagesCount;
@@ -558,7 +596,8 @@ export function WritingStageModal({
     progress?.mastery,
     nodeLevel,
     writingConfig.stagesCount,
-    writingConfig.minStage
+    writingConfig.minStage,
+    getSnapshottedWritingCompletions
   ]);
 
   useEffect(() => {
@@ -817,9 +856,15 @@ export function WritingStageModal({
               feedbackTimerRef.current = setTimeout(() => {
                 if (liveWordIdx < liveWords.length - 1) {
                   const nextWord = liveWords[liveWordIdx + 1];
+                  const nextWordKey = nextWord?.hanzi || nextWord?.id;
+                  const nextWritingCompletions =
+                    nextWordKey && initialWritingCompletionsRef.current?.has(nextWordKey)
+                      ? initialWritingCompletionsRef.current.get(nextWordKey)
+                      : getWordWritingCompletions(liveProgress, nextWord);
                   const nextWordConfig = getAdaptiveWritingConfig(
                     getWordMasteryLevel(liveProgress?.mastery, nextWord),
-                    liveNodeLevel
+                    liveNodeLevel,
+                    nextWritingCompletions
                   );
                   setCompletedCharsInWord([]);
                   setWordXpAwarded(false);
@@ -1002,10 +1047,13 @@ export function WritingStageModal({
   const isLastWord = wordIndex === words.length - 1;
   const isRun2OrHigher = nodeLevel >= 1;
   const isMasteryTrial = nodeLevel >= 2;
+  const isFirstTimeWriting = currentWritingCompletions < 1;
   const hidePinyinScaffolding =
     !isCharComplete &&
+    !isFirstTimeWriting &&
     (isMasteryTrial || ((writingConfig.hidePinyin || isRun2OrHigher) && !showPinyinHint));
-  const hideHanziScaffolding = writingConfig.hideHanzi && !isCharComplete && !showPinyinHint;
+  const hideHanziScaffolding =
+    !isFirstTimeWriting && writingConfig.hideHanzi && !isCharComplete && !showPinyinHint;
 
   return (
     <StageModalMotionShell>
@@ -1074,7 +1122,9 @@ export function WritingStageModal({
                 )}
               </div>
               <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                {masteryLevel >= 7 || isMasteryTrial
+                {isFirstTimeWriting
+                  ? 'First-Time Writing: Complete all 3 guided calligraphy stages to learn stroke order'
+                  : masteryLevel >= 7 || isMasteryTrial
                   ? isMasteryTrial && masteryLevel < 7
                     ? 'Trial 3/3 Blind Memory: Write directly in Stage 3 (No Outline or Pinyin)'
                     : 'Lv.7+ Blind Recall: Write directly from memory (Stage 3)'
@@ -1325,7 +1375,8 @@ export function WritingStageModal({
                       const nextWord = words[wordIndex + 1];
                       const nextWordConfig = getAdaptiveWritingConfig(
                         getWordMasteryLevel(progress?.mastery, nextWord),
-                        nodeLevel
+                        nodeLevel,
+                        getSnapshottedWritingCompletions(nextWord)
                       );
                       setCompletedCharsInWord([]);
                       setWordXpAwarded(false);
@@ -1425,12 +1476,6 @@ export function WritingStageModal({
               )}
             </div>
           </div>
-        </div>
-
-        <div className="pt-2 text-center text-[11px] font-bold text-slate-400">
-          {isCharComplete
-            ? 'Completed! Advancing automatically...'
-            : `Draw strokes in order to complete ${stageMeta.shortLabel}`}
         </div>
     </StageModalMotionShell>
   );
@@ -2076,8 +2121,8 @@ export function AudioSpeechStageModal({
           )}
         </motion.div>
 
-        <div className="pt-1 text-center text-[11px] font-bold text-slate-400">
-          {canAdvance && isInspectingExample ? (
+        {canAdvance && isInspectingExample && (
+          <div className="pt-1">
             <button
               type="button"
               onClick={() => {
@@ -2091,12 +2136,8 @@ export function AudioSpeechStageModal({
             >
               Continue →
             </button>
-          ) : canAdvance ? (
-            'Auto-advancing to next word...'
-          ) : (
-            'Complete the activity above to auto-advance'
-          )}
-        </div>
+          </div>
+        )}
     </StageModalMotionShell>
   );
 }
@@ -2729,25 +2770,19 @@ export function BossChallengeModal({
           </motion.div>
         )}
 
-        {status === 'playing' && (
-          <div className="pt-1 text-center text-[11px] font-bold text-slate-400">
-            {isAnswered && isInspectingExample ? (
-              <button
-                type="button"
-                onClick={() =>
-                  advanceBossTurnNow(
-                    pendingNextHeartsRef.current !== null ? pendingNextHeartsRef.current : hearts
-                  )
-                }
-                className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
-              >
-                Next Turn →
-              </button>
-            ) : isAnswered ? (
-              'Auto-advancing to next turn...'
-            ) : (
-              `Select an answer before the ${turnDurationSeconds}s timer expires!`
-            )}
+        {status === 'playing' && isAnswered && isInspectingExample && (
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() =>
+                advanceBossTurnNow(
+                  pendingNextHeartsRef.current !== null ? pendingNextHeartsRef.current : hearts
+                )
+              }
+              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+            >
+              Next Turn →
+            </button>
           </div>
         )}
     </StageModalMotionShell>

@@ -41,6 +41,7 @@ import {
   buildToneSandhiOptions,
   buildHskMockExamQuestions,
   getWordMasteryLevel,
+  getWordWritingCompletions,
   getMasteryTierMeta,
   getAdaptiveWritingConfig,
   useSessionTimer,
@@ -1125,12 +1126,6 @@ export function ToneSandhiDrillModal({
             </div>
           )}
         </div>
-
-        <div className="pt-1 text-center text-[11px] font-bold text-slate-400">
-          {isAnswered
-            ? 'Auto-advancing to next item...'
-            : 'Tap a tone pattern above to answer'}
-        </div>
       </div>
     </div>
   );
@@ -1689,14 +1684,40 @@ export function AdaptiveMixedSessionModal({
   const [recogAnswered, setRecogAnswered] = useState(false);
   const [recogSelectedOption, setRecogSelectedOption] = useState(null);
 
+  const initialWritingCompletionsRef = useRef(null);
+  if (initialWritingCompletionsRef.current === null) {
+    const snapshot = new window.Map();
+    queue.forEach((qItem) => {
+      const w = qItem?.word;
+      const key = w?.hanzi || w?.id;
+      if (key && !snapshot.has(key)) {
+        snapshot.set(key, getWordWritingCompletions(progress, w));
+      }
+    });
+    initialWritingCompletionsRef.current = snapshot;
+  }
+
+  const getSnapshottedWritingCompletions = useCallback(
+    (wordObj) => {
+      const key = wordObj?.hanzi || wordObj?.id;
+      if (key && initialWritingCompletionsRef.current?.has(key)) {
+        return initialWritingCompletionsRef.current.get(key);
+      }
+      return getWordWritingCompletions(progress, wordObj);
+    },
+    [progress]
+  );
+
   // Sub-state for 'writing' modality
   const [charIndex, setCharIndex] = useState(0);
-  const [charStage, setCharStage] = useState(() =>
-    getAdaptiveWritingConfig(
-      getWordMasteryLevel(progress?.mastery, queue[0]?.word || UNIT_1_WORDS[0]),
-      Number(sessionConfig?.nodeLevel || 0)
-    ).initialStage
-  );
+  const [charStage, setCharStage] = useState(() => {
+    const firstWord = queue[0]?.word || UNIT_1_WORDS[0];
+    return getAdaptiveWritingConfig(
+      getWordMasteryLevel(progress?.mastery, firstWord),
+      Number(sessionConfig?.nodeLevel || 0),
+      getSnapshottedWritingCompletions(firstWord)
+    ).initialStage;
+  });
   const [scriptStatus, setScriptStatus] = useState('loading');
   const [charLoadError, setCharLoadError] = useState(false);
   const [writerModeStatus, setWriterModeStatus] = useState('quiz');
@@ -1759,7 +1780,12 @@ export function AdaptiveMixedSessionModal({
   const currentChar = currentWordChars[charIndex] || currentWordChars[0] || '';
   const masteryLv = getWordMasteryLevel(progress?.mastery, currentWord);
   const masteryTierMeta = getMasteryTierMeta(masteryLv);
-  const writingConfig = getAdaptiveWritingConfig(masteryLv, nodeLevel);
+  const currentWritingCompletions = getSnapshottedWritingCompletions(currentWord);
+  const writingConfig = getAdaptiveWritingConfig(
+    masteryLv,
+    nodeLevel,
+    currentWritingCompletions
+  );
 
   const autoAdvanceDelayRef = useRef(1400);
 
@@ -2028,12 +2054,18 @@ export function AdaptiveMixedSessionModal({
         ? getWordMasteryLevel(progress?.mastery, nextItem.word)
         : 0;
       setCharIndex(0);
-      setCharStage(getAdaptiveWritingConfig(nextWordLv, nodeLevel).initialStage);
+      setCharStage(
+        getAdaptiveWritingConfig(
+          nextWordLv,
+          nodeLevel,
+          getSnapshottedWritingCompletions(nextItem?.word)
+        ).initialStage
+      );
       setStepIdx(nextStepIdx);
     } else {
       finishMixedSession(liveBonus, liveMax);
     }
-  }, [stepIdx, finishMixedSession, progress?.mastery, nodeLevel]);
+  }, [stepIdx, finishMixedSession, progress?.mastery, nodeLevel, getSnapshottedWritingCompletions]);
 
   // Dedicated auto-advance effect strictly tied to [stepCompleted, stepIdx, isInspectingExample, pauseAutoAdvance]
   // Pauses cleanly if the learner inspects a character or needs time to read a diagnostic / passage translation.
@@ -2843,10 +2875,13 @@ export function AdaptiveMixedSessionModal({
     (isMasteryTrial ||
       isPinyinMeaningComboStep ||
       ((masteryLv >= 4 || isRun2OrHigher) && !showPinyinHint));
+  const isFirstTimeWriting = currentWritingCompletions < 1;
   const hideWritingPinyin =
     !isCurrentWritingCharDone &&
+    !isFirstTimeWriting &&
     (isMasteryTrial || ((writingConfig.hidePinyin || isRun2OrHigher) && !showPinyinHint));
-  const hideWritingHanzi = writingConfig.hideHanzi && !isCurrentWritingCharDone && !showPinyinHint;
+  const hideWritingHanzi =
+    !isFirstTimeWriting && writingConfig.hideHanzi && !isCurrentWritingCharDone && !showPinyinHint;
   const hideSpeakingPinyin =
     !stepCompleted &&
     (isMasteryTrial || ((masteryLv >= 4 || isRun2OrHigher) && !showPinyinHint));
@@ -2880,14 +2915,9 @@ export function AdaptiveMixedSessionModal({
             }}
           />
 
-          {/* Dynamic Modality Pill Strip */}
-          <div className="mt-2.5 flex items-center justify-between gap-2 bg-slate-950/90 border border-slate-800 rounded-2xl px-3 py-2">
-            <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
-              <span
-                className={`text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full border shrink-0 ${modalityInfo.badgeClass}`}
-              >
-                {modalityInfo.label}
-              </span>
+          {/* Subtle Inline Meta Row (Non-Redundant Badges Only) */}
+          <div className="mt-2 flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
               {isRun2OrHigher && (
                 <span
                   className={`font-pixel-header text-[8px] uppercase px-2 py-0.5 rounded-[2px] border shrink-0 ${
@@ -2900,17 +2930,15 @@ export function AdaptiveMixedSessionModal({
                 </span>
               )}
               {currentItem?.isPastLessonReview && (
-                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 shrink-0">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[2px] bg-amber-500/20 text-amber-300 border border-amber-400/40 shrink-0">
                   Past Lesson Review
                 </span>
               )}
-              <span className="text-[11px] text-slate-400 truncate">
-                {currentItem?.reason || sessionConfig.badgeText}
-              </span>
             </div>
-            <span className={`inline-flex flex-col items-center justify-center leading-tight px-2 py-1 shrink-0 rounded-lg border ${masteryTierMeta.badgeClass}`}>
-              <span className="text-[11px] font-black leading-tight">Lv.{masteryLv}/10</span>
-              <span className="text-[10px] font-bold leading-tight">{masteryTierMeta.tier}</span>
+            <span
+              className={`ml-auto text-[10px] font-black px-2 py-0.5 shrink-0 rounded-[2px] border ${masteryTierMeta.badgeClass}`}
+            >
+              Lv.{masteryLv}/10
             </span>
           </div>
         </div>
@@ -4220,6 +4248,10 @@ export function AdaptiveMixedSessionModal({
                 : lessonWordPool
             }
             nodeLevel={nodeLevel}
+            writingCompletions={getWordWritingCompletions(
+              progress,
+              activeGenerativeItem?.targetWord || currentWord
+            )}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
             isSlowMode={isSlowMode}
@@ -4273,8 +4305,8 @@ export function AdaptiveMixedSessionModal({
           />
         )}
 
-        <div className="pt-1 text-center text-[11px] font-bold text-slate-400">
-          {stepCompleted && (isInspectingExample || pauseAutoAdvance) ? (
+        {stepCompleted && (isInspectingExample || pauseAutoAdvance) && (
+          <div className="pt-1">
             <button
               type="button"
               onClick={advanceMixedStepNow}
@@ -4282,12 +4314,8 @@ export function AdaptiveMixedSessionModal({
             >
               Continue →
             </button>
-          ) : stepCompleted ? (
-            'Auto-advancing to next item...'
-          ) : (
-            `Complete the ${modalityInfo.shortLabel} prompt above`
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -5933,9 +5961,9 @@ export function NumbersTimeLabModal({
           </div>
         )}
 
-        {/* FOOTER CONTROLS */}
-        {!showBatchSummary && (
-          <div className="pt-1 space-y-2">
+        {/* FOOTER CONTROLS (ACTIONABLE BUTTONS ONLY) */}
+        {!showBatchSummary && ((isAnswered && isInspectingExample) || answeredCount >= 3) && (
+          <div className="pt-1 flex items-center justify-end gap-2">
             {isAnswered && isInspectingExample ? (
               <button
                 type="button"
@@ -5945,24 +5973,13 @@ export function NumbersTimeLabModal({
                 Next Round →
               </button>
             ) : (
-              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-400">
-                <span>
-                  {isAnswered
-                    ? 'Auto-advancing to next procedural prompt...'
-                    : isListeningFormat
-                    ? 'Type numeric value or pick 1 of 4 options'
-                    : 'Tap the matching Mandarin Hanzi expression'}
-                </span>
-                {answeredCount >= 3 && (
-                  <button
-                    type="button"
-                    onClick={handleClaimAndFinish}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-400/40 text-amber-300 text-[10px] font-black shrink-0"
-                  >
-                    Finish & Claim XP
-                  </button>
-                )}
-              </div>
+              <button
+                type="button"
+                onClick={handleClaimAndFinish}
+                className="game-btn-3d px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-300 text-[10px] font-black shrink-0"
+              >
+                Finish &amp; Claim XP
+              </button>
             )}
           </div>
         )}

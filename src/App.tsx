@@ -2112,8 +2112,8 @@ export default function App() {
       <div className="w-full max-w-md min-h-dvh bg-slate-900 border-x border-slate-800/80 flex flex-col justify-between pb-28 relative">
         <OfflineIndicator />
 
-        {/* STICKY GAMIFIED 16-BIT PIXEL RPG TOP BAR */}
-        <header className="sticky top-0 z-30 bg-slate-900 border-b-2 border-slate-700 px-3.5 pt-[max(16px,env(safe-area-inset-top))] pb-2.5 space-y-2 shadow-[0_4px_0_#020617]">
+        {/* STICKY GAMIFIED 16-BIT PIXEL RPG TOP BAR (SINGLE COMPACT ROW) */}
+        <header className="sticky top-0 z-30 bg-slate-900 border-b-2 border-slate-700 px-3.5 pt-[max(16px,env(safe-area-inset-top))] pb-2.5 shadow-[0_4px_0_#020617]">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -2126,21 +2126,21 @@ export default function App() {
             >
               <div className="w-8 h-8 rounded-[2px] bg-[#dc2626] border-2 border-amber-400 group-hover:border-amber-200 flex items-center justify-center font-hanzi font-black text-base text-white shadow-[0_2px_0_#020617] shrink-0 relative">
                 <span>汉</span>
-                <span className="absolute -bottom-1 -right-1 px-1 rounded-[1px] bg-amber-400 text-slate-950 font-pixel-header text-[7px] leading-tight border border-slate-950">
-                  {currentLevel}
+                <span className="absolute -bottom-1 -right-1.5 px-1 rounded-[1px] bg-amber-400 text-slate-950 font-pixel-header text-[6.5px] leading-tight border border-slate-950 whitespace-nowrap">
+                  Lv.{currentLevel}
                 </span>
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 pl-0.5">
                 <div className="font-pixel-header text-[9px] text-white group-hover:text-amber-300 truncate transition-colors">
-                  HanziApp • Lv.{currentLevel}
+                  HanziApp
                 </div>
-                <div className="w-24 mt-1">
+                <div className="w-20 mt-1">
                   <PixelBlockGauge
                     value={xpIntoLevel}
                     max={xpForNextLevel}
-                    blocks={10}
+                    blocks={8}
                     filledClass="bg-amber-400"
-                    emptyClass="bg-slate-900"
+                    emptyClass="bg-slate-950"
                     heightClass="h-1.5"
                   />
                 </div>
@@ -2149,6 +2149,21 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 shrink-0">
               <PWAInstallButton />
+
+              {/* Daily Streak Pill */}
+              <div
+                title={
+                  studiedToday
+                    ? 'Daily Streak (Studied Today)'
+                    : streakAtRisk
+                    ? 'Daily Streak (Study Today to Keep Streak)'
+                    : 'Daily Streak'
+                }
+                className="px-2 py-1 rounded-[2px] bg-slate-950 border-2 border-amber-500 text-amber-300 text-xs font-black flex items-center gap-1"
+              >
+                <PixelFlameSprite active={effectiveStreak > 0} className="w-3.5 h-3.5" />
+                <span className="font-pixel-header text-[10px]">{effectiveStreak}</span>
+              </div>
 
               {/* Speed Toggle Button (1.0x vs 0.65x) */}
               <button
@@ -2165,86 +2180,31 @@ export default function App() {
                 <span>{progress.isSlowMode ? '0.65x' : '1.0x'}</span>
               </button>
 
-              {/* Daily Streak Counter with Pixel Flame Sprite */}
-              <div
-                title={
-                  studiedToday
-                    ? 'Daily Streak (Studied Today)'
-                    : streakAtRisk
-                    ? 'Daily Streak (Study Today to Keep Streak)'
-                    : 'Daily Streak'
-                }
-                className="px-2 py-1 rounded-[2px] bg-slate-950 border-2 border-amber-500 text-amber-300 text-xs font-black flex items-center gap-1"
-              >
-                <PixelFlameSprite active={effectiveStreak > 0} className="w-3.5 h-3.5" />
-                <span className="font-pixel-header text-[10px]">{effectiveStreak}</span>
-              </div>
-
-              {/* Total XP Counter with Pixel Gold Coin Sprite */}
-              <div
-                title="Total XP"
-                className="px-2 py-1 rounded-[2px] bg-slate-950 border-2 border-amber-400 text-amber-300 text-xs font-black flex items-center gap-1"
-              >
-                <PixelCoinSprite className="w-3.5 h-3.5" />
-                <span className="font-pixel-header text-[10px]">{progress.xp}</span>
-              </div>
-
-              {/* Mastered Characters Counter with Pixel Crown Sprite */}
-              <div
-                title="Mastered Words (Lv. 8-10)"
-                className="px-2 py-1 rounded-[2px] bg-slate-950 border-2 border-emerald-500 text-emerald-300 text-xs font-black flex items-center gap-1"
-              >
-                <PixelCrownSprite className="w-3.5 h-3.5" />
-                <span className="font-pixel-header text-[10px]">{globalStats.masteredWordsCount}</span>
-              </div>
-
-              {/* Sound FX Mute / Unmute Toggle */}
+              {/* Compact Modes Guide Compass Button */}
               <button
                 type="button"
-                onClick={handleToggleMuteSfx}
-                title={progress.soundMuted ? 'Unmute UI Sound FX' : 'Mute UI Sound FX'}
-                className="game-btn-3d p-1.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-slate-300"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsModesGuideOpen(true);
+                }}
+                title={
+                  srsDueCount > 0
+                    ? `Modes Guide (${srsDueCount} SRS Due)`
+                    : 'Modes Guide'
+                }
+                aria-label="Open Modes Guide"
+                className="game-btn-3d relative p-1.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 hover:border-amber-400 text-amber-300 transition-colors"
               >
-                {progress.soundMuted ? (
-                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                <Compass className="w-3.5 h-3.5" />
+                {srsDueCount > 0 && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-amber-400 border border-slate-950"
+                  />
                 )}
               </button>
             </div>
           </div>
-
-          {/* Study Modes Directory Quick Launcher Bar */}
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.playPop();
-              setIsModesGuideOpen(true);
-            }}
-            className="w-full cursor-pointer rounded-[2px] px-2.5 py-1.5 border-2 bg-slate-950 hover:bg-slate-900 border-slate-700 hover:border-amber-400/70 flex items-center justify-between gap-2.5 transition-all"
-          >
-            <div className="flex items-center gap-1.5 min-w-0">
-              <Compass className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span className="text-[10px] font-black uppercase tracking-wider text-slate-200 truncate">
-                Modes Guide
-              </span>
-              <span className="text-[10px] font-bold text-slate-400 truncate hidden sm:inline">
-                • All Study Tools
-              </span>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {srsDueCount > 0 && (
-                <span className="px-1.5 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-[9px] font-black text-amber-300">
-                  {srsDueCount} Due
-                </span>
-              )}
-              <span className="px-1.5 py-0.5 rounded-[2px] bg-slate-900 border border-slate-700 text-[9px] font-bold text-slate-300">
-                {unlockedWordsCount} Words
-              </span>
-              <ChevronRight className="w-3.5 h-3.5 text-amber-300" />
-            </div>
-          </button>
         </header>
 
         {/* TOAST NOTIFICATION BANNER (16-BIT RPG DIALOGUE BOX) */}
@@ -2281,7 +2241,6 @@ export default function App() {
               speakMandarin={speakMandarin}
               onSelectStageNode={handleSelectStageNode}
               onOpenLibraryImporter={() => setActiveTab('library')}
-              onOpenModesGuide={() => setIsModesGuideOpen(true)}
             />
           )}
 
@@ -2634,6 +2593,8 @@ export default function App() {
               defaultDataBaseUrl={DEFAULT_REMOTE_DATA_BASE_URL}
               getDataBaseUrl={getDataBaseUrl}
               onToggleSpeed={handleToggleSpeed}
+              soundMuted={Boolean(progress.soundMuted)}
+              onToggleMuteSfx={handleToggleMuteSfx}
               speakMandarin={speakMandarin}
               onExportAllData={handleExportAllData}
               onImportBackupData={handleImportBackupData}

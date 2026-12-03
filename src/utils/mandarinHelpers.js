@@ -1502,7 +1502,44 @@ export function getMasteryTierMeta(level = 0) {
   };
 }
 
-export function getAdaptiveWritingConfig(masteryLv = 0, nodeLevel = 0) {
+export function getWordWritingCompletions(progress, word) {
+  if (!progress || !word) return 0;
+  const hanziKey = typeof word.hanzi === 'string' ? word.hanzi.trim() : '';
+  const idKey = word.id != null ? String(word.id).trim() : '';
+  const maps = [progress.skillTelemetry, progress.wordSkillTelemetry].filter(
+    (m) => m && typeof m === 'object'
+  );
+  let maxCompletions = 0;
+  for (const telemetryMap of maps) {
+    const entryByHanzi = hanziKey ? telemetryMap[hanziKey] : null;
+    const entryById = idKey ? telemetryMap[idKey] : null;
+    const candidate = Math.max(
+      Number(entryByHanzi?.writing?.completions || 0),
+      Number(entryById?.writing?.completions || 0)
+    );
+    if (Number.isFinite(candidate) && candidate > maxCompletions) {
+      maxCompletions = candidate;
+    }
+  }
+  return maxCompletions;
+}
+
+export function getAdaptiveWritingConfig(
+  masteryLv = 0,
+  nodeLevel = 0,
+  writingCompletions = null
+) {
+  if (writingCompletions !== null && Number(writingCompletions) < 1) {
+    return {
+      initialStage: 1,
+      minStage: 1,
+      stagesCount: 3,
+      isBlindRecall: false,
+      hidePinyin: false,
+      hideHanzi: false,
+      badgeLabel: 'First-Time Writing • 3-Stage Guided'
+    };
+  }
   const lv = Math.max(0, Math.min(10, Math.round(Number(masteryLv) || 0)));
   const nLv = Math.max(0, Math.floor(Number(nodeLevel) || 0));
   if (lv >= 7 || nLv >= 2) {

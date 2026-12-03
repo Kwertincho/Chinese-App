@@ -100,6 +100,7 @@ export function ContextualWritingCard({
   masteryMap = {},
   courseWords = [],
   nodeLevel = 0,
+  writingCompletions = 0,
   isCompleted = false,
   cardAnim = 'idle',
   isSlowMode,
@@ -113,7 +114,7 @@ export function ContextualWritingCard({
   const targetHanzi = String(targetWord?.hanzi || '').trim();
   const targetChars = useMemo(() => extractHanziChars(targetWord), [targetWord]);
   const itemKey = `${item?.id || item?.hanzi || 'ctx_write'}_${targetHanzi}`;
-  const showOutline = masteryLv <= 3 && nodeLevel === 0;
+  const showOutline = Number(writingCompletions || 0) < 1 || (masteryLv <= 3 && nodeLevel === 0);
 
   const [scriptStatus, setScriptStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
   const [charLoadError, setCharLoadError] = useState(false);
