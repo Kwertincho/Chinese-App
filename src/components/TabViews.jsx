@@ -1009,12 +1009,8 @@ export function SmartReviewArenaView({
   const [isLockedGrammarOpen, setIsLockedGrammarOpen] = useState(false);
   const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
 
-  const isSentenceBuilderUnlocked =
-    unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder;
   const isToneDrillUnlocked =
     unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.tone_sandhi_drill;
-  const isClozeUnlocked =
-    unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.cloze;
   const isBlitzUnlocked =
     unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.blitz_match;
   const isHskMockUnlocked =
@@ -1092,6 +1088,12 @@ export function SmartReviewArenaView({
         : scannedPool;
     return countWordsAtLeastLevel(progress?.mastery, referencePool, 1);
   }, [allUniqueWordsArray, scannedPool, progress?.mastery]);
+
+  const studiedSentenceGateCount = Math.min(unlockedWordsCount, learnedLv1PlusCount);
+  const isSentenceBuilderUnlocked =
+    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder;
+  const isClozeUnlocked =
+    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.cloze;
 
   const isSrsActive = learnedLv1PlusCount >= SRS_ACTIVATION_MIN_WORDS;
 
@@ -1681,9 +1683,9 @@ export function SmartReviewArenaView({
       tag: 'Word Order Puzzle',
       title: 'Sentence Builder',
       subtitle: 'Reconstruct Examples',
-      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
-      lockedToastTitle: 'Mode Locked (12+ Words Required)',
-      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or import more words!`,
+      lockedDetail: `Unlocks at 12 studied words — ${studiedSentenceGateCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 12 studied words — ${studiedSentenceGateCount}/12 studied. Complete lessons on the Map to form real i+0 sentences!`,
       icon: Sparkles,
       unlockedClass:
         'bg-gradient-to-br from-purple-500/20 to-indigo-500/20 hover:from-purple-500/30 hover:to-indigo-500/30 border-purple-400/50',
@@ -1749,9 +1751,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'Fill-in-the-Blank',
       subtitle: '[ ___ ] 4-Option Context',
-      lockedDetail: `Unlocks at 25 words — ${unlockedWordsCount}/25`,
-      lockedToastTitle: 'Mode Locked (25+ Words Required)',
-      lockedToastMsg: `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`,
+      lockedDetail: `Unlocks at 25 studied words — ${studiedSentenceGateCount}/25`,
+      lockedToastTitle: 'Mode Locked (25+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 25 studied words — ${studiedSentenceGateCount}/25 studied. Study more vocabulary on the Map!`,
       icon: BookOpen,
       unlockedClass:
         'bg-gradient-to-br from-cyan-500/20 to-teal-500/20 hover:from-cyan-500/30 hover:to-teal-500/30 border-cyan-400/50',

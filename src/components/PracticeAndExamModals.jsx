@@ -51,7 +51,8 @@ import {
   loadHanziWriterScript,
   buildConfusableDrillItems,
   CJK_SINGLE_CHAR_REGEX,
-  extractWritableCjkChars
+  extractWritableCjkChars,
+  isWordDiscovered
 } from '../utils/mandarinHelpers.js';
 import {
   ChaoToneVisualizer,
@@ -1823,11 +1824,6 @@ export function AdaptiveMixedSessionModal({
     }
   }, []);
 
-  const sentencePuzzle = useMemo(
-    () => buildSentenceBuilderPuzzle(currentWord),
-    [currentWord]
-  );
-
   const lessonWordPool = useMemo(() => {
     const map = new window.Map();
     queue.forEach((q) => {
@@ -1838,6 +1834,46 @@ export function AdaptiveMixedSessionModal({
     });
     return Array.from(map.values());
   }, [queue]);
+
+  // Keep refs to latest pool & progress so Sentence Builder uses fresh discovered words on each new step
+  // without re-shuffling tiles mid-step when answering updates progress.
+  const latestEnrichedUnlockedRef = useRef(enrichedUnlockedWords);
+  latestEnrichedUnlockedRef.current = enrichedUnlockedWords;
+  const latestLessonPoolRef = useRef(lessonWordPool);
+  latestLessonPoolRef.current = lessonWordPool;
+  const latestProgressRef = useRef(progress);
+  latestProgressRef.current = progress;
+
+  const sentencePuzzle = useMemo(() => {
+    const rawPool =
+      Array.isArray(latestEnrichedUnlockedRef.current) &&
+      latestEnrichedUnlockedRef.current.length > 0
+        ? latestEnrichedUnlockedRef.current
+        : latestLessonPoolRef.current;
+
+    const isSmartReview =
+      sessionConfig?.stageId === null || sessionConfig?.stageId === undefined;
+    let sentenceBuilderPool = rawPool;
+    if (isSmartReview) {
+      const discoveredPool = rawPool.filter((w) =>
+        isWordDiscovered(w, latestProgressRef.current)
+      );
+      if (discoveredPool.length >= 4) {
+        sentenceBuilderPool = discoveredPool;
+      }
+    }
+
+    let genSentence = null;
+    if (currentModality === 'sentence_builder') {
+      try {
+        genSentence = generateSentenceForWord(currentWord, sentenceBuilderPool);
+      } catch (err) {
+        console.warn('[AdaptiveMixedSessionModal] Sentence Builder generative fallback:', err);
+      }
+    }
+
+    return buildSentenceBuilderPuzzle(currentWord, sentenceBuilderPool, genSentence);
+  }, [currentModality, currentWord?.hanzi, currentWord?.id, sessionConfig?.stageId, stepIdx]);
 
   const fallbackClassifierItems = useMemo(() => {
     const sourcePool =

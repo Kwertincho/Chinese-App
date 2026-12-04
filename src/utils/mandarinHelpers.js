@@ -9,7 +9,8 @@ import {
   WRITING_MASTERY_STAGES,
   HANZI_WRITER_CDN
 } from '../data/curriculumData.js';
-import { getLexiconEntry } from '../engine/linguisticDataLoader.js';
+import { getLexiconEntry, getMasterLexiconMap } from '../engine/linguisticDataLoader.js';
+import { mineCorpusSentences } from '../engine/corpusMiner.js';
 
 // ============================================================================
 // PINYIN NORMALIZATION, ANDROID KEYBOARD ('v' -> 'ü'), TONE & DICTATION HELPERS
@@ -815,56 +816,293 @@ function buildSynthesizedContextExample(norm, seed = 0) {
   };
 }
 
-export function buildSentenceBuilderPuzzle(word = UNIT_1_WORDS[0]) {
+const SENTENCE_BUILDER_BASE_FUNCTION_WORDS = [
+  '我',
+  '你',
+  '他',
+  '她',
+  '的',
+  '了',
+  '吗',
+  '呢',
+  '吧',
+  '不',
+  '很',
+  '是',
+  '在',
+  '有',
+  '也',
+  '都',
+  '这',
+  '那'
+];
+
+export function segmentSentenceIntoRealWords(
+  cleanSentence = '',
+  targetHanzi = '',
+  unlockedWords = []
+) {
+  const cleaned = String(cleanSentence || '').replace(/[，。！？、；：“”‘’!?,.\s]/g, '');
+  if (!cleaned) return [];
+
+  const cleanTarget = String(targetHanzi || '').replace(/[，。！？、；：“”‘’!?,.\s]/g, '');
+  const targetChars = Array.from(cleanTarget);
+  const chars = Array.from(cleaned);
+
+  // Build local fast lookup Set (targetHanzi + unlockedWords + UNIT_1_WORDS + KNOWN_CHARACTER_INFO)
+  // and pair with O(1) lookup against getMasterLexiconMap() without cloning the full 11k+ map
+  const localDictSet = new Set();
+  if (cleanTarget) localDictSet.add(cleanTarget);
+
+  if (Array.isArray(unlockedWords)) {
+    for (let i = 0; i < unlockedWords.length; i++) {
+      const entry = unlockedWords[i];
+      const h =
+        typeof entry === 'string'
+          ? entry.trim()
+          : String(entry?.hanzi || entry?.simplified || '').trim();
+      if (h) localDictSet.add(h);
+    }
+  }
+
+  for (let i = 0; i < UNIT_1_WORDS.length; i++) {
+    if (UNIT_1_WORDS[i]?.hanzi) localDictSet.add(UNIT_1_WORDS[i].hanzi);
+  }
+  Object.keys(KNOWN_CHARACTER_INFO || {}).forEach((ch) => {
+    if (ch) localDictSet.add(ch);
+  });
+
+  const masterLexiconMap =
+    typeof getMasterLexiconMap === 'function' ? getMasterLexiconMap() : null;
+
+  const isKnownDictWord = (candidate) =>
+    localDictSet.has(candidate) ||
+    Boolean(masterLexiconMap && masterLexiconMap.has(candidate));
+
+  const tokens = [];
+  let cursor = 0;
+
+  while (cursor < chars.length) {
+    // Always preserve targetHanzi intact when encountered at cursor
+    if (
+      targetChars.length > 0 &&
+      cursor + targetChars.length <= chars.length &&
+      chars.slice(cursor, cursor + targetChars.length).join('') === cleanTarget
+    ) {
+      tokens.push(cleanTarget);
+      cursor += targetChars.length;
+      continue;
+    }
+
+    // Forward Maximum Matching (FMM): check word lengths 4 -> 3 -> 2
+    let matchedWord = null;
+    const maxLen = Math.min(4, chars.length - cursor);
+
+    // Find next occurrence of targetHanzi (if multi-char) so we don't slice into it
+    let nextTargetStart = -1;
+    if (targetChars.length >= 2) {
+      for (let pos = cursor + 1; pos <= chars.length - targetChars.length; pos++) {
+        if (chars.slice(pos, pos + targetChars.length).join('') === cleanTarget) {
+          nextTargetStart = pos;
+          break;
+        }
+      }
+    }
+
+    const boundedMaxLen =
+      nextTargetStart > cursor ? Math.min(maxLen, nextTargetStart - cursor) : maxLen;
+
+    for (let len = boundedMaxLen; len >= 2; len--) {
+      const candidate = chars.slice(cursor, cursor + len).join('');
+      if (isKnownDictWord(candidate)) {
+        matchedWord = candidate;
+        break;
+      }
+    }
+
+    if (matchedWord) {
+      tokens.push(matchedWord);
+      cursor += Array.from(matchedWord).length;
+    } else {
+      // Unrecognized character falls back to a clean 1-char token (never glued onto adjacent words)
+      tokens.push(chars[cursor]);
+      cursor += 1;
+    }
+  }
+
+  return tokens;
+}
+
+export function buildSentenceBuilderPuzzle(
+  word = UNIT_1_WORDS[0],
+  knownWordsPool = [],
+  prebuiltGenerativeSentence = null
+) {
   const norm = normalizeWordEntry(word);
-  const hasRealExample = hasRealMultiWordExample(norm);
+  const safePool = Array.isArray(knownWordsPool) ? knownWordsPool : [];
+  const hasPool = safePool.length > 0;
+
+  const stripSentPunct = (str = '') =>
+    String(str || '').replace(/[，。！？、；：“”‘’!?,.\s]/g, '');
+
+  const extractCleanTokens = (rawTokens) => {
+    if (!Array.isArray(rawTokens)) return [];
+    return rawTokens
+      .map((t) => {
+        const rawText = typeof t === 'string' ? t : t?.hanzi || t?.text || '';
+        return stripSentPunct(rawText);
+      })
+      .filter(Boolean);
+  };
+
+  // Build knownSet of Hanzi strings from knownWordsPool (+ basic single-char function words when >= 10)
+  const knownSet = new Set();
+  const poolPinyinMap = new Map();
+  if (norm.hanzi) {
+    knownSet.add(norm.hanzi);
+    if (norm.pinyin) poolPinyinMap.set(norm.hanzi, norm.pinyin);
+  }
+  for (let i = 0; i < safePool.length; i++) {
+    const entry = safePool[i];
+    const h =
+      typeof entry === 'string'
+        ? entry.trim()
+        : String(entry?.hanzi || entry?.simplified || '').trim();
+    if (h) {
+      knownSet.add(h);
+      if (typeof entry === 'object' && entry?.pinyin && !poolPinyinMap.has(h)) {
+        poolPinyinMap.set(h, entry.pinyin);
+      }
+    }
+  }
+  if (safePool.length >= 10) {
+    SENTENCE_BUILDER_BASE_FUNCTION_WORDS.forEach((fw) => knownSet.add(fw));
+  }
+
   let rawHanzi = '';
   let cleanSentence = '';
   let englishTranslation = norm.exampleEnglish || norm.meaning;
   let pinyinHint = norm.examplePinyin || norm.pinyin;
   let tokens = [];
+  let isFallbackSimple = false;
+  const genTokenPinyinMap = new Map();
 
-  if (hasRealExample) {
-    rawHanzi = String(
+  // Priority 1: Prebuilt generative i+0 sentence
+  if (prebuiltGenerativeSentence && Array.isArray(prebuiltGenerativeSentence.tokens)) {
+    const genTokens = extractCleanTokens(prebuiltGenerativeSentence.tokens);
+    if (genTokens.length >= 2) {
+      prebuiltGenerativeSentence.tokens.forEach((tok) => {
+        if (tok && typeof tok === 'object') {
+          const k = stripSentPunct(tok.hanzi || tok.text || '');
+          if (k && tok.pinyin && !genTokenPinyinMap.has(k)) {
+            genTokenPinyinMap.set(k, tok.pinyin);
+          }
+        }
+      });
+      tokens = genTokens;
+      rawHanzi = String(prebuiltGenerativeSentence.hanzi || genTokens.join('')).trim();
+      cleanSentence = stripSentPunct(rawHanzi);
+      pinyinHint = String(prebuiltGenerativeSentence.pinyin || norm.pinyin || '').trim();
+      englishTranslation = String(
+        prebuiltGenerativeSentence.english || norm.meaning || norm.english || ''
+      ).trim();
+    }
+  }
+
+  // Priority 2: i+0 Corpus Mining for target word
+  if (tokens.length < 2 && hasPool) {
+    try {
+      const corpusMatches = mineCorpusSentences(safePool, {
+        mode: 'i0_only',
+        targetWord: norm,
+        limit: 3
+      });
+      if (Array.isArray(corpusMatches) && corpusMatches.length > 0) {
+        const targetMatch = corpusMatches.find((m) => {
+          const cTokens = extractCleanTokens(m?.tokens);
+          if (cTokens.length < 2) return false;
+          return Boolean(
+            m?.matchedTarget ||
+              (norm.hanzi &&
+                (cTokens.includes(norm.hanzi) ||
+                  String(m?.hanzi || '').includes(norm.hanzi)))
+          );
+        });
+        if (targetMatch) {
+          tokens = extractCleanTokens(targetMatch.tokens);
+          rawHanzi = String(targetMatch.hanzi || tokens.join('')).trim();
+          cleanSentence = stripSentPunct(rawHanzi);
+          pinyinHint = String(targetMatch.pinyin || norm.pinyin || '').trim();
+          englishTranslation = String(
+            targetMatch.english || norm.meaning || norm.english || ''
+          ).trim();
+        }
+      }
+    } catch (err) {
+      console.warn('[buildSentenceBuilderPuzzle] i+0 corpus mining failed:', err);
+    }
+  }
+
+  // Priority 3: Verified Comprehensible Example segmented with real-word FMM
+  if (tokens.length < 2 && hasRealMultiWordExample(norm)) {
+    const candidateRaw = String(
       norm.example?.includes('—')
         ? norm.example.split('—')[0].trim()
         : norm.exampleHanzi || ''
     ).trim();
-    cleanSentence = rawHanzi.replace(/[，。！？、；：“”‘’!?,.\s]/g, '');
+    const candidateClean = stripSentPunct(candidateRaw);
+    const segTokens = segmentSentenceIntoRealWords(candidateClean, norm.hanzi, safePool);
 
-    let cursor = 0;
-    while (cursor < cleanSentence.length) {
-      if (cleanSentence.slice(cursor).startsWith(norm.hanzi)) {
-        tokens.push(norm.hanzi);
-        cursor += norm.hanzi.length;
+    let isComprehensible = segTokens.length >= 2;
+    if (isComprehensible && hasPool) {
+      const cjkTokens = segTokens.filter((t) => /[\u4e00-\u9fff]/.test(t));
+      if (cjkTokens.length === 0) {
+        isComprehensible = false;
       } else {
-        const remaining = cleanSentence.length - cursor;
-        const nextTargetIdx = cleanSentence.indexOf(norm.hanzi, cursor);
-        const maxStep =
-          nextTargetIdx > cursor ? Math.min(2, nextTargetIdx - cursor) : Math.min(2, remaining);
-        const step = remaining === 3 && nextTargetIdx === -1 ? 1 : maxStep;
-        tokens.push(cleanSentence.slice(cursor, cursor + step));
-        cursor += step;
+        let knownCount = 0;
+        for (let i = 0; i < cjkTokens.length; i++) {
+          if (knownSet.has(cjkTokens[i])) knownCount += 1;
+        }
+        const unknownCount = cjkTokens.length - knownCount;
+        const knownRatio = knownCount / cjkTokens.length;
+        const maxUnknownAllowed = segTokens.length <= 5 ? 0 : 1;
+        isComprehensible = knownRatio >= 0.85 && unknownCount <= maxUnknownAllowed;
       }
+    }
+
+    if (isComprehensible) {
+      rawHanzi = candidateRaw;
+      cleanSentence = candidateClean;
+      tokens = segTokens;
+      englishTranslation = norm.exampleEnglish || norm.meaning;
+      pinyinHint = norm.examplePinyin || norm.pinyin;
     }
   }
 
-  // Guardrail: never produce a 1-tile sentence puzzle when a word lacks a multi-word example
-  if (!hasRealExample || tokens.length < 2) {
+  // Priority 4: Safe Fallback (synthesized simple context sentence)
+  if (tokens.length < 2) {
     const synth = buildSynthesizedContextExample(norm, 0);
     rawHanzi = synth.mandarinSentence;
     cleanSentence = synth.cleanSentence;
     tokens = synth.tokens;
     englishTranslation = synth.englishSentence;
     pinyinHint = synth.pinyinSentence;
+    isFallbackSimple = true;
   }
 
+  const masterLexiconMap =
+    typeof getMasterLexiconMap === 'function' ? getMasterLexiconMap() : null;
+
   const deriveTilePinyin = (tileText) => {
+    if (genTokenPinyinMap.has(tileText)) return genTokenPinyinMap.get(tileText);
     if (tileText === norm.hanzi) return norm.pinyin;
+    if (poolPinyinMap.has(tileText)) return poolPinyinMap.get(tileText);
     const matchWord = UNIT_1_WORDS.find((u) => u.hanzi === tileText);
     if (matchWord?.pinyin) return matchWord.pinyin;
+    const lexEntry = masterLexiconMap?.get(tileText);
+    if (lexEntry?.pinyin) return lexEntry.pinyin;
     const charPinyins = Array.from(tileText)
-      .map((ch) => KNOWN_CHARACTER_INFO[ch]?.pinyin || '')
+      .map((ch) => KNOWN_CHARACTER_INFO[ch]?.pinyin || masterLexiconMap?.get(ch)?.pinyin || '')
       .filter(Boolean);
     if (charPinyins.length === Array.from(tileText).length) {
       return charPinyins.join(' ');
@@ -914,7 +1152,8 @@ export function buildSentenceBuilderPuzzle(word = UNIT_1_WORDS[0]) {
     englishTranslation,
     pinyinHint,
     correctTokens: tokens,
-    shuffledTiles
+    shuffledTiles,
+    isFallbackSimple
   };
 }
 
@@ -1765,7 +2004,9 @@ export function computeUnlockedWordsPool(courses = [], activeCourse = null, acti
     );
   };
 
-  courses.forEach((course) => {
+  const canonicalCourses = sortCoursesCanonically(courses);
+
+  canonicalCourses.forEach((course) => {
     const sortedCourse = sortCourseLessonsNumerically(course);
     const lessons = sortedCourse?.lessons || [];
     lessons.forEach((lesson, lIdx) => {
@@ -1790,19 +2031,16 @@ export function computeUnlockedWordsPool(courses = [], activeCourse = null, acti
             Object.values(lp.nodeLevels || {}).some((lv) => Number(lv) >= 1))
       );
 
-      const hasMasteredWordInLesson = (lesson.words || []).some((w) => isRawWordMastered(w));
-
       const isActiveCourse = Boolean(activeCourse?.id && course.id === activeCourse.id);
       const isActiveCourseFirstOrSelectedLesson =
         isActiveCourse && (lIdx === 0 || (activeLesson?.id && lesson.id === activeLesson.id));
 
-      // Strictly isolate inactive preloaded courses: never auto-unlock Lesson 1 of unstarted courses
+      // Strictly isolate unstarted higher-HSK lessons: never unlock a lesson via shared mastered characters
       const isUnlockedOrStarted =
         isActiveCourseFirstOrSelectedLesson ||
         hasDefaultProgress ||
         prevLessonCompleted ||
-        hasRecordedLessonProgress ||
-        hasMasteredWordInLesson;
+        hasRecordedLessonProgress;
 
       if (isUnlockedOrStarted) {
         (lesson.words || []).forEach((w, wIdx) => {
@@ -1816,12 +2054,17 @@ export function computeUnlockedWordsPool(courses = [], activeCourse = null, acti
   });
 
   if (masteredKeySet.size > 0) {
-    courses.forEach((course) => {
+    canonicalCourses.forEach((course) => {
       (course.lessons || []).forEach((lesson) => {
         (lesson.words || []).forEach((w, wIdx) => {
           if (!isRawWordMastered(w)) return;
           const norm = normalizeWordEntry(w, wIdx);
-          if (norm.hanzi && getWordMasteryLevel(progress.mastery, norm) >= 1) {
+          // Never overwrite lower-level entries with higher-HSK duplicates
+          if (
+            norm.hanzi &&
+            !wordMap.has(norm.hanzi) &&
+            getWordMasteryLevel(progress.mastery, norm) >= 1
+          ) {
             wordMap.set(norm.hanzi, norm);
           }
         });
