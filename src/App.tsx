@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   Volume2,
   VolumeX,
-  Map,
+  Map as MapIcon,
   Dumbbell,
   BookOpen,
   User,
@@ -1171,7 +1171,7 @@ export default function App() {
     const currentNodeLevel = getNodeCompletionLevel(currentLessonProg, stage.id);
 
     // Compute strictly scoped vocabulary up to the current node in activeCourse ONLY
-    const scopedMap = new window.Map<string, any>();
+    const scopedMap = new globalThis.Map<string, any>();
     const registerScopedWord = (w: any, idx: number) => {
       if (!w) return;
       const norm = normalizeWordEntry(w, idx);
@@ -1359,7 +1359,7 @@ export default function App() {
   };
 
   const allUniqueWordsMap = useMemo(() => {
-    const map = new window.Map();
+    const map = new globalThis.Map();
     courses.forEach((c: any) => {
       (c.lessons || []).forEach((l: any) => {
         (l.words || []).forEach((w: any, idx: number) => {
@@ -2718,7 +2718,7 @@ export default function App() {
         <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md z-30 bg-slate-900 border-t-2 border-slate-700 px-3 pt-2.5 pb-[max(18px,env(safe-area-inset-bottom))]">
           <div className="grid grid-cols-4 gap-1.5 pb-1.5">
             {[
-              { id: 'map', label: 'Map', icon: Map },
+              { id: 'map', label: 'Map', icon: MapIcon },
               { id: 'practice', label: 'Review', icon: Dumbbell },
               { id: 'library', label: 'Library', icon: BookOpen },
               { id: 'profile', label: 'Profile', icon: User }

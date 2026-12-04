@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  Map,
+  Map as MapIcon,
   Dumbbell,
   Flame,
   Headphones,
@@ -79,7 +79,7 @@ export function StudyModesHub({
           id: 'map',
           title: 'Adventure World (Map)',
           desc: 'Lesson-by-lesson progression (Run 1 → Run 3 MAX) for official HSK 1–4B and gradual HSK 5–9 courses.',
-          icon: Map,
+          icon: MapIcon,
           iconBg: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
           statusLabel: 'Active',
           statusClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',

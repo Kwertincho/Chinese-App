@@ -837,6 +837,31 @@ const SENTENCE_BUILDER_BASE_FUNCTION_WORDS = [
   '那'
 ];
 
+export function collectionHas(col, key) {
+  if (!col || key === undefined || key === null) return false;
+  if (col instanceof Set || col instanceof Map) {
+    return col.has(key);
+  }
+  if (Array.isArray(col)) {
+    return col.includes(key);
+  }
+  if (typeof col === 'object') {
+    return Object.prototype.hasOwnProperty.call(col, key);
+  }
+  return false;
+}
+
+export function collectionGet(col, key) {
+  if (!col || key === undefined || key === null) return undefined;
+  if (col instanceof Map) {
+    return col.get(key);
+  }
+  if (typeof col === 'object' && !Array.isArray(col) && !(col instanceof Set)) {
+    return Object.prototype.hasOwnProperty.call(col, key) ? col[key] : undefined;
+  }
+  return undefined;
+}
+
 export function segmentSentenceIntoRealWords(
   cleanSentence = '',
   targetHanzi = '',
@@ -850,7 +875,7 @@ export function segmentSentenceIntoRealWords(
   const chars = Array.from(cleaned);
 
   // Build local fast lookup Set (targetHanzi + unlockedWords + UNIT_1_WORDS + KNOWN_CHARACTER_INFO)
-  // and pair with O(1) lookup against getMasterLexiconMap() without cloning the full 11k+ map
+  // and pair with O(1) lookup against getMasterLexiconMap() (plain object {}) without cloning it
   const localDictSet = new Set();
   if (cleanTarget) localDictSet.add(cleanTarget);
 
@@ -877,7 +902,7 @@ export function segmentSentenceIntoRealWords(
 
   const isKnownDictWord = (candidate) =>
     localDictSet.has(candidate) ||
-    Boolean(masterLexiconMap && masterLexiconMap.has(candidate));
+    collectionHas(masterLexiconMap, candidate);
 
   const tokens = [];
   let cursor = 0;
@@ -1099,10 +1124,15 @@ export function buildSentenceBuilderPuzzle(
     if (poolPinyinMap.has(tileText)) return poolPinyinMap.get(tileText);
     const matchWord = UNIT_1_WORDS.find((u) => u.hanzi === tileText);
     if (matchWord?.pinyin) return matchWord.pinyin;
-    const lexEntry = masterLexiconMap?.get(tileText);
+    const lexEntry = collectionGet(masterLexiconMap, tileText);
     if (lexEntry?.pinyin) return lexEntry.pinyin;
     const charPinyins = Array.from(tileText)
-      .map((ch) => KNOWN_CHARACTER_INFO[ch]?.pinyin || masterLexiconMap?.get(ch)?.pinyin || '')
+      .map(
+        (ch) =>
+          KNOWN_CHARACTER_INFO[ch]?.pinyin ||
+          collectionGet(masterLexiconMap, ch)?.pinyin ||
+          ''
+      )
       .filter(Boolean);
     if (charPinyins.length === Array.from(tileText).length) {
       return charPinyins.join(' ');
@@ -5748,8 +5778,8 @@ const CONFUSABLE_PAIR_SUPPLEMENTS = {
 
 function resolveConfusableCharMetadata(char, unlockedByHanzi, masterLexiconMap = {}) {
   const clean = String(char || '').trim();
-  const unlocked = unlockedByHanzi?.get(clean) || null;
-  const lex = masterLexiconMap?.[clean] || null;
+  const unlocked = collectionGet(unlockedByHanzi, clean) || null;
+  const lex = collectionGet(masterLexiconMap, clean) || null;
   const known = KNOWN_CHARACTER_INFO?.[clean] || null;
   const fallback = CONFUSABLE_CHAR_FALLBACK_INFO?.[clean] || null;
 

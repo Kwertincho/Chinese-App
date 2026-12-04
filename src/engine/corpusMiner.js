@@ -859,6 +859,14 @@ function normalizeSrsSet(srsDueHanziSet) {
   return set;
 }
 
+function collectionHas(col, key) {
+  if (!col || key === undefined || key === null) return false;
+  if (col instanceof Set || col instanceof Map) return col.has(key);
+  if (Array.isArray(col)) return col.includes(key);
+  if (typeof col === 'object') return Object.prototype.hasOwnProperty.call(col, key);
+  return false;
+}
+
 function evaluateSentenceComprehensibility(sentence, unlockedSet) {
   const tokens = Array.isArray(sentence?.tokens) ? sentence.tokens : [];
   const knownTokens = [];
@@ -871,7 +879,7 @@ function evaluateSentenceComprehensibility(sentence, unlockedSet) {
     // Ignore pure punctuation tokens if any
     if (!/[\u4e00-\u9fff]/.test(tok)) continue;
 
-    if (unlockedSet.has(tok)) {
+    if (collectionHas(unlockedSet, tok)) {
       knownTokens.push(tok);
     } else if (!seenUnknown.has(tok)) {
       seenUnknown.add(tok);

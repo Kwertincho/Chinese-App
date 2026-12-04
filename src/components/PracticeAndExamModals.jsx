@@ -1845,6 +1845,8 @@ export function AdaptiveMixedSessionModal({
   latestProgressRef.current = progress;
 
   const sentencePuzzle = useMemo(() => {
+    if (currentModality !== 'sentence_builder') return null;
+
     const rawPool =
       Array.isArray(latestEnrichedUnlockedRef.current) &&
       latestEnrichedUnlockedRef.current.length > 0
@@ -1864,15 +1866,38 @@ export function AdaptiveMixedSessionModal({
     }
 
     let genSentence = null;
-    if (currentModality === 'sentence_builder') {
-      try {
-        genSentence = generateSentenceForWord(currentWord, sentenceBuilderPool);
-      } catch (err) {
-        console.warn('[AdaptiveMixedSessionModal] Sentence Builder generative fallback:', err);
-      }
+    try {
+      genSentence = generateSentenceForWord(currentWord, sentenceBuilderPool);
+    } catch (err) {
+      console.warn('[AdaptiveMixedSessionModal] Sentence Builder generative fallback:', err);
     }
 
-    return buildSentenceBuilderPuzzle(currentWord, sentenceBuilderPool, genSentence);
+    try {
+      return buildSentenceBuilderPuzzle(currentWord, sentenceBuilderPool, genSentence);
+    } catch (err) {
+      console.warn('[AdaptiveMixedSessionModal] buildSentenceBuilderPuzzle fallback triggered:', err);
+      const norm = normalizeWordEntry(currentWord);
+      const fallbackTokens = ['我', '学习', norm.hanzi];
+      const baseTiles = [
+        { tileId: 'tile_0_我', text: '我', pinyin: 'wǒ', correctIndex: 0 },
+        { tileId: 'tile_1_学习', text: '学习', pinyin: 'xuéxí', correctIndex: 1 },
+        {
+          tileId: `tile_2_${norm.hanzi}`,
+          text: norm.hanzi,
+          pinyin: norm.pinyin || '',
+          correctIndex: 2
+        }
+      ];
+      return {
+        targetHanziSentence: `我学习${norm.hanzi}。`,
+        cleanSentence: `我学习${norm.hanzi}`,
+        englishTranslation: `I study "${norm.meaning || norm.english || norm.hanzi}".`,
+        pinyinHint: `Wǒ xuéxí ${norm.pinyin || norm.hanzi}.`,
+        correctTokens: fallbackTokens,
+        shuffledTiles: [baseTiles[2], baseTiles[0], baseTiles[1]],
+        isFallbackSimple: true
+      };
+    }
   }, [currentModality, currentWord?.hanzi, currentWord?.id, sessionConfig?.stageId, stepIdx]);
 
   const fallbackClassifierItems = useMemo(() => {
@@ -1997,6 +2022,7 @@ export function AdaptiveMixedSessionModal({
   const effectiveModality =
     (isGenerativeModality && !activeGenerativeItem) ||
     (currentModality === 'writing' && currentWordChars.length === 0) ||
+    (currentModality === 'sentence_builder' && !sentencePuzzle) ||
     (currentModality === 'classifier_drill' && !activeClassifierItem) ||
     (currentModality === 'dialogue_qa' && !activeDialoguePair) ||
     (currentModality === 'confusable_chars' && !activeConfusableItem)
@@ -2699,7 +2725,7 @@ export function AdaptiveMixedSessionModal({
 
   const validateSentenceOrder = useCallback(
     (candidateTiles) => {
-      if (stepCompleted) return;
+      if (stepCompleted || !sentencePuzzle) return;
       const builtString = candidateTiles.map((t) => t.text).join('');
       setStepCompleted(true);
 
@@ -2735,14 +2761,14 @@ export function AdaptiveMixedSessionModal({
       recordStepOutcome,
       registerMistakeFeedback,
       scheduleNextQueueItem,
-      sentencePuzzle.cleanSentence,
+      sentencePuzzle,
       speakMandarin,
       stepCompleted
     ]
   );
 
   const handleTapAvailableTile = (tile) => {
-    if (stepCompleted) return;
+    if (stepCompleted || !sentencePuzzle) return;
     // Strict Anti-Spoiler Rule: Keep sentence_builder word tiles silent on tap
     soundFX.playPop();
     const nextSelected = [...selectedSentenceTiles, tile];
@@ -3800,7 +3826,7 @@ export function AdaptiveMixedSessionModal({
         )}
 
         {/* MODALITY 5: SENTENCE BUILDER (WORD ORDER PUZZLE) */}
-        {effectiveModality === 'sentence_builder' && (
+        {effectiveModality === 'sentence_builder' && sentencePuzzle && (
           <div
             className={`my-auto rounded-3xl bg-slate-800/90 border p-4 space-y-3.5 shadow-xl transition-all ${
               cardAnim === 'wrong'
