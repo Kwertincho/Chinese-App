@@ -17,9 +17,13 @@ import {
   SkipForward,
   Sparkles,
   Lock,
-  MessageSquare
+  MessageSquare,
+  BookOpen,
+  Square,
+  Grid,
+  ChevronDown
 } from 'lucide-react';
-import { soundFX } from '../audio/soundEngine.js';
+import { soundFX, speakMandarinGlobal } from '../audio/soundEngine.js';
 import {
   UNIT_1_WORDS,
   KNOWN_CHARACTER_INFO,
@@ -41,6 +45,7 @@ import {
   buildNumbersTimeChallenge,
   validateNumbersTimeTypedInput,
   buildToneSandhiOptions,
+  extractDisyllabicTonePairWords,
   buildHskMockExamQuestions,
   getWordMasteryLevel,
   getWordWritingCompletions,
@@ -84,6 +89,7 @@ import {
   generateSeparableVerbLabItem,
   generateMicroReadingPassage
 } from '../engine/grammarEngine.js';
+import { mineCorpusSentences } from '../engine/corpusMiner.js';
 
 export function ClozeExerciseCard({
   word,
@@ -6037,4 +6043,1369 @@ export function NumbersTimeLabModal({
     </div>
   );
 }
+
+// ============================================================================
+// 20-PAIR DISYLLABIC TONE PAIR DRILL + 4×5 HEATMAP MATRIX (声调组合)
+// ============================================================================
+const TONE_PAIR_BUTTONS_ROW1 = [
+  {
+    tone: 1,
+    short: '1st',
+    contour: '55',
+    mark: 'ā',
+    idleClass: 'bg-sky-500/15 hover:bg-sky-500/25 border-sky-400/50 text-sky-200',
+    activeClass: 'bg-sky-500/35 border-sky-300 text-white ring-2 ring-sky-400/60'
+  },
+  {
+    tone: 2,
+    short: '2nd',
+    contour: '35',
+    mark: 'á',
+    idleClass: 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/50 text-emerald-200',
+    activeClass: 'bg-emerald-500/35 border-emerald-300 text-white ring-2 ring-emerald-400/60'
+  },
+  {
+    tone: 3,
+    short: '3rd',
+    contour: '214',
+    mark: 'ǎ',
+    idleClass: 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50 text-amber-200',
+    activeClass: 'bg-amber-500/35 border-amber-300 text-white ring-2 ring-amber-400/60'
+  },
+  {
+    tone: 4,
+    short: '4th',
+    contour: '51',
+    mark: 'à',
+    idleClass: 'bg-rose-500/15 hover:bg-rose-500/25 border-rose-400/50 text-rose-200',
+    activeClass: 'bg-rose-500/35 border-rose-300 text-white ring-2 ring-rose-400/60'
+  }
+];
+
+const TONE_PAIR_BUTTONS_ROW2 = [
+  ...TONE_PAIR_BUTTONS_ROW1,
+  {
+    tone: 5,
+    short: 'Neutral',
+    contour: '·',
+    mark: 'a',
+    idleClass: 'bg-slate-700/60 hover:bg-slate-700 border-slate-500/60 text-slate-200',
+    activeClass: 'bg-slate-600 border-slate-300 text-white ring-2 ring-slate-300/60'
+  }
+];
+
+function formatToneSlotLabel(toneNum) {
+  if (toneNum === 1) return '1st (55)';
+  if (toneNum === 2) return '2nd (35)';
+  if (toneNum === 3) return '3rd (214)';
+  if (toneNum === 4) return '4th (51)';
+  if (toneNum === 5) return 'Neutral';
+  return '?';
+}
+
+function formatPairBadge(pairKey) {
+  const [a, b] = String(pairKey || '').split('-').map(Number);
+  const labelA = a >= 1 && a <= 4 ? `T${a}` : '?';
+  const labelB = b === 5 ? 'T0' : b >= 1 && b <= 4 ? `T${b}` : '?';
+  return `${labelA} + ${labelB}`;
+}
+
+/** @param {any} props */
+export function TonePairDrillModal({
+  words = UNIT_1_WORDS,
+  tonePairStats = {},
+  isSlowMode = false,
+  onSetSlowMode,
+  speakMandarin,
+  speakingState,
+  onRecordTonePairResult,
+  onRecordSkillEvent,
+  onRecordStudySeconds,
+  onClose,
+  onComplete
+}) {
+  const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
+  const [viewMode, setViewMode] = useState('drill'); // 'drill' | 'matrix'
+  const [focusedPairKey, setFocusedPairKey] = useState(null);
+  const [sessionSeed, setSessionSeed] = useState(0);
+
+  const disyllabicEntries = useMemo(() => {
+    const extracted = extractDisyllabicTonePairWords(words);
+    if (extracted.length > 0) return extracted;
+    return extractDisyllabicTonePairWords(UNIT_1_WORDS);
+  }, [words]);
+
+  const entriesByPair = useMemo(() => {
+    const grouped = {};
+    disyllabicEntries.forEach((entry) => {
+      const key = entry.citationPair;
+      if (!grouped[key]) grouped[key] = [];
+      grouped[key].push(entry);
+    });
+    return grouped;
+  }, [disyllabicEntries]);
+
+  const drillQueue = useMemo(() => {
+    const sourceEntries =
+      focusedPairKey && Array.isArray(entriesByPair[focusedPairKey]) && entriesByPair[focusedPairKey].length > 0
+        ? entriesByPair[focusedPairKey]
+        : disyllabicEntries;
+
+    if (sourceEntries.length === 0) return [];
+
+    // Prioritize weaker or untested tone pairs, with light randomization
+    const scored = sourceEntries.map((entry, idx) => {
+      const st = tonePairStats?.[entry.citationPair];
+      const total = Number(st?.total || 0);
+      const acc = total > 0 ? Number(st?.correct || 0) / total : -0.15;
+      const jitter = ((idx * 17 + sessionSeed * 31) % 13) * 0.03;
+      return { entry, sortScore: acc + jitter };
+    });
+    scored.sort((a, b) => a.sortScore - b.sortScore);
+
+    // Spread distinct pairs first when not filtering to a single pair
+    const ordered = [];
+    if (!focusedPairKey) {
+      const usedPairs = new Set();
+      const rest = [];
+      for (const item of scored) {
+        if (!usedPairs.has(item.entry.citationPair)) {
+          usedPairs.add(item.entry.citationPair);
+          ordered.push(item.entry);
+        } else {
+          rest.push(item.entry);
+        }
+      }
+      ordered.push(...rest);
+    } else {
+      ordered.push(...scored.map((s) => s.entry));
+    }
+
+    const SESSION_LEN = 8;
+    const queue = [];
+    for (let i = 0; i < SESSION_LEN; i++) {
+      queue.push(ordered[i % ordered.length]);
+    }
+    return queue;
+  }, [disyllabicEntries, entriesByPair, focusedPairKey, sessionSeed]);
+
+  const [stepIdx, setStepIdx] = useState(0);
+  const [firstTone, setFirstTone] = useState(null);
+  const [secondTone, setSecondTone] = useState(null);
+  const [isAnswered, setIsAnswered] = useState(false);
+  const [wasCorrect, setWasCorrect] = useState(false);
+  const [cardAnim, setCardAnim] = useState('idle');
+  const [combo, setCombo] = useState(0);
+  const [maxCombo, setMaxCombo] = useState(0);
+  const [bonusXp, setBonusXp] = useState(0);
+  const [xpPopupKey, setXpPopupKey] = useState(0);
+  const [xpPopupAmount, setXpPopupAmount] = useState(5);
+
+  const passedWordsRef = useRef(new window.Map());
+  const failedWordKeysRef = useRef(new Set());
+  const currentEntry = drillQueue[stepIdx] || drillQueue[0];
+  const currentWord = currentEntry?.word || normalizeWordEntry(UNIT_1_WORDS[0], 0);
+
+  // Auto-play audio on each new drill item when in active drill mode (ear-training anti-spoiler)
+  useEffect(() => {
+    setFirstTone(null);
+    setSecondTone(null);
+    setIsAnswered(false);
+    setWasCorrect(false);
+    setCardAnim('idle');
+    if (viewMode === 'drill' && currentWord?.hanzi) {
+      speakMandarin?.(currentWord.hanzi);
+    }
+  }, [stepIdx, focusedPairKey, sessionSeed, currentWord?.hanzi, speakMandarin]);
+
+  const handleCloseModal = () => {
+    flushSessionTime();
+    onClose?.();
+  };
+
+  const evaluatePairSelection = (t1, t2) => {
+    if (isAnswered || !currentEntry) return;
+    const pickedPair = `${t1}-${t2}`;
+    const isRight =
+      pickedPair === currentEntry.citationPair || pickedPair === currentEntry.spokenPair;
+
+    setIsAnswered(true);
+    setWasCorrect(isRight);
+    onRecordTonePairResult?.(currentEntry.citationPair, isRight);
+
+    if (isRight) {
+      setCardAnim('correct');
+      setTimeout(() => setCardAnim('idle'), 500);
+      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 0, completionsDelta: 1 });
+      if (currentWord?.hanzi && !failedWordKeysRef.current.has(currentWord.hanzi)) {
+        passedWordsRef.current.set(currentWord.hanzi, currentWord);
+      }
+      const nextCombo = combo + 1;
+      const nextMax = Math.max(maxCombo, nextCombo);
+      setCombo(nextCombo);
+      setMaxCombo(nextMax);
+      soundFX.playCorrect(nextCombo);
+      const earned = 5 + (nextCombo >= 2 ? Math.min(3, nextCombo - 1) : 0);
+      setBonusXp((prev) => prev + earned);
+      setXpPopupAmount(earned);
+      setXpPopupKey((k) => k + 1);
+    } else {
+      setCardAnim('wrong');
+      setTimeout(() => setCardAnim('idle'), 450);
+      soundFX.playMistake();
+      setCombo(0);
+      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 1, completionsDelta: 0 });
+      if (currentWord?.hanzi) {
+        failedWordKeysRef.current.add(currentWord.hanzi);
+        passedWordsRef.current.delete(currentWord.hanzi);
+      }
+      if (currentWord?.id) {
+        failedWordKeysRef.current.add(currentWord.id);
+      }
+    }
+
+    speakMandarin?.(currentWord.hanzi);
+  };
+
+  const handlePickFirstTone = (toneVal) => {
+    if (isAnswered) return;
+    soundFX.playPop();
+    setFirstTone(toneVal);
+    if (secondTone !== null) {
+      evaluatePairSelection(toneVal, secondTone);
+    }
+  };
+
+  const handlePickSecondTone = (toneVal) => {
+    if (isAnswered) return;
+    soundFX.playPop();
+    setSecondTone(toneVal);
+    if (firstTone !== null) {
+      evaluatePairSelection(firstTone, toneVal);
+    }
+  };
+
+  const handleAdvanceNext = () => {
+    soundFX.playPop();
+    if (stepIdx < drillQueue.length - 1) {
+      setStepIdx((prev) => prev + 1);
+    } else {
+      flushSessionTime();
+      onComplete?.(
+        Array.from(passedWordsRef.current.values()),
+        25 + bonusXp,
+        maxCombo,
+        Array.from(failedWordKeysRef.current)
+      );
+    }
+  };
+
+  const handleFocusMatrixPair = (pairKey) => {
+    const count = entriesByPair[pairKey]?.length || 0;
+    if (count === 0) return;
+    soundFX.playPop();
+    setFocusedPairKey(pairKey);
+    setStepIdx(0);
+    setSessionSeed((s) => s + 1);
+    setViewMode('drill');
+  };
+
+  const handleClearFilter = () => {
+    soundFX.playPop();
+    setFocusedPairKey(null);
+    setStepIdx(0);
+    setSessionSeed((s) => s + 1);
+  };
+
+  // Summary metrics for 4x5 Matrix view
+  const matrixSummary = useMemo(() => {
+    let testedPairs = 0;
+    let totalAttempts = 0;
+    let totalCorrect = 0;
+    for (let r = 1; r <= 4; r++) {
+      for (let c = 1; c <= 5; c++) {
+        const st = tonePairStats?.[`${r}-${c}`];
+        const t = Number(st?.total || 0);
+        if (t > 0) {
+          testedPairs += 1;
+          totalAttempts += t;
+          totalCorrect += Number(st?.correct || 0);
+        }
+      }
+    }
+    const overallPct = totalAttempts > 0 ? Math.round((totalCorrect / totalAttempts) * 100) : null;
+    return { testedPairs, totalAttempts, overallPct };
+  }, [tonePairStats]);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
+      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
+        <div className="space-y-2.5">
+          <SessionGameTopHud
+            title="Tone Pair Drill • 声调组合"
+            subtitle={
+              viewMode === 'matrix'
+                ? '4×5 Disyllabic Accuracy Heatmap'
+                : `Item ${stepIdx + 1} of ${drillQueue.length} • 2-Tap Ear Training`
+            }
+            totalSegments={drillQueue.length}
+            completedSegments={stepIdx + (isAnswered ? 1 : 0)}
+            combo={combo}
+            sessionSeconds={elapsedSeconds}
+            xpPopupKey={xpPopupKey}
+            xpPopupAmount={xpPopupAmount}
+            onClose={handleCloseModal}
+          />
+
+          {/* Compact Mode Switcher (Drill / 4×5 Matrix) + Active Filter Pill */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl bg-slate-950 border border-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setViewMode('drill');
+                }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-extrabold flex items-center gap-1.5 transition-colors ${
+                  viewMode === 'drill'
+                    ? 'bg-amber-500/20 text-amber-200 border border-amber-400/50'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Headphones className="w-3.5 h-3.5" />
+                <span>Drill</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setViewMode('matrix');
+                }}
+                className={`px-3 py-1 rounded-lg text-[11px] font-extrabold flex items-center gap-1.5 transition-colors ${
+                  viewMode === 'matrix'
+                    ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/50'
+                    : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                }`}
+              >
+                <Grid className="w-3.5 h-3.5" />
+                <span>4×5 Matrix</span>
+              </button>
+            </div>
+
+            {focusedPairKey && (
+              <button
+                type="button"
+                onClick={handleClearFilter}
+                className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[10px] font-extrabold text-amber-200 flex items-center gap-1"
+              >
+                <span>{formatPairBadge(focusedPairKey)}</span>
+                <X className="w-3 h-3" />
+                <span>Clear Filter</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* VIEW A: ACTIVE 2-TAP EAR DRILL */}
+        {viewMode === 'drill' && currentEntry && (
+          <div className="my-auto space-y-4 py-3">
+            <div
+              className={`rounded-3xl bg-slate-800/90 border p-5 text-center space-y-3 shadow-xl transition-all ${
+                cardAnim === 'wrong'
+                  ? 'border-rose-500 animate-game-shake'
+                  : cardAnim === 'correct'
+                  ? 'border-emerald-400 animate-game-green-pulse'
+                  : 'border-amber-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center gap-1">
+                  <Headphones className="w-3 h-3" />
+                  <span>{isAnswered ? 'Tone Pair Revealed' : 'Blind Ear Check'}</span>
+                </span>
+                <MandarinAudioControls
+                  text={currentWord.hanzi}
+                  isSlowMode={isSlowMode}
+                  onSetSlowMode={onSetSlowMode}
+                  speakMandarin={speakMandarin}
+                  speakingState={speakingState}
+                />
+              </div>
+
+              {!isAnswered ? (
+                <div className="py-2 space-y-3">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-slate-950 border-2 border-amber-400/40 flex items-center justify-center text-amber-300 shadow-inner">
+                    <Headphones className="w-6 h-6" />
+                  </div>
+
+                  {/* Two Tone Slots: [ ? ] + [ ? ] */}
+                  <div className="flex items-center justify-center gap-2.5">
+                    <div
+                      className={`min-w-[92px] px-3 py-2 rounded-xl border-2 font-clarity text-sm font-black transition-all ${
+                        firstTone !== null
+                          ? 'bg-sky-500/20 border-sky-400 text-white'
+                          : 'bg-slate-950 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      [ {firstTone !== null ? formatToneSlotLabel(firstTone) : '?'} ]
+                    </div>
+                    <span className="text-slate-500 font-black">+</span>
+                    <div
+                      className={`min-w-[92px] px-3 py-2 rounded-xl border-2 font-clarity text-sm font-black transition-all ${
+                        secondTone !== null
+                          ? 'bg-emerald-500/20 border-emerald-400 text-white'
+                          : 'bg-slate-950 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      [ {secondTone !== null ? formatToneSlotLabel(secondTone) : '?'} ]
+                    </div>
+                  </div>
+
+                  <div className="font-clarity text-sm font-bold text-slate-300">
+                    Meaning:{' '}
+                    <span className="text-emerald-300">
+                      {currentWord.meaning || currentWord.english}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-1 space-y-2.5">
+                  <div className="font-hanzi text-4xl font-black text-white tracking-wider">
+                    {currentWord.hanzi}
+                  </div>
+                  <div className="font-pinyin text-rose-400 text-lg font-bold">
+                    {currentWord.pinyin}{' '}
+                    <span className="text-xs text-slate-400 font-clarity">
+                      ({currentWord.pinyinNum})
+                    </span>
+                  </div>
+                  <div className="font-clarity text-xs font-bold text-emerald-300">
+                    {currentWord.meaning || currentWord.english}
+                  </div>
+                  <ChaoToneVisualizer
+                    pinyin={currentWord.pinyin}
+                    hanzi={currentWord.hanzi}
+                    compact
+                  />
+
+                  <div
+                    className={`rounded-2xl p-2.5 text-left text-xs border space-y-1 ${
+                      wasCorrect
+                        ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                        : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-black">
+                        {wasCorrect
+                          ? `✓ Correct! (${formatPairBadge(currentEntry.citationPair)})`
+                          : `✗ Expected ${formatPairBadge(currentEntry.citationPair)}${
+                              currentEntry.isSandhi
+                                ? ` or ${formatPairBadge(currentEntry.spokenPair)}`
+                                : ''
+                            }`}
+                      </span>
+                      {currentEntry.isSandhi && (
+                        <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
+                          ⚡ Sandhi {currentEntry.citationPair} → {currentEntry.spokenPair}
+                        </span>
+                      )}
+                    </div>
+                    {currentEntry.detailNote && (
+                      <p className="font-clarity text-[11px] opacity-90 leading-snug">
+                        {currentEntry.detailNote}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Post-answer interactive example inspection */}
+                  <div className="rounded-2xl bg-slate-950/90 border border-slate-800 p-2.5 text-left">
+                    <InteractiveExampleText
+                      sentence={currentWord.exampleHanzi || currentWord.hanzi}
+                      speakMandarin={speakMandarin}
+                      charClassName="font-hanzi text-base font-bold text-white"
+                    />
+                    {currentWord.exampleEnglish && (
+                      <p className="font-clarity text-[11px] text-slate-400 mt-1">
+                        {currentWord.exampleEnglish}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Fast 2-Tap Tone Picker */}
+            {!isAnswered ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-clarity text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                      1st Syllable Tone
+                    </span>
+                    {firstTone !== null && (
+                      <span className="text-[11px] font-bold text-sky-300">
+                        Selected: {formatToneSlotLabel(firstTone)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-2">
+                    {TONE_PAIR_BUTTONS_ROW1.map((btn) => {
+                      const active = firstTone === btn.tone;
+                      return (
+                        <button
+                          key={`r1_${btn.tone}`}
+                          type="button"
+                          onClick={() => handlePickFirstTone(btn.tone)}
+                          className={`game-btn-3d rounded-xl border-2 py-2.5 px-1.5 flex flex-col items-center justify-center transition-all ${
+                            active ? btn.activeClass : btn.idleClass
+                          }`}
+                        >
+                          <span className="font-clarity text-xs font-black">{btn.short}</span>
+                          <span className="font-clarity text-[10px] opacity-85">{btn.contour}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-clarity text-xs font-extrabold uppercase tracking-wider text-slate-300">
+                      2nd Syllable Tone
+                    </span>
+                    {secondTone !== null && (
+                      <span className="text-[11px] font-bold text-emerald-300">
+                        Selected: {formatToneSlotLabel(secondTone)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {TONE_PAIR_BUTTONS_ROW2.map((btn) => {
+                      const active = secondTone === btn.tone;
+                      return (
+                        <button
+                          key={`r2_${btn.tone}`}
+                          type="button"
+                          onClick={() => handlePickSecondTone(btn.tone)}
+                          className={`game-btn-3d rounded-xl border-2 py-2.5 px-1 flex flex-col items-center justify-center transition-all ${
+                            active ? btn.activeClass : btn.idleClass
+                          }`}
+                        >
+                          <span className="font-clarity text-[11px] font-black leading-tight">
+                            {btn.short}
+                          </span>
+                          <span className="font-clarity text-[10px] opacity-85">{btn.contour}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleAdvanceNext}
+                className="game-btn-3d w-full py-3 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[10px] uppercase tracking-wider flex items-center justify-center gap-2"
+              >
+                <span>
+                  {stepIdx < drillQueue.length - 1 ? 'Next Tone Pair →' : 'Finish & Claim XP'}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* VIEW B: 4×5 TONE PAIR HEATMAP MATRIX */}
+        {viewMode === 'matrix' && (
+          <div className="my-auto space-y-3 py-3">
+            <div className="rounded-3xl bg-slate-800/90 border border-slate-700 p-4 space-y-3 shadow-xl">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-clarity text-sm font-black text-white">
+                    20-Pair Tone Accuracy Matrix
+                  </h3>
+                  <p className="font-clarity text-[11px] text-slate-400">
+                    Tap any unlocked pair cell to launch a focused drill.
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="font-pixel-header text-[10px] text-amber-300">
+                    {matrixSummary.testedPairs}/20
+                  </div>
+                  <div className="font-clarity text-[10px] text-slate-400">
+                    {matrixSummary.overallPct !== null ? `${matrixSummary.overallPct}% acc` : 'Untested'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Column Headers (2nd Syllable: T1..T4 + Neutral T5) */}
+              <div className="grid grid-cols-[40px_repeat(5,minmax(0,1fr))] gap-1.5 items-center text-center">
+                <span className="text-[9px] font-black text-slate-500 uppercase">1st\2nd</span>
+                {['T1', 'T2', 'T3', 'T4', 'Neu'].map((colLabel, cIdx) => (
+                  <span
+                    key={`col_${cIdx}`}
+                    className="font-clarity text-[10px] font-black text-slate-300"
+                  >
+                    {colLabel}
+                  </span>
+                ))}
+
+                {[1, 2, 3, 4].map((rowTone) => (
+                  <React.Fragment key={`row_${rowTone}`}>
+                    <span className="font-clarity text-[11px] font-black text-slate-300">
+                      T{rowTone}
+                    </span>
+                    {[1, 2, 3, 4, 5].map((colTone) => {
+                      const pairKey = `${rowTone}-${colTone}`;
+                      const st = tonePairStats?.[pairKey];
+                      const total = Number(st?.total || 0);
+                      const correct = Number(st?.correct || 0);
+                      const acc = total > 0 ? Math.round((correct / total) * 100) : null;
+                      const matchCount = entriesByPair[pairKey]?.length || 0;
+                      const isFocused = focusedPairKey === pairKey;
+
+                      let cellClass = 'bg-slate-900/90 border-slate-700/80 text-slate-400';
+                      if (acc !== null) {
+                        if (acc >= 85) {
+                          cellClass = 'bg-emerald-500/20 border-emerald-400/60 text-emerald-200';
+                        } else if (acc >= 60) {
+                          cellClass = 'bg-amber-500/20 border-amber-400/60 text-amber-200';
+                        } else {
+                          cellClass = 'bg-rose-500/20 border-rose-400/60 text-rose-200';
+                        }
+                      }
+
+                      return (
+                        <button
+                          key={pairKey}
+                          type="button"
+                          disabled={matchCount === 0}
+                          onClick={() => handleFocusMatrixPair(pairKey)}
+                          title={
+                            matchCount > 0
+                              ? `${formatPairBadge(pairKey)} • ${matchCount} word${matchCount === 1 ? '' : 's'} unlocked`
+                              : `${formatPairBadge(pairKey)} • No unlocked 2-char words yet`
+                          }
+                          className={`rounded-xl border py-2 px-1 flex flex-col items-center justify-center transition-all ${cellClass} ${
+                            matchCount === 0
+                              ? 'opacity-35 cursor-not-allowed'
+                              : 'hover:scale-[1.03] active:scale-95 cursor-pointer'
+                          } ${isFocused ? 'ring-2 ring-amber-300' : ''}`}
+                        >
+                          <span className="font-clarity text-xs font-black leading-tight">
+                            {acc !== null ? `${acc}%` : '—'}
+                          </span>
+                          <span className="font-clarity text-[9px] opacity-80 leading-tight mt-0.5">
+                            {total > 0 ? `${correct}/${total}` : `${matchCount}w`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </React.Fragment>
+                ))}
+              </div>
+
+              {/* Compact Color Legend */}
+              <div className="flex items-center justify-between flex-wrap gap-2 pt-2 border-t border-slate-700/70 text-[10px] font-clarity font-bold">
+                <span className="flex items-center gap-1 text-slate-400">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-slate-800 border border-slate-600 inline-block" />
+                  — Untested
+                </span>
+                <span className="flex items-center gap-1 text-rose-300">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-rose-500/35 border border-rose-400 inline-block" />
+                  &lt;60%
+                </span>
+                <span className="flex items-center gap-1 text-amber-300">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500/35 border border-amber-400 inline-block" />
+                  60–84%
+                </span>
+                <span className="flex items-center gap-1 text-emerald-300">
+                  <span className="w-2.5 h-2.5 rounded-sm bg-emerald-500/35 border border-emerald-400 inline-block" />
+                  ≥85%
+                </span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                setViewMode('drill');
+              }}
+              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-amber-400/60 text-amber-200 font-pixel-header text-[9px] uppercase tracking-wider"
+            >
+              Back to Active Drill
+            </button>
+          </div>
+        )}
+
+        <div className="h-1" />
+      </div>
+    </div>
+  );
+}
+
+// ============================================================================
+// LESSON DIALOGUE & CONTEXT READER MODAL (课文 / 情景阅读)
+// ============================================================================
+const SPEAKER_BADGE_STYLES = [
+  'bg-sky-500/20 text-sky-200 border-sky-400/50',
+  'bg-emerald-500/20 text-emerald-200 border-emerald-400/50',
+  'bg-amber-500/20 text-amber-200 border-amber-400/50',
+  'bg-fuchsia-500/20 text-fuchsia-200 border-fuchsia-400/50'
+];
+
+const TOPIC_TITLE_HINTS = {
+  greetings: ['greet', 'hello', '你好', 'thank', 'polite', '礼貌', '问候'],
+  introductions: ['intro', 'name', 'meet', '认识', '名字', '国', 'nationality'],
+  family: ['family', 'home', '家', '爸', '妈', 'age', '岁'],
+  time_dates: ['time', 'date', 'week', 'day', '时间', '点', '星期', '月', '号'],
+  food_drinks: ['food', 'drink', 'eat', 'tea', '饭', '菜', '吃', '喝', '茶', '水果'],
+  shopping: ['shop', 'buy', 'price', 'money', '买', '钱', '商店', '块'],
+  weather: ['weather', 'hot', 'cold', 'rain', '天气', '冷', '热', '下雨'],
+  health: ['health', 'doctor', 'hospital', 'sick', '身体', '医院', '医生', '病'],
+  school_work: ['school', 'study', 'work', 'class', '学习', '学校', '工作', '老师', '学生'],
+  travel: ['travel', 'go', 'car', 'train', 'plane', '去', '车', '飞机', '旅游', '交通']
+};
+
+/** @param {any} props */
+export function LessonDialogueReaderModal({
+  courseName = '',
+  lesson,
+  lessonWords = UNIT_1_WORDS,
+  corpusSentences = [],
+  masteryMap = {},
+  courseWords = [],
+  showTraditional = false,
+  isSlowMode = false,
+  onSetSlowMode,
+  speakMandarin,
+  speakingState,
+  onRecordStudySeconds,
+  onClose
+}) {
+  const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
+  const [selectedDialogueIdx, setSelectedDialogueIdx] = useState(0);
+  const [showPinyin, setShowPinyin] = useState(false);
+  const [showEnglish, setShowEnglish] = useState(false);
+  const [isPlayingAll, setIsPlayingAll] = useState(false);
+  const [playingLineIdx, setPlayingLineIdx] = useState(-1);
+  const [isQuizOpen, setIsQuizOpen] = useState(false);
+  const [quizAnswers, setQuizAnswers] = useState({});
+
+  const playRunIdRef = useRef(0);
+  const playTimerRef = useRef(null);
+
+  const stopSequentialPlayback = useCallback(() => {
+    playRunIdRef.current += 1;
+    if (playTimerRef.current) {
+      clearTimeout(playTimerRef.current);
+      playTimerRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (e) {
+        // Ignore
+      }
+    }
+    setIsPlayingAll(false);
+    setPlayingLineIdx(-1);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopSequentialPlayback();
+    };
+  }, [stopSequentialPlayback]);
+
+  // Resolve textbook dialogues OR automatically construct Lesson Context Sentences (zero empty states)
+  const resolvedData = useMemo(() => {
+    const rawDialogues = Array.isArray(lesson?.dialogues) ? lesson.dialogues : [];
+    if (rawDialogues.length > 0) {
+      const normalizedDialogues = rawDialogues
+        .map((dlg, dIdx) => {
+          const rawLines = Array.isArray(dlg?.lines)
+            ? dlg.lines
+            : Array.isArray(dlg?.turns)
+            ? dlg.turns
+            : Array.isArray(dlg?.sentences)
+            ? dlg.sentences
+            : [];
+          const lines = rawLines
+            .map((ln, lIdx) => {
+              if (typeof ln === 'string') {
+                return { id: `dlg_${dIdx}_ln_${lIdx}`, speaker: '', hanzi: ln.trim(), pinyin: '', english: '' };
+              }
+              const hanzi = String(ln?.hanzi || ln?.text || ln?.chinese || ln?.zh || '').trim();
+              if (!hanzi) return null;
+              return {
+                id: `dlg_${dIdx}_ln_${lIdx}`,
+                speaker: String(ln?.speaker || ln?.role || ln?.name || '').trim(),
+                hanzi,
+                pinyin: String(ln?.pinyin || '').trim(),
+                english: String(ln?.english || ln?.translation || ln?.en || '').trim()
+              };
+            })
+            .filter(Boolean);
+
+          const rawQuestions = Array.isArray(dlg?.questions) ? dlg.questions : [];
+          const questions = rawQuestions
+            .map((q, qIdx) => {
+              const prompt = String(q?.question || q?.prompt || '').trim();
+              const opts = Array.isArray(q?.options)
+                ? q.options
+                : Array.isArray(q?.choices)
+                ? q.choices
+                : [];
+              if (!prompt || opts.length < 2) return null;
+              const correctIndex =
+                typeof q?.correctIndex === 'number'
+                  ? q.correctIndex
+                  : typeof q?.answerIndex === 'number'
+                  ? q.answerIndex
+                  : opts.findIndex((o) => String(o) === String(q?.answer || q?.correct || ''));
+              return {
+                id: `dlg_${dIdx}_q_${qIdx}`,
+                question: prompt,
+                options: opts.map((o) => String(o)),
+                correctIndex: correctIndex >= 0 ? correctIndex : 0,
+                explanation: String(q?.explanation || '').trim()
+              };
+            })
+            .filter(Boolean);
+
+          return {
+            id: `dlg_${dIdx}`,
+            title: String(dlg?.title || dlg?.name || `Text ${dIdx + 1}`).trim(),
+            subtitle: String(dlg?.setting || dlg?.context || dlg?.subtitle || '').trim(),
+            lines,
+            questions
+          };
+        })
+        .filter((d) => d.lines.length > 0);
+
+      if (normalizedDialogues.length > 0) {
+        return {
+          modeLabel: 'Textbook Dialogue',
+          dialogues: normalizedDialogues
+        };
+      }
+    }
+
+    // Automatic Lesson Context Sentences builder (corpus overlap + lesson word exampleHanzi)
+    const safeWords = (Array.isArray(lessonWords) && lessonWords.length > 0 ? lessonWords : UNIT_1_WORDS).map(
+      (w, idx) => normalizeWordEntry(w, idx)
+    );
+    const lessonHanziSet = new Set(safeWords.map((w) => String(w.hanzi || '').trim()).filter(Boolean));
+    const lessonCharSet = new Set();
+    lessonHanziSet.forEach((h) => {
+      Array.from(h).forEach((ch) => {
+        if (/^[\u4e00-\u9fff]$/.test(ch)) lessonCharSet.add(ch);
+      });
+    });
+
+    const titleLower = String(lesson?.title || '').toLowerCase();
+    const matchedTopics = new Set();
+    Object.entries(TOPIC_TITLE_HINTS).forEach(([topicKey, keywords]) => {
+      if (keywords.some((kw) => titleLower.includes(kw))) {
+        matchedTopics.add(topicKey);
+      }
+    });
+
+    const collectedLines = [];
+    const seenHanzi = new Set();
+
+    const addLineIfValid = (entry) => {
+      const clean = String(entry?.hanzi || '').trim();
+      const cjkCount = Array.from(clean).filter((ch) => /^[\u4e00-\u9fff]$/.test(ch)).length;
+      if (cjkCount < 4) return; // strictly skip single-word non-sentences
+      if (lessonHanziSet.has(clean)) return;
+      if (seenHanzi.has(clean)) return;
+      seenHanzi.add(clean);
+      collectedLines.push(entry);
+    };
+
+    // 1. Score built-in / synced corpus sentences by lesson word overlap & topic relevance
+    const safeCorpus = Array.isArray(corpusSentences) ? corpusSentences : [];
+    const scoredCorpus = [];
+    for (let i = 0; i < safeCorpus.length; i++) {
+      const s = safeCorpus[i];
+      const hanzi = String(s?.hanzi || '').trim();
+      if (!hanzi) continue;
+      const tokens = Array.isArray(s?.tokens) ? s.tokens : [];
+      let score = 0;
+      let matchedWordCount = 0;
+      const matchedWords = new Set();
+
+      tokens.forEach((tok) => {
+        if (lessonHanziSet.has(tok) && !matchedWords.has(tok)) {
+          matchedWords.add(tok);
+          matchedWordCount += 1;
+          score += Array.from(tok).length >= 2 ? 4 : 2;
+        }
+      });
+
+      if (matchedWordCount === 0) {
+        lessonHanziSet.forEach((lh) => {
+          if (Array.from(lh).length >= 2 && hanzi.includes(lh) && !matchedWords.has(lh)) {
+            matchedWords.add(lh);
+            matchedWordCount += 1;
+            score += 3;
+          }
+        });
+      }
+
+      if (s?.topic && matchedTopics.has(s.topic)) {
+        score += 3;
+      }
+
+      if (matchedWordCount > 0 || (s?.topic && matchedTopics.has(s.topic))) {
+        scoredCorpus.push({ s, score, matchedWordCount });
+      }
+    }
+
+    scoredCorpus.sort((a, b) => b.score - a.score || b.matchedWordCount - a.matchedWordCount);
+    for (const item of scoredCorpus) {
+      if (collectedLines.length >= 6) break;
+      addLineIfValid({
+        id: item.s.id || `ctx_corp_${collectedLines.length}`,
+        speaker: '',
+        hanzi: item.s.hanzi,
+        pinyin: item.s.pinyin || '',
+        english: item.s.english || ''
+      });
+    }
+
+    // 2. Supplement with multi-word exampleHanzi from lessonWords (skipping single-word entries)
+    if (collectedLines.length < 6) {
+      for (let i = 0; i < safeWords.length && collectedLines.length < 6; i++) {
+        const w = safeWords[i];
+        const exHanzi = String(w.exampleHanzi || '').trim();
+        if (!exHanzi) continue;
+        addLineIfValid({
+          id: `ctx_ex_${w.id || i}`,
+          speaker: '',
+          hanzi: exHanzi,
+          pinyin: String(w.examplePinyin || '').trim(),
+          english: String(w.exampleEnglish || '').trim()
+        });
+      }
+    }
+
+    // 3. Fallback via mineCorpusSentences or character overlap so there is never an empty state
+    if (collectedLines.length === 0) {
+      const mined = mineCorpusSentences(safeWords, { maxResults: 6 });
+      const minedPool = Array.isArray(mined?.i0) && mined.i0.length > 0
+        ? mined.i0
+        : Array.isArray(mined?.i1)
+        ? mined.i1
+        : [];
+      for (const m of minedPool) {
+        if (collectedLines.length >= 6) break;
+        addLineIfValid({
+          id: m.id || `ctx_mined_${collectedLines.length}`,
+          speaker: '',
+          hanzi: m.hanzi,
+          pinyin: m.pinyin || '',
+          english: m.english || ''
+        });
+      }
+    }
+
+    if (collectedLines.length === 0 && safeCorpus.length > 0) {
+      const charMatched = safeCorpus
+        .filter((s) => Array.from(String(s?.hanzi || '')).some((ch) => lessonCharSet.has(ch)))
+        .slice(0, 6);
+      const fallbackSlice = charMatched.length > 0 ? charMatched : safeCorpus.slice(0, 6);
+      fallbackSlice.forEach((s, idx) => {
+        addLineIfValid({
+          id: s.id || `ctx_fb_${idx}`,
+          speaker: '',
+          hanzi: s.hanzi,
+          pinyin: s.pinyin || '',
+          english: s.english || ''
+        });
+      });
+    }
+
+    return {
+      modeLabel: 'Lesson Context Sentences',
+      dialogues: [
+        {
+          id: 'lesson_context_reading',
+          title: lesson?.title || 'Lesson Reading',
+          subtitle: `${collectedLines.length} natural sentences featuring this unit's vocabulary`,
+          lines: collectedLines,
+          questions: []
+        }
+      ]
+    };
+  }, [lesson, lessonWords, corpusSentences]);
+
+  const dialogues = resolvedData.dialogues;
+  const activeDialogue = dialogues[selectedDialogueIdx] || dialogues[0];
+  const activeLines = activeDialogue?.lines || [];
+
+  // Map distinct speakers to consistent color badges
+  const speakerStyleMap = useMemo(() => {
+    const map = {};
+    let idx = 0;
+    activeLines.forEach((ln) => {
+      if (ln.speaker && !map[ln.speaker]) {
+        map[ln.speaker] = SPEAKER_BADGE_STYLES[idx % SPEAKER_BADGE_STYLES.length];
+        idx += 1;
+      }
+    });
+    return map;
+  }, [activeLines]);
+
+  const handleTogglePlayAll = () => {
+    if (isPlayingAll) {
+      soundFX.playPop();
+      stopSequentialPlayback();
+      return;
+    }
+    if (activeLines.length === 0) return;
+
+    soundFX.playPop();
+    stopSequentialPlayback();
+    const myRunId = playRunIdRef.current + 1;
+    playRunIdRef.current = myRunId;
+    setIsPlayingAll(true);
+
+    const speakStep = (idx) => {
+      if (playRunIdRef.current !== myRunId) return;
+      if (idx >= activeLines.length) {
+        setIsPlayingAll(false);
+        setPlayingLineIdx(-1);
+        return;
+      }
+      setPlayingLineIdx(idx);
+      const lineText = activeLines[idx].hanzi;
+      let advanced = false;
+
+      const scheduleNext = () => {
+        if (advanced || playRunIdRef.current !== myRunId) return;
+        advanced = true;
+        if (playTimerRef.current) {
+          clearTimeout(playTimerRef.current);
+          playTimerRef.current = null;
+        }
+        playTimerRef.current = setTimeout(() => {
+          speakStep(idx + 1);
+        }, 750);
+      };
+
+      // Safety fallback in case mobile speechSynthesis misses onend
+      const estMs = Math.max(2400, Array.from(lineText).length * (isSlowMode ? 520 : 340) + 1200);
+      playTimerRef.current = setTimeout(scheduleNext, estMs);
+
+      speakMandarinGlobal(lineText, isSlowMode, {
+        onEnd: scheduleNext,
+        onError: scheduleNext,
+        onUnsupported: scheduleNext
+      });
+    };
+
+    speakStep(0);
+  };
+
+  const handleSpeakSingleLine = (lineText) => {
+    stopSequentialPlayback();
+    speakMandarin?.(lineText);
+  };
+
+  const handleCloseReader = () => {
+    stopSequentialPlayback();
+    flushSessionTime();
+    onClose?.();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
+      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
+        {/* TOP HEADER */}
+        <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-800">
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[2px] bg-amber-500/20 text-amber-300 border border-amber-400/50">
+                {resolvedData.modeLabel}
+              </span>
+              {courseName && (
+                <span className="text-[10px] font-bold text-slate-400 truncate max-w-[160px]">
+                  {courseName}
+                </span>
+              )}
+            </div>
+            <h2 className="font-hanzi text-base font-black text-white leading-snug truncate">
+              {lesson?.title || activeDialogue?.title || 'Lesson Reader'}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <SessionTimerBadge seconds={elapsedSeconds} />
+            <button
+              type="button"
+              onClick={handleCloseReader}
+              aria-label="Close Dialogue Reader"
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* MULTI-DIALOGUE SELECTOR PILLS (if lesson.dialogues has 2+ texts) */}
+        {dialogues.length > 1 && (
+          <div className="flex items-center gap-1.5 pt-3 overflow-x-auto">
+            {dialogues.map((dlg, dIdx) => {
+              const active = dIdx === selectedDialogueIdx;
+              return (
+                <button
+                  key={dlg.id}
+                  type="button"
+                  onClick={() => {
+                    soundFX.playPop();
+                    stopSequentialPlayback();
+                    setSelectedDialogueIdx(dIdx);
+                    setQuizAnswers({});
+                  }}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold shrink-0 transition-colors ${
+                    active
+                      ? 'bg-rose-600 text-white border-rose-400'
+                      : 'bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-800'
+                  }`}
+                >
+                  {dlg.title}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* INTERACTIVE READING CONTROLS BAR */}
+        <div className="flex items-center justify-between gap-1.5 py-3 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                setShowPinyin((prev) => !prev);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition-colors ${
+                showPinyin
+                  ? 'bg-sky-500/20 text-sky-200 border-sky-400/60'
+                  : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-slate-200'
+              }`}
+            >
+              Pinyin {showPinyin ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                setShowEnglish((prev) => !prev);
+              }}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold transition-colors ${
+                showEnglish
+                  ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/60'
+                  : 'bg-slate-800/80 text-slate-400 border-slate-700 hover:text-slate-200'
+              }`}
+            >
+              English {showEnglish ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                onSetSlowMode?.(!isSlowMode, '');
+              }}
+              className={`px-2 py-1.5 rounded-xl border text-[10px] font-black transition-colors ${
+                isSlowMode
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-400/60'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+            >
+              {isSlowMode ? '0.65x' : '1.0x'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleTogglePlayAll}
+              className={`game-btn-3d px-3 py-1.5 rounded-xl border text-[11px] font-extrabold flex items-center gap-1.5 transition-colors ${
+                isPlayingAll
+                  ? 'bg-rose-600 hover:bg-rose-500 border-rose-300 text-white'
+                  : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/60 text-amber-200'
+              }`}
+            >
+              {isPlayingAll ? (
+                <>
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>Stop</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Play All</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {/* SUBTITLE / CONTEXT NOTE */}
+        {activeDialogue?.subtitle && (
+          <p className="font-clarity text-xs text-slate-400 pb-2.5">{activeDialogue.subtitle}</p>
+        )}
+
+        {/* DIALOGUE / CONTEXT LINES */}
+        <div className="space-y-2.5 flex-1">
+          {activeLines.map((line, idx) => {
+            const isHighlighted =
+              playingLineIdx === idx ||
+              (speakingState?.active && speakingState?.text === line.hanzi);
+            return (
+              <div
+                key={line.id}
+                className={`rounded-2xl border p-3.5 transition-all space-y-1.5 ${
+                  isHighlighted
+                    ? 'bg-amber-500/10 border-amber-400 shadow-lg'
+                    : 'bg-slate-800/80 border-slate-700/80'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {line.speaker && (
+                      <span
+                        className={`inline-block text-[10px] font-black px-2 py-0.5 rounded-md border ${
+                          speakerStyleMap[line.speaker] || SPEAKER_BADGE_STYLES[0]
+                        }`}
+                      >
+                        {line.speaker}
+                      </span>
+                    )}
+                    <InteractiveExampleText
+                      sentence={line.hanzi}
+                      speakMandarin={speakMandarin}
+                      masteryMap={masteryMap}
+                      courseWords={courseWords}
+                      showTraditional={showTraditional}
+                      showHint={idx === 0}
+                      charClassName="font-hanzi text-xl font-black text-white leading-relaxed"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSpeakSingleLine(line.hanzi)}
+                    aria-label="Play line audio"
+                    className={`p-2 rounded-xl border shrink-0 transition-colors ${
+                      isHighlighted
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                        : 'bg-slate-900 hover:bg-slate-700 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <Volume2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {showPinyin && line.pinyin && (
+                  <p className="font-clarity text-xs font-bold text-sky-300 leading-snug">
+                    {line.pinyin}
+                  </p>
+                )}
+
+                {showEnglish && line.english && (
+                  <p className="font-clarity text-xs text-slate-300 leading-snug">
+                    {line.english}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+
+          {/* OPTIONAL COMPREHENSION CHECK DRAWER */}
+          {Array.isArray(activeDialogue?.questions) && activeDialogue.questions.length > 0 && (
+            <div className="rounded-2xl bg-slate-900 border border-emerald-500/40 overflow-hidden mt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsQuizOpen((prev) => !prev);
+                }}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800/70"
+              >
+                <span className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Comprehension Check ({activeDialogue.questions.length})</span>
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 text-emerald-300 transition-transform ${
+                    isQuizOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isQuizOpen && (
+                <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800 space-y-3">
+                  {activeDialogue.questions.map((q, qIdx) => {
+                    const picked = quizAnswers[q.id];
+                    const hasPicked = typeof picked === 'number';
+                    return (
+                      <div key={q.id} className="space-y-1.5">
+                        <p className="font-clarity text-xs font-bold text-white">
+                          {qIdx + 1}. {q.question}
+                        </p>
+                        <div className="space-y-1.5">
+                          {q.options.map((opt, oIdx) => {
+                            const isCorrectOpt = oIdx === q.correctIndex;
+                            const isPickedOpt = picked === oIdx;
+                            let optStyle =
+                              'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200';
+                            if (hasPicked && isCorrectOpt) {
+                              optStyle =
+                                'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-black';
+                            } else if (hasPicked && isPickedOpt && !isCorrectOpt) {
+                              optStyle = 'bg-rose-500/20 border-rose-400 text-rose-200';
+                            }
+                            return (
+                              <button
+                                key={`${q.id}_opt_${oIdx}`}
+                                type="button"
+                                onClick={() => {
+                                  if (hasPicked) return;
+                                  if (isCorrectOpt) soundFX.playCorrect(1);
+                                  else soundFX.playMistake();
+                                  setQuizAnswers((prev) => ({ ...prev, [q.id]: oIdx }));
+                                }}
+                                className={`w-full px-3 py-2 rounded-xl border text-left font-clarity text-xs transition-colors ${optStyle}`}
+                              >
+                                {opt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {hasPicked && q.explanation && (
+                          <p className="font-clarity text-[11px] text-slate-400">
+                            {q.explanation}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 

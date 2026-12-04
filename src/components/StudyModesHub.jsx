@@ -12,6 +12,7 @@ import {
   Volume2,
   ChevronRight,
   Compass,
+  LayoutGrid,
   X
 } from 'lucide-react';
 import { soundFX } from '../audio/soundEngine.js';
@@ -45,6 +46,7 @@ export function StudyModesHub({
   onLaunchBlitz,
   onLaunchGenerativeMode,
   onLaunchConfusable,
+  onLaunchTonePairDrill,
   onOpenLibrarySection
 }) {
   const unlockedGenCount = GENERATIVE_DRILL_KEYS.filter(
@@ -222,7 +224,7 @@ export function StudyModesHub({
         {
           id: 'workbook_exams',
           title: 'Workbook & Exams',
-          desc: 'Cloze, Tone & Sandhi Drill, Numbers & Time Lab, and HSK Mock Exam.',
+          desc: 'Cloze, Tone & Sandhi Drill, 20-Pair Tone Drill (4×5 Matrix), Numbers & Time Lab, and HSK Mock Exam.',
           icon: Target,
           iconBg: 'bg-sky-500/20 text-sky-300 border-sky-400/40',
           statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Words`,
@@ -231,6 +233,22 @@ export function StudyModesHub({
             : 'bg-slate-800 text-slate-400 border-slate-700',
           actionLabel: 'Open Arena',
           onLaunch: () => onNavigateTab?.('practice')
+        },
+        {
+          id: 'tone_pair_drill',
+          title: '20-Pair Tone Drill (4×5 Matrix)',
+          desc: 'Blind disyllabic ear training with a persistent 4×5 tone-pair accuracy heatmap.',
+          icon: LayoutGrid,
+          iconBg: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
+          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Words`,
+          statusClass: isWorkbookReady
+            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+            : 'bg-slate-800 text-slate-400 border-slate-700',
+          actionLabel: isWorkbookReady ? 'Train' : 'View',
+          onLaunch: () =>
+            isWorkbookReady && onLaunchTonePairDrill
+              ? onLaunchTonePairDrill()
+              : onNavigateTab?.('practice')
         },
         {
           id: 'phonetics_orthography',

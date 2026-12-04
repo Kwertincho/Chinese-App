@@ -9,7 +9,11 @@ import {
   WRITING_MASTERY_STAGES,
   HANZI_WRITER_CDN
 } from '../data/curriculumData.js';
-import { getLexiconEntry, getMasterLexiconMap } from '../engine/linguisticDataLoader.js';
+import {
+  getLexiconEntry,
+  getMasterLexiconMap,
+  getPreferredPolyphoneEntry
+} from '../engine/linguisticDataLoader.js';
 import { mineCorpusSentences } from '../engine/corpusMiner.js';
 
 // ============================================================================
@@ -466,6 +470,10 @@ export function normalizeWordEntry(raw = {}, idx = 0) {
     ...(typeof raw.priorityWeight === 'number' ? { priorityWeight: raw.priorityWeight } : {}),
     ...(typeof raw.srsMultiplier === 'number' ? { srsMultiplier: raw.srsMultiplier } : {}),
     ...(raw.priorityOverride ? { priorityOverride: raw.priorityOverride } : {}),
+    ...(raw.traditional ? { traditional: String(raw.traditional).trim() } : {}),
+    ...(Array.isArray(raw.altReadings) && raw.altReadings.length > 0
+      ? { altReadings: raw.altReadings }
+      : {}),
     ...(raw.linguistics && typeof raw.linguistics === 'object'
       ? { linguistics: raw.linguistics }
       : {})
@@ -1592,6 +1600,53 @@ export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
     detailNote,
     isSandhi: has33Sandhi || hasBuSandhi || hasYiTo2Sandhi || hasYiTo4Sandhi
   };
+}
+
+/**
+ * Extracts strictly 2-character CJK disyllabic words from a vocabulary pool
+ * and enriches each with its citation and spoken (sandhi-adjusted) tone pair
+ * keys ("1-1" .. "4-5") for the 20-Pair Tone Pair Drill & 4×5 Heatmap Matrix.
+ */
+export function extractDisyllabicTonePairWords(wordsPool = []) {
+  const safePool = Array.isArray(wordsPool) ? wordsPool : [];
+  const seenHanzi = new Set();
+  const results = [];
+
+  for (let i = 0; i < safePool.length; i++) {
+    const raw = safePool[i];
+    if (!raw || typeof raw !== 'object') continue;
+    const norm = normalizeWordEntry(raw, i);
+    const hanzi = String(norm.hanzi || '').trim();
+    const chars = Array.from(hanzi);
+    if (chars.length !== 2) continue;
+    if (!chars.every((ch) => /^[\u4e00-\u9fff]$/.test(ch))) continue;
+    if (seenHanzi.has(hanzi)) continue;
+
+    const pattern = deriveWordTonePattern(norm);
+    const tones = Array.isArray(pattern?.tones) ? pattern.tones : [];
+    const spokenTones = Array.isArray(pattern?.spokenTones) ? pattern.spokenTones : tones;
+    if (tones.length !== 2) continue;
+
+    const t1 = Number(tones[0]);
+    const t2 = Number(tones[1]);
+    if (!(t1 >= 1 && t1 <= 4 && t2 >= 1 && t2 <= 5)) continue;
+
+    const s1 = Number(spokenTones[0] ?? t1);
+    const s2 = Number(spokenTones[1] ?? t2);
+    const citationPair = `${t1}-${t2}`;
+    const spokenPair = `${s1}-${s2}`;
+
+    seenHanzi.add(hanzi);
+    results.push({
+      word: norm,
+      citationPair,
+      spokenPair,
+      isSandhi: Boolean(pattern.isSandhi) || citationPair !== spokenPair,
+      detailNote: pattern.detailNote || ''
+    });
+  }
+
+  return results;
 }
 
 export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
@@ -3476,6 +3531,7 @@ export function canExposeAudioBeforeAnswer(modality, optionsHavePinyin = false) 
     'listening',
     'speaking',
     'tone_sandhi_drill',
+    'tone_pair_drill',
     'hsk_mock_listening'
   ];
 
@@ -3487,7 +3543,8 @@ export function canExposeAudioBeforeAnswer(modality, optionsHavePinyin = false) 
     optionsHavePinyin &&
     normalized !== 'listening' &&
     normalized !== 'hsk_mock_listening' &&
-    normalized !== 'tone_sandhi_drill'
+    normalized !== 'tone_sandhi_drill' &&
+    normalized !== 'tone_pair_drill'
   ) {
     return false;
   }
@@ -4008,18 +4065,152 @@ export function countWordsAtLeastLevel(masteryMap = {}, wordsList = [], minLevel
 // ============================================================================
 // POST-ANSWER INTERACTIVE CHARACTER INSPECTOR RESOLVER
 // ============================================================================
+// SIMPLIFIED → TRADITIONAL FALLBACK MAP & CHARACTER INSPECTOR RESOLVER
+// ============================================================================
+const SIMPLIFIED_TO_TRADITIONAL_CHAR_MAP = {
+  个: '個', 么: '麼', 义: '義', 习: '習', 乡: '鄉', 书: '書', 买: '買', 乱: '亂',
+  争: '爭', 亏: '虧', 亚: '亞', 产: '產', 亩: '畝', 亲: '親', 亿: '億', 仅: '僅',
+  从: '從', 仓: '倉', 仪: '儀', 们: '們', 价: '價', 众: '眾', 优: '優', 会: '會',
+  伞: '傘', 伟: '偉', 传: '傳', 伤: '傷', 伦: '倫', 体: '體', 俩: '倆', 债: '債',
+  倾: '傾', 偿: '償', 储: '儲', 儿: '兒', 党: '黨', 兰: '蘭', 关: '關', 兴: '興',
+  养: '養', 兽: '獸', 内: '內', 册: '冊', 写: '寫', 军: '軍', 农: '農', 冲: '衝',
+  决: '決', 况: '況', 冻: '凍', 净: '淨', 准: '準', 凉: '涼', 减: '減', 几: '幾',
+  凤: '鳳', 凭: '憑', 击: '擊', 划: '劃', 刘: '劉', 则: '則', 刚: '剛', 创: '創',
+  删: '刪', 别: '別', 制: '製', 剂: '劑', 剑: '劍', 剧: '劇', 劝: '勸', 办: '辦',
+  务: '務', 动: '動', 励: '勵', 劲: '勁', 劳: '勞', 势: '勢', 汇: '匯', 医: '醫',
+  华: '華', 协: '協', 单: '單', 卖: '賣', 卫: '衛', 却: '卻', 厂: '廠', 厅: '廳',
+  历: '歷', 厉: '厲', 压: '壓', 厌: '厭', 厕: '廁', 厢: '廂', 厦: '廈', 厨: '廚',
+  县: '縣', 参: '參', 双: '雙', 发: '發', 变: '變', 号: '號', 叹: '嘆', 吓: '嚇',
+  吗: '嗎', 吨: '噸', 听: '聽', 启: '啟', 吴: '吳', 员: '員', 哑: '啞', 响: '響',
+  唤: '喚', 喷: '噴', 团: '團', 园: '園', 围: '圍', 图: '圖', 圆: '圓', 国: '國',
+  圣: '聖', 场: '場', 坏: '壞', 块: '塊', 坚: '堅', 坛: '壇', 垫: '墊', 报: '報',
+  声: '聲', 壳: '殼', 处: '處', 备: '備', 复: '複', 够: '夠', 梦: '夢', 头: '頭',
+  夸: '誇', 夹: '夾', 夺: '奪', 奋: '奮', 奖: '獎', 奥: '奧', 妇: '婦', 妈: '媽',
+  妆: '妝', 娱: '娛', 婴: '嬰', 孙: '孫', 宁: '寧', 实: '實', 审: '審', 宪: '憲',
+  宽: '寬', 宾: '賓', 宝: '寶', 宠: '寵', 寻: '尋', 导: '導', 寿: '壽', 将: '將',
+  专: '專', 对: '對', 尔: '爾', 尘: '塵', 尝: '嘗', 尽: '盡', 层: '層', 届: '屆',
+  属: '屬', 岁: '歲', 岛: '島', 岭: '嶺', 峡: '峽', 币: '幣', 帅: '帥', 师: '師',
+  帐: '帳', 带: '帶', 帮: '幫', 并: '並', 广: '廣', 庄: '莊', 庆: '慶', 应: '應',
+  庙: '廟', 废: '廢', 异: '異', 弃: '棄', 张: '張', 弯: '彎', 弹: '彈', 强: '強',
+  当: '當', 录: '錄', 归: '歸', 彻: '徹', 径: '徑', 忆: '憶', 忧: '憂', 怀: '懷',
+  态: '態', 怜: '憐', 总: '總', 恋: '戀', 恒: '恆', 恳: '懇', 恶: '惡', 恼: '惱',
+  悦: '悅', 悬: '懸', 惊: '驚', 惧: '懼', 惨: '慘', 惯: '慣', 愤: '憤', 愿: '願',
+  懒: '懶', 戏: '戲', 战: '戰', 户: '戶', 扑: '撲', 执: '執', 扫: '掃', 扬: '揚',
+  护: '護', 拟: '擬', 拥: '擁', 拨: '撥', 拦: '攔', 挤: '擠', 挥: '揮', 挣: '掙',
+  损: '損', 捡: '撿', 换: '換', 据: '據', 摆: '擺', 摊: '攤', 撑: '撐', 扰: '擾',
+  扩: '擴', 抢: '搶', 敌: '敵', 数: '數', 断: '斷', 无: '無', 旧: '舊', 时: '時',
+  晒: '曬', 晓: '曉', 晕: '暈', 暂: '暫', 术: '術', 机: '機', 杀: '殺', 杂: '雜',
+  权: '權', 条: '條', 来: '來', 杨: '楊', 极: '極', 构: '構', 杰: '傑', 标: '標',
+  栋: '棟', 栏: '欄', 树: '樹', 样: '樣', 档: '檔', 桥: '橋', 检: '檢', 楼: '樓',
+  乐: '樂', 枪: '槍', 柜: '櫃', 欢: '歡', 欧: '歐', 残: '殘', 毁: '毀', 毕: '畢',
+  气: '氣', 汉: '漢', 汤: '湯', 沟: '溝', 没: '沒', 泪: '淚', 泽: '澤', 洁: '潔',
+  洒: '灑', 浅: '淺', 测: '測', 济: '濟', 浑: '渾', 浓: '濃', 涂: '塗', 涌: '湧',
+  涛: '濤', 润: '潤', 涨: '漲', 渐: '漸', 渔: '漁', 温: '溫', 游: '遊', 湾: '灣',
+  湿: '濕', 滚: '滾', 满: '滿', 滤: '濾', 滥: '濫', 滨: '濱', 滩: '灘', 潜: '潛',
+  灭: '滅', 灯: '燈', 灵: '靈', 灾: '災', 灿: '燦', 炉: '爐', 炼: '煉', 烂: '爛',
+  烦: '煩', 烧: '燒', 烫: '燙', 热: '熱', 爱: '愛', 爷: '爺', 墙: '牆', 牵: '牽',
+  牺: '犧', 犹: '猶', 状: '狀', 独: '獨', 狭: '狹', 狮: '獅', 狱: '獄', 猎: '獵',
+  猪: '豬', 猫: '貓', 献: '獻', 环: '環', 现: '現', 画: '畫', 畅: '暢', 疗: '療',
+  疯: '瘋', 痒: '癢', 痴: '癡', 盐: '鹽', 监: '監', 盖: '蓋', 盗: '盜', 盘: '盤',
+  睁: '睜', 矿: '礦', 码: '碼', 砖: '磚', 硕: '碩', 确: '確', 礼: '禮', 祸: '禍',
+  离: '離', 积: '積', 称: '稱', 税: '稅', 稳: '穩', 穷: '窮', 窃: '竊', 窝: '窩',
+  竞: '競', 笔: '筆', 筑: '築', 筹: '籌', 签: '簽', 简: '簡', 节: '節', 范: '範',
+  篮: '籃', 粮: '糧', 系: '係', 纠: '糾', 红: '紅', 纤: '纖', 约: '約', 级: '級',
+  纪: '紀', 纯: '純', 纱: '紗', 纲: '綱', 纳: '納', 纵: '縱', 纷: '紛', 纸: '紙',
+  纹: '紋', 纺: '紡', 纽: '紐', 线: '線', 练: '練', 组: '組', 细: '細', 织: '織',
+  终: '終', 绍: '紹', 经: '經', 绑: '綁', 结: '結', 绕: '繞', 绘: '繪', 给: '給',
+  络: '絡', 绝: '絕', 统: '統', 继: '繼', 绩: '績', 绪: '緒', 续: '續', 绳: '繩',
+  维: '維', 绵: '綿', 综: '綜', 绿: '綠', 缓: '緩', 编: '編', 缘: '緣', 缝: '縫',
+  缠: '纏', 缩: '縮', 缴: '繳', 网: '網', 罗: '羅', 罚: '罰', 罢: '罷', 职: '職',
+  联: '聯', 聪: '聰', 肃: '肅', 肠: '腸', 肤: '膚', 肾: '腎', 肿: '腫', 胀: '脹',
+  胆: '膽', 胜: '勝', 胶: '膠', 脉: '脈', 脏: '臟', 脑: '腦', 脚: '腳', 脱: '脫',
+  脸: '臉', 腾: '騰', 艺: '藝', 苏: '蘇', 苹: '蘋', 荐: '薦', 荡: '蕩', 荣: '榮',
+  药: '藥', 获: '獲', 营: '營', 葱: '蔥', 蓝: '藍', 虑: '慮', 虚: '虛', 虫: '蟲',
+  虽: '雖', 虾: '蝦', 蚁: '蟻', 蚂: '螞', 补: '補', 衬: '襯', 袜: '襪', 袭: '襲',
+  装: '裝', 裤: '褲', 见: '見', 观: '觀', 规: '規', 视: '視', 览: '覽', 觉: '覺',
+  触: '觸', 计: '計', 订: '訂', 认: '認', 讨: '討', 让: '讓', 训: '訓', 议: '議',
+  讯: '訊', 记: '記', 讲: '講', 许: '許', 论: '論', 设: '設', 访: '訪', 证: '證',
+  评: '評', 识: '識', 诉: '訴', 词: '詞', 译: '譯', 试: '試', 诗: '詩', 诚: '誠',
+  话: '話', 诞: '誕', 询: '詢', 该: '該', 详: '詳', 语: '語', 误: '誤', 说: '說',
+  请: '請', 诸: '諸', 诺: '諾', 读: '讀', 课: '課', 谁: '誰', 调: '調', 谅: '諒',
+  谈: '談', 谊: '誼', 谋: '謀', 谓: '謂', 谜: '謎', 谢: '謝', 谣: '謠', 谨: '謹',
+  谱: '譜', 贝: '貝', 负: '負', 贡: '貢', 财: '財', 责: '責', 贤: '賢', 败: '敗',
+  账: '賬', 货: '貨', 质: '質', 贪: '貪', 贫: '貧', 购: '購', 贯: '貫', 贱: '賤',
+  贴: '貼', 贵: '貴', 贷: '貸', 贸: '貿', 费: '費', 贺: '賀', 贼: '賊', 资: '資',
+  赋: '賦', 赌: '賭', 赏: '賞', 赐: '賜', 赔: '賠', 赖: '賴', 赚: '賺', 赛: '賽',
+  赞: '贊', 赠: '贈', 赢: '贏', 赶: '趕', 趋: '趨', 跃: '躍', 践: '踐', 踊: '踴',
+  踪: '蹤', 躯: '軀', 车: '車', 轨: '軌', 转: '轉', 轮: '輪', 软: '軟', 轰: '轟',
+  轻: '輕', 载: '載', 轿: '轎', 较: '較', 辅: '輔', 辆: '輛', 辈: '輩', 辉: '輝',
+  辑: '輯', 输: '輸', 辞: '辭', 辩: '辯', 边: '邊', 达: '達', 迁: '遷', 过: '過',
+  迈: '邁', 运: '運', 还: '還', 这: '這', 进: '進', 远: '遠', 违: '違', 连: '連',
+  迟: '遲', 迹: '跡', 适: '適', 选: '選', 递: '遞', 逻: '邏', 遗: '遺', 邮: '郵',
+  邻: '鄰', 酱: '醬', 释: '釋', 鉴: '鑒', 针: '針', 钉: '釘', 钓: '釣', 钟: '鐘',
+  钢: '鋼', 钥: '鑰', 钱: '錢', 钻: '鑽', 铁: '鐵', 铃: '鈴', 铅: '鉛', 铜: '銅',
+  银: '銀', 铺: '鋪', 链: '鏈', 销: '銷', 锁: '鎖', 锅: '鍋', 锋: '鋒', 错: '錯',
+  锦: '錦', 键: '鍵', 锻: '鍛', 镇: '鎮', 镜: '鏡', 长: '長', 门: '門', 闪: '閃',
+  闭: '閉', 问: '問', 闯: '闖', 闲: '閒', 间: '間', 闷: '悶', 闹: '鬧', 闻: '聞',
+  阁: '閣', 阅: '閱', 队: '隊', 阳: '陽', 阴: '陰', 阵: '陣', 阶: '階', 际: '際',
+  陆: '陸', 险: '險', 随: '隨', 隐: '隱', 难: '難', 雾: '霧', 静: '靜', 页: '頁',
+  顶: '頂', 项: '項', 顺: '順', 须: '須', 顽: '頑', 顾: '顧', 顿: '頓', 颁: '頒',
+  预: '預', 领: '領', 颇: '頗', 颈: '頸', 频: '頻', 颗: '顆', 题: '題', 颜: '顏',
+  额: '額', 颠: '顛', 颤: '顫', 风: '風', 飘: '飄', 飞: '飛', 饥: '飢', 饭: '飯',
+  饮: '飲', 饰: '飾', 饱: '飽', 饺: '餃', 饼: '餅', 饿: '餓', 馆: '館', 馅: '餡',
+  馋: '饞', 馒: '饅', 马: '馬', 驱: '驅', 驶: '駛', 驻: '駐', 驼: '駝', 驾: '駕',
+  骂: '罵', 骄: '驕', 验: '驗', 骑: '騎', 骗: '騙', 骤: '驟', 鱼: '魚', 鲜: '鮮',
+  鲸: '鯨', 鸟: '鳥', 鸡: '雞', 鸣: '鳴', 鸭: '鴨', 鹅: '鵝', 鸽: '鴿', 鹰: '鷹',
+  麦: '麥', 黄: '黃', 齐: '齊', 齿: '齒', 龄: '齡', 龙: '龍', 龟: '龜', 点: '點',
+  东: '東', 学: '學', 电: '電', 开: '開', 为: '為', 两: '兩', 万: '萬', 与: '與',
+  业: '業', 临: '臨', 举: '舉'
+};
+
+/**
+ * Converts Simplified Mandarin text to Traditional Chinese (繁体字) using
+ * lexicon `traditional` fields first and falling back to the built-in HSK 1-4 map.
+ * Returns '' when the Traditional form is identical to the Simplified input.
+ */
+export function toTraditionalHanzi(text = '') {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+
+  const wholeEntry = getLexiconEntry(clean);
+  if (wholeEntry?.traditional && String(wholeEntry.traditional).trim()) {
+    const wholeTrad = String(wholeEntry.traditional).trim();
+    if (wholeTrad !== clean) return wholeTrad;
+  }
+
+  const converted = Array.from(clean)
+    .map((ch) => {
+      const charEntry = getLexiconEntry(ch);
+      if (charEntry?.traditional) {
+        const tradChar = String(charEntry.traditional).trim();
+        if (Array.from(tradChar).length === 1) return tradChar;
+      }
+      return Object.prototype.hasOwnProperty.call(SIMPLIFIED_TO_TRADITIONAL_CHAR_MAP, ch)
+        ? SIMPLIFIED_TO_TRADITIONAL_CHAR_MAP[ch]
+        : ch;
+    })
+    .join('');
+
+  return converted !== clean ? converted : '';
+}
+
 /**
  * Resolves a single Chinese character's Pinyin, core English meaning, mastery level,
- * and optional loaded-course context from loaded courseWords + built-in HSK 1 dictionary.
+ * traditional equivalent, alternate polyphone readings, and Known Compounds Network.
  */
 export function resolveCharacterInspectorInfo(
   char,
-  { courseWords = [], masteryMap = {} } = {}
+  { courseWords = [], masteryMap = {}, progress = null } = {}
 ) {
   const cleanChar = String(char || '').trim();
   const known = KNOWN_CHARACTER_INFO[cleanChar] || null;
   const lexEntry = getLexiconEntry(cleanChar) || null;
+  const polyEntry = getPreferredPolyphoneEntry(cleanChar) || null;
   const normalizedWords = Array.isArray(courseWords) ? courseWords : [];
+  const effectiveMasteryMap =
+    masteryMap && Object.keys(masteryMap).length > 0
+      ? masteryMap
+      : progress?.mastery || {};
 
   // 1. Exact single-character match in loaded courses/decks
   const exactWord = normalizedWords.find((w) => w && w.hanzi === cleanChar) || null;
@@ -4032,10 +4223,12 @@ export function resolveCharacterInspectorInfo(
         ) || null
       : null;
 
-  // Resolve syllable pinyin (exactWord -> KNOWN_CHARACTER_INFO -> master lexicon -> containingWord)
+  // Resolve syllable pinyin (exactWord -> polyEntry -> lexEntry -> KNOWN_CHARACTER_INFO -> containingWord)
   let derivedPinyin = '';
   if (exactWord?.pinyin) {
     derivedPinyin = exactWord.pinyin;
+  } else if (polyEntry?.pinyin) {
+    derivedPinyin = polyEntry.pinyin;
   } else if (known?.pinyin) {
     derivedPinyin = known.pinyin;
   } else if (lexEntry?.pinyin) {
@@ -4054,10 +4247,12 @@ export function resolveCharacterInspectorInfo(
     }
   }
 
-  // Resolve core English meaning (exactWord -> KNOWN_CHARACTER_INFO -> master lexicon -> compound context)
+  // Resolve core English meaning (exactWord -> polyEntry -> KNOWN_CHARACTER_INFO -> master lexicon -> compound context)
   let meaning = '';
   if (exactWord?.meaning || exactWord?.english) {
     meaning = exactWord.meaning || exactWord.english;
+  } else if (polyEntry?.meaning) {
+    meaning = polyEntry.meaning;
   } else if (known?.meaning) {
     meaning = known.meaning;
   } else if (lexEntry?.meaning) {
@@ -4074,17 +4269,73 @@ export function resolveCharacterInspectorInfo(
   // Resolve mastery level: direct character mastery -> exactWord -> containingWord
   let masteryLevel = 0;
   if (exactWord) {
-    masteryLevel = getWordMasteryLevel(masteryMap, exactWord);
-  } else if (masteryMap && typeof masteryMap[cleanChar] === 'number') {
-    masteryLevel = Math.max(0, Math.min(10, Math.round(masteryMap[cleanChar])));
+    masteryLevel = getWordMasteryLevel(effectiveMasteryMap, exactWord);
+  } else if (effectiveMasteryMap && typeof effectiveMasteryMap[cleanChar] === 'number') {
+    masteryLevel = Math.max(0, Math.min(10, Math.round(effectiveMasteryMap[cleanChar])));
   } else if (containingWord) {
-    masteryLevel = getWordMasteryLevel(masteryMap, containingWord);
+    masteryLevel = getWordMasteryLevel(effectiveMasteryMap, containingWord);
   }
 
   const tierMeta = getMasteryTierMeta(masteryLevel);
+  const traditional = toTraditionalHanzi(cleanChar);
+
+  // Resolve deduplicated alternate polyphone readings (excluding primary derivedPinyin)
+  const seenAltPy = new Set();
+  if (derivedPinyin) seenAltPy.add(String(derivedPinyin).trim().toLowerCase());
+  const rawAlts = [
+    ...(Array.isArray(lexEntry?.altReadings) ? lexEntry.altReadings : []),
+    ...(Array.isArray(polyEntry?.altReadings) ? polyEntry.altReadings : []),
+    ...(Array.isArray(exactWord?.altReadings) ? exactWord.altReadings : [])
+  ];
+  const altReadings = [];
+  for (let i = 0; i < rawAlts.length; i++) {
+    const ar = rawAlts[i];
+    if (!ar || !ar.pinyin) continue;
+    const pyNorm = String(ar.pinyin).trim().toLowerCase();
+    if (!pyNorm || seenAltPy.has(pyNorm)) continue;
+    seenAltPy.add(pyNorm);
+    altReadings.push({
+      pinyin: String(ar.pinyin).trim(),
+      meaning: String(ar.meaning || '').trim()
+    });
+    if (altReadings.length >= 3) break;
+  }
+
+  // Resolve Known Compounds Network (multi-character words containing cleanChar)
+  const seenCompounds = new Set();
+  const compoundCandidates = [];
+  for (let i = 0; i < normalizedWords.length; i++) {
+    const w = normalizedWords[i];
+    if (!w || typeof w.hanzi !== 'string') continue;
+    const wHanzi = w.hanzi.trim();
+    if (!wHanzi || seenCompounds.has(wHanzi)) continue;
+    if (Array.from(wHanzi).length < 2 || !wHanzi.includes(cleanChar)) continue;
+    seenCompounds.add(wHanzi);
+
+    const wMastery = getWordMasteryLevel(effectiveMasteryMap, w);
+    const discovered = progress ? isWordDiscovered(w, progress) : wMastery >= 1;
+    compoundCandidates.push({
+      hanzi: wHanzi,
+      pinyin: String(w.pinyin || '').trim(),
+      meaning: extractPrimaryMeaning(w.meaning || w.english || ''),
+      masteryLevel: wMastery,
+      discovered
+    });
+  }
+
+  compoundCandidates.sort((a, b) => {
+    if (a.discovered !== b.discovered) return a.discovered ? -1 : 1;
+    if (b.masteryLevel !== a.masteryLevel) return b.masteryLevel - a.masteryLevel;
+    return Array.from(a.hanzi).length - Array.from(b.hanzi).length;
+  });
+
+  const knownCompounds = compoundCandidates.slice(0, 6);
 
   return {
     char: cleanChar,
+    traditional,
+    altReadings,
+    knownCompounds,
     pinyin: derivedPinyin || '—',
     meaning,
     radical: known?.radical || lexEntry?.radical || null,

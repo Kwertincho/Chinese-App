@@ -390,6 +390,10 @@ export function realizeSubjectEnglish(word) {
   if (h === '大家') return { text: 'everyone', subjectType: '3sg', possessive: "everyone's" };
   if (h === '爸爸') return { text: 'Dad', subjectType: '3sg', possessive: "Dad's" };
   if (h === '妈妈') return { text: 'Mom', subjectType: '3sg', possessive: "Mom's" };
+  if (getWordPos(word) === 'time') {
+    const timeText = realizeTimeEnglish(word);
+    return { text: timeText, subjectType: '3sg', possessive: `${timeText}'s` };
+  }
 
   const noun =
     realizeEnglishNoun(word?.enGloss || word?.meaning || h || 'person', {
@@ -774,14 +778,44 @@ export function doesAdjMatchSubject(adjWord, subjWord) {
   if (a === '好吃') return hasFeature(subjWord, 'food');
   if (a === '好喝') return hasFeature(subjWord, 'drink');
   if (a === '高兴' || a === '忙' || a === '累') return hasFeature(subjWord, 'human');
-  if (a === '热' || a === '冷') return hasAnyFeature(subjWord, ['weather', 'drink', 'food', 'place']);
+  if (a === '热' || a === '冷') {
+    return hasAnyFeature(subjWord, ['weather', 'drink', 'food', 'place', 'time_present', 'time_past', 'time_future']);
+  }
   if (a === '贵' || a === '便宜') return hasAnyFeature(subjWord, ['buyable', 'food', 'drink', 'object', 'wearable']);
   if (a === '远' || a === '近') return hasFeature(subjWord, 'place');
   if (a === '漂亮' || a === '好看') return hasAnyFeature(subjWord, ['human', 'wearable', 'place', 'object', 'media']);
   if (a === '大' || a === '小') return hasAnyFeature(subjWord, ['place', 'object', 'animal', 'food', 'fruit', 'furniture']);
+  if (a === '有意思' || a === '简单' || a === '难') {
+    return hasAnyFeature(subjWord, ['language', 'learnable', 'readable', 'media', 'abstract', 'askable']);
+  }
+  if (a === '方便') return hasAnyFeature(subjWord, ['place', 'vehicle', 'device', 'transport']);
+  if (a === '舒服') return hasAnyFeature(subjWord, ['human', 'place', 'wearable', 'furniture', 'weather']);
+  if (a === '快' || a === '慢') return hasAnyFeature(subjWord, ['vehicle', 'human', 'animal', 'device', 'transport']);
+  if (a === '早' || a === '晚') return hasFeature(subjWord, 'time');
   if (a === '好') return !hasAnyFeature(subjWord, ['interrogative', 'demonstrative']);
 
   return !hasAnyFeature(subjWord, ['interrogative', 'demonstrative']);
+}
+
+const SHARED_SEMANTIC_CATEGORIES = [
+  'drink',
+  'food',
+  'fruit',
+  'place',
+  'country',
+  'city',
+  'language',
+  'media',
+  'wearable',
+  'readable',
+  'animal',
+  'vehicle',
+  'object'
+];
+
+function sharesSemanticCategory(wordA, wordB) {
+  if (!wordA || !wordB) return false;
+  return SHARED_SEMANTIC_CATEGORIES.some((feat) => hasFeature(wordA, feat) && hasFeature(wordB, feat));
 }
 
 /**
@@ -2383,7 +2417,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'nounA',
         filter: (w) =>
-          (getWordPos(w) === 'noun' || getWordPos(w) === 'place') &&
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'time' && hasAnyFeature(w, ['time_present', 'time_past', 'time_future']))) &&
           !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
       },
       {
@@ -2391,6 +2427,8 @@ export const GRAMMAR_SCHEMAS = [
         filter: (w, chosen) =>
           w.hanzi !== chosen.nounA?.hanzi &&
           getWordPos(w) === getWordPos(chosen.nounA) &&
+          (getWordPos(w) !== 'noun' || sharesSemanticCategory(chosen.nounA, w)) &&
+          (getWordPos(w) !== 'time' || hasAnyFeature(w, ['time_present', 'time_past', 'time_future'])) &&
           !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
       },
       {
@@ -2920,6 +2958,846 @@ export const GRAMMAR_SCHEMAS = [
         distractorTokens: buildDistractors([
           { hanzi: '把', pinyin: 'bǎ', reason: '被 marks passive voice (Obj + 被 + Agent); 把 puts the agent first' },
           { hanzi: '比', pinyin: 'bǐ', reason: '被 marks passive voice, not comparison' }
+        ])
+      });
+    }
+  },
+
+  // --------------------------------------------------------------------------
+  // GROUP 7: HSK 2–4 CORE TEXTBOOK STRUCTURES (FORWARD-GATED)
+  // --------------------------------------------------------------------------
+  {
+    id: 'shi_de_emphasis',
+    hskLevel: 2,
+    title: 'Past Emphasis with 是…的 (S + 是 + Time + V + O + 的)',
+    ruleSummary:
+      'Wrap a completed past action in 是 (shì) ... 的 (de) to emphasize WHEN, WHERE, or HOW it happened.',
+    requiredParticles: ['是', '的'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      TIME_PAST_SLOT,
+      {
+        role: 'verb',
+        filter: (w) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          !['喜欢', '爱', '觉得', '想', '要', '会', '能', '可以', '知道', '希望', '认识'].includes(w.hanzi)
+      },
+      {
+        role: 'object',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.subject?.hanzi && doesVerbMatchObject(chosen.verb, w)
+      }
+    ],
+    realize(slots, poolMap) {
+      const shi = getParticleEntry('是', poolMap);
+      const de = getParticleEntry('的', poolMap);
+      if (!shi || !de || !slots?.subject || !slots?.timePast || !slots?.verb || !slots?.object) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const timeEn = realizeTimeEnglish(slots.timePast);
+      const voEn = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'past' },
+        { count: 1, definite: true }
+      );
+      const objAfterDeVariant = `${slots.subject.hanzi}是${slots.timePast.hanzi}${slots.verb.hanzi}的${slots.object.hanzi}。`;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(shi, 'copula', 1),
+          tokenFromWord(slots.timePast, 'time', 2),
+          tokenFromWord(slots.verb, 'verb', 3),
+          tokenFromWord(slots.object, 'object', 4),
+          tokenFromWord(de, 'particle', 5)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`It was ${timeEn} that ${subj.text} ${voEn}`, '.'),
+        acceptedVariants: [objAfterDeVariant],
+        distractorTokens: buildDistractors([
+          { hanzi: '了', pinyin: 'le', reason: '是…的 already focuses on a known past detail—do not replace 的 with 了' },
+          { hanzi: '得', pinyin: 'de', reason: 'Use 的 (de) at the end of 是…的 emphasis, not complement 得' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'yi_jiu_sequence',
+    hskLevel: 2,
+    title: 'Immediate Sequence with 一…就… ("As soon as...")',
+    ruleSummary:
+      'Use S + 一 (yī) + Action1 + 就 (jiù) + Action2 to show that Action2 happens right after Action1.',
+    requiredParticles: ['一', '就'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'triggerVerb',
+        filter: (w) => ['下课', '下班', '回家'].includes(w.hanzi)
+      },
+      {
+        role: 'verb',
+        filter: (w) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          ['吃', '喝', '看', '听', '读', '写', '学习', '学', '做', '买', '去'].includes(w.hanzi)
+      },
+      {
+        role: 'object',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.subject?.hanzi && doesVerbMatchObject(chosen.verb, w)
+      }
+    ],
+    realize(slots, poolMap) {
+      const yi = getParticleEntry('一', poolMap);
+      const jiu = getParticleEntry('就', poolMap);
+      if (!yi || !jiu || !slots?.subject || !slots?.triggerVerb || !slots?.verb || !slots?.object) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const triggerGlossMap = {
+        下课: 'finish class',
+        下班: 'get off work',
+        回家: 'get home'
+      };
+      const triggerBase = triggerGlossMap[slots.triggerVerb.hanzi] || 'finish';
+      const triggerEn = realizeEnglishVerb(triggerBase, {
+        subjectType: subj.subjectType,
+        tense: 'present'
+      });
+      const voEn = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(yi, 'conjunction', 1),
+          tokenFromWord(slots.triggerVerb, 'trigger_verb', 2),
+          tokenFromWord(jiu, 'adverb', 3),
+          tokenFromWord(slots.verb, 'verb', 4),
+          tokenFromWord(slots.object, 'object', 5)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`As soon as ${subj.text} ${triggerEn}, ${subj.text} ${voEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '才', pinyin: 'cái', reason: '一…就… expresses immediate sequence; 才 signals lateness' },
+          { hanzi: '也', pinyin: 'yě', reason: 'Pair 一 with 就 (not 也) for "as soon as..."' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'state_complement_de',
+    hskLevel: 2,
+    title: 'State / Degree Complement with 得 (S + V + 得 + 很 + Adj)',
+    ruleSummary:
+      'Use Verb + 得 (de) + 很 + Adjective to describe HOW an action is performed (e.g., runs fast, writes well).',
+    requiredParticles: ['得', '很'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) => ['跑', '说', '写', '读', '吃', '睡', '来'].includes(w.hanzi)
+      },
+      {
+        role: 'adj',
+        filter: (w, chosen) => {
+          const v = chosen?.verb?.hanzi || '';
+          const a = w.hanzi;
+          if (!['快', '慢', '好', '早', '晚'].includes(a)) return false;
+          if (v === '睡') return ['早', '晚', '好'].includes(a);
+          if (v === '来') return ['早', '晚', '快', '慢'].includes(a);
+          return ['快', '慢', '好'].includes(a);
+        }
+      }
+    ],
+    realize(slots, poolMap) {
+      const de = getParticleEntry('得', poolMap);
+      const hen = getParticleEntry('很', poolMap);
+      if (!de || !hen || !slots?.subject || !slots?.verb || !slots?.adj) return null;
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const verbEn = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning || slots.verb.hanzi, {
+        subjectType: subj.subjectType,
+        tense: 'present'
+      });
+      const mannerAdverbMap = {
+        快: 'very fast',
+        慢: 'very slowly',
+        好: 'very well',
+        早: 'very early',
+        晚: 'very late'
+      };
+      const mannerEn = mannerAdverbMap[slots.adj.hanzi] || `very ${realizeAdjEnglish(slots.adj)}`;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(slots.verb, 'verb', 1),
+          tokenFromWord(de, 'complement_marker', 2),
+          tokenFromWord(hen, 'adverb', 3),
+          tokenFromWord(slots.adj, 'adj', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${verbEn} ${mannerEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '的', pinyin: 'de', reason: 'Use complement particle 得 (not possessive 的) after a verb to describe manner' },
+          { hanzi: '地', pinyin: 'de', reason: '地 goes BEFORE a verb; 得 goes AFTER a verb' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'compare_meiyou',
+    hskLevel: 2,
+    title: 'Negative Comparison with 没有 (A + 没有 + B + Adj)',
+    ruleSummary:
+      'Use A + 没有 (méiyǒu) + B + Adjective to say "A is not as [Adj] as B" (optional 那么 before the adjective).',
+    requiredParticles: ['没有'],
+    slots: [
+      {
+        role: 'nounA',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'time' && hasAnyFeature(w, ['time_present', 'time_past', 'time_future']))) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'nounB',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.nounA?.hanzi &&
+          getWordPos(w) === getWordPos(chosen.nounA) &&
+          (getWordPos(w) !== 'noun' || sharesSemanticCategory(chosen.nounA, w)) &&
+          (getWordPos(w) !== 'time' || hasAnyFeature(w, ['time_present', 'time_past', 'time_future'])) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'adj',
+        filter: (w, chosen) =>
+          doesAdjMatchSubject(w, chosen.nounA) && doesAdjMatchSubject(w, chosen.nounB)
+      }
+    ],
+    realize(slots, poolMap) {
+      const meiyou = getParticleEntry('没有', poolMap);
+      if (!meiyou || !slots?.nounA || !slots?.nounB || !slots?.adj) return null;
+
+      const aEn = realizeSubjectEnglish(slots.nounA).text;
+      const bEn = realizeSubjectEnglish(slots.nounB).text;
+      const adjEn = realizeAdjEnglish(slots.adj);
+      const nameVariant = `${slots.nounA.hanzi}没有${slots.nounB.hanzi}那么${slots.adj.hanzi}。`;
+      const zhemeVariant = `${slots.nounA.hanzi}没有${slots.nounB.hanzi}这么${slots.adj.hanzi}。`;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.nounA, 'compare_a', 0),
+          tokenFromWord(meiyou, 'compare_neg', 1),
+          tokenFromWord(slots.nounB, 'compare_b', 2),
+          tokenFromWord(slots.adj, 'adj', 3)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${aEn} is not as ${adjEn} as ${bEn}`, '.'),
+        acceptedVariants: [nameVariant, zhemeVariant],
+        distractorTokens: buildDistractors([
+          { hanzi: '比', pinyin: 'bǐ', reason: 'Use 没有 (not 比) for "not as [Adj] as"' },
+          { hanzi: '不', pinyin: 'bù', reason: 'Negative comparison uses 没有, not 不' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'distance_li',
+    hskLevel: 2,
+    title: 'Distance with 离 (Place A + 离 + Place B + 很 + 远/近)',
+    ruleSummary:
+      'Express distance between two places with Place A + 离 (lí, from) + Place B + 很 + 远/近.',
+    requiredParticles: ['离', '很'],
+    slots: [
+      {
+        role: 'placeA',
+        filter: (w) =>
+          getWordPos(w) === 'place' &&
+          !hasAnyFeature(w, ['country', 'interrogative', 'location'])
+      },
+      {
+        role: 'placeB',
+        filter: (w, chosen) =>
+          getWordPos(w) === 'place' &&
+          w.hanzi !== chosen.placeA?.hanzi &&
+          !hasAnyFeature(w, ['country', 'interrogative', 'location'])
+      },
+      {
+        role: 'adj',
+        filter: (w) => ['远', '近'].includes(w.hanzi)
+      }
+    ],
+    realize(slots, poolMap) {
+      const li = getParticleEntry('离', poolMap);
+      const hen = getParticleEntry('很', poolMap);
+      if (!li || !hen || !slots?.placeA || !slots?.placeB || !slots?.adj) return null;
+
+      const placeAEn = realizePlaceEnglish(slots.placeA);
+      const placeBEn = realizePlaceEnglish(slots.placeB);
+      const distPhrase = slots.adj.hanzi === '远' ? 'very far from' : 'very close to';
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.placeA, 'place_a', 0),
+          tokenFromWord(li, 'prep', 1),
+          tokenFromWord(slots.placeB, 'place_b', 2),
+          tokenFromWord(hen, 'adverb', 3),
+          tokenFromWord(slots.adj, 'adj', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${placeAEn} is ${distPhrase} ${placeBEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '在', pinyin: 'zài', reason: 'Use 离 (lí) to measure distance between two places, not 在' },
+          { hanzi: '从', pinyin: 'cóng', reason: '从 marks a starting point for movement; 离 measures static distance' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'potential_complement',
+    hskLevel: 3,
+    title: 'Potential Complement (S + V + 得/不 + 懂/完 + O)',
+    ruleSummary:
+      'Insert 得 (can) or 不 (cannot) between a verb and its result complement (懂/完) to show whether the result is achievable.',
+    requiredParticles: ['得', '不'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) => ['看', '听', '读', '吃', '喝', '写'].includes(w.hanzi)
+      },
+      {
+        role: 'complement',
+        filter: (w, chosen) => {
+          const v = chosen?.verb?.hanzi || '';
+          if (w.hanzi === '懂') return ['看', '听', '读'].includes(v);
+          if (w.hanzi === '完') return ['吃', '喝', '读', '写'].includes(v);
+          return false;
+        }
+      },
+      {
+        role: 'object',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb, w) &&
+          !hasFeature(w, 'human') &&
+          !hasFeature(w, 'place')
+      }
+    ],
+    realize(slots, poolMap) {
+      const de = getParticleEntry('得', poolMap);
+      const bu = getParticleEntry('不', poolMap);
+      if (!de || !bu || !slots?.subject || !slots?.verb || !slots?.complement || !slots?.object) {
+        return null;
+      }
+
+      const isNegative = Math.random() < 0.5;
+      const marker = isNegative ? bu : de;
+      const subj = realizeSubjectEnglish(slots.subject);
+      const objEn = realizeEnglishNoun(slots.object.enGloss || slots.object.meaning || slots.object.hanzi, {
+        count: 1,
+        definite: true
+      });
+      const modalWord = isNegative ? 'cannot' : 'can';
+      const v = slots.verb.hanzi;
+      const c = slots.complement.hanzi;
+
+      let actionPhrase = 'finish';
+      if (c === '懂') {
+        if (v === '听') actionPhrase = 'listen and understand';
+        else actionPhrase = 'read and understand';
+      } else if (c === '完') {
+        const gerundMap = { 吃: 'eating', 喝: 'drinking', 读: 'reading', 写: 'writing' };
+        actionPhrase = `finish ${gerundMap[v] || 'doing'}`;
+      }
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(slots.verb, 'verb', 1),
+          tokenFromWord(marker, 'potential_marker', 2),
+          tokenFromWord(slots.complement, 'complement', 3),
+          tokenFromWord(slots.object, 'object', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${modalWord} ${actionPhrase} ${objEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '的', pinyin: 'de', reason: 'Potential complements use 得 (can) or 不 (cannot), never 的' },
+          { hanzi: '没', pinyin: 'méi', reason: 'Potential inability uses 不 (V+不+Comp), not 没' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'duration_complement',
+    hskLevel: 3,
+    title: 'Duration Complement (S + V + 了 + Duration)',
+    ruleSummary:
+      'Place duration (e.g., 两个小时, 三分钟) right after V + 了. For separable verbs like 睡觉 or 看书, insert the duration INSIDE (睡了两个小时觉).',
+    requiredParticles: ['了'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) => ['学习', '工作', '休息', '看书', '睡觉'].includes(w.hanzi)
+      },
+      {
+        role: 'number',
+        filter: (w) => getWordPos(w) === 'num' && ['一', '两', '三'].includes(w.hanzi)
+      },
+      {
+        role: 'timeUnit',
+        filter: (w) => ['小时', '分钟'].includes(w.hanzi)
+      }
+    ],
+    realize(slots, poolMap) {
+      const le = getParticleEntry('了', poolMap);
+      if (!le || !slots?.subject || !slots?.verb || !slots?.number || !slots?.timeUnit) return null;
+
+      const isHour = slots.timeUnit.hanzi === '小时';
+      const ge = isHour ? getParticleEntry('个', poolMap) : null;
+      if (isHour && !ge) return null;
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const nVal = NUMBER_VALUES[slots.number.hanzi] ?? 1;
+      const nWordEn = NUMBER_WORDS_EN[slots.number.hanzi] || String(nVal);
+      const unitEn = isHour
+        ? nVal === 1 ? 'hour' : 'hours'
+        : nVal === 1 ? 'minute' : 'minutes';
+      const pastVerbMap = {
+        学习: 'studied',
+        工作: 'worked',
+        休息: 'rested',
+        看书: 'read',
+        睡觉: 'slept'
+      };
+      const pastVerbEn = pastVerbMap[slots.verb.hanzi] || 'worked';
+      const durationStr = `${slots.number.hanzi}${isHour ? '个' : ''}${slots.timeUnit.hanzi}`;
+
+      const isSeparableDur = ['看书', '睡觉'].includes(slots.verb.hanzi);
+      let tokens = [];
+      const acceptedVariants = [];
+
+      if (isSeparableDur) {
+        const split = splitSeparableVerbParts(slots.verb) || {
+          v1: slots.verb.hanzi[0],
+          v2: slots.verb.hanzi.slice(1),
+          v1Pinyin: slots.verb.hanzi === '睡觉' ? 'shuì' : 'kàn',
+          v2Pinyin: slots.verb.hanzi === '睡觉' ? 'jiào' : 'shū'
+        };
+        const v1Tok = makeToken({
+          id: `tok_sep_v1_1_${split.v1}`,
+          role: 'sep_v1',
+          hanzi: split.v1,
+          pinyin: split.v1Pinyin,
+          english: pastVerbEn,
+          pos: 'verb',
+          sourceWord: slots.verb
+        });
+        const v2Tok = makeToken({
+          id: `tok_sep_v2_end_${split.v2}`,
+          role: 'sep_v2',
+          hanzi: split.v2,
+          pinyin: split.v2Pinyin,
+          english: '',
+          pos: 'noun',
+          sourceWord: slots.verb
+        });
+        tokens = [
+          tokenFromWord(slots.subject, 'subject', 0),
+          v1Tok,
+          tokenFromWord(le, 'aspect', 2),
+          tokenFromWord(slots.number, 'number', 3),
+          ...(isHour ? [tokenFromWord(ge, 'classifier', 4)] : []),
+          tokenFromWord(slots.timeUnit, 'time_unit', isHour ? 5 : 4),
+          v2Tok
+        ];
+        acceptedVariants.push(`${slots.subject.hanzi}${split.v1}了${durationStr}的${split.v2}。`);
+      } else {
+        tokens = [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(slots.verb, 'verb', 1),
+          tokenFromWord(le, 'aspect', 2),
+          tokenFromWord(slots.number, 'number', 3),
+          ...(isHour ? [tokenFromWord(ge, 'classifier', 4)] : []),
+          tokenFromWord(slots.timeUnit, 'time_unit', isHour ? 5 : 4)
+        ];
+      }
+
+      return buildResult({
+        schema: this,
+        tokens,
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${pastVerbEn} for ${nWordEn} ${unitEn}`, '.'),
+        acceptedVariants,
+        distractorTokens: buildDistractors([
+          { hanzi: '在', pinyin: 'zài', reason: 'Duration complements follow V + 了 directly without 在' },
+          { hanzi: '二', pinyin: 'èr', reason: 'Use 两 (liǎng), never 二 (èr), before 个小时 or 分钟' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'choice_haishi_q',
+    hskLevel: 3,
+    title: 'Choice Question with 还是 (S + 想 + V + O1 + 还是 + O2？)',
+    ruleSummary:
+      'Use 还是 (háishi, "or") in alternative QUESTIONS—never use 或者 in a question and do not add 吗.',
+    requiredParticles: ['想', '还是'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          ['吃', '喝', '买', '去', '看', '学', '学习'].includes(w.hanzi)
+      },
+      {
+        role: 'obj1',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb, w) && !hasFeature(w, 'human')
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.obj1?.hanzi &&
+          doesVerbMatchObject(chosen.verb, w) &&
+          !hasFeature(w, 'human') &&
+          getWordPos(w) === getWordPos(chosen.obj1) &&
+          sharesSemanticCategory(chosen.obj1, w)
+      }
+    ],
+    realize(slots, poolMap) {
+      const xiang = getParticleEntry('想', poolMap);
+      const haishi = getParticleEntry('还是', poolMap);
+      if (!xiang || !haishi || !slots?.subject || !slots?.verb || !slots?.obj1 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const doAux = subj.subjectType === '3sg' ? 'Does' : 'Do';
+      const verbBase = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning || slots.verb.hanzi, {
+        subjectType: '1sg',
+        tense: 'present'
+      });
+      const obj1En =
+        getWordPos(slots.obj1) === 'place'
+          ? realizeGoPlaceEnglish(slots.obj1)
+          : realizeEnglishNoun(slots.obj1.enGloss || slots.obj1.meaning || slots.obj1.hanzi, {
+              count: 1,
+              indefinite: true
+            });
+      const obj2En =
+        getWordPos(slots.obj2) === 'place'
+          ? realizeGoPlaceEnglish(slots.obj2)
+          : realizeEnglishNoun(slots.obj2.enGloss || slots.obj2.meaning || slots.obj2.hanzi, {
+              count: 1,
+              indefinite: true
+            });
+      const cleanVerbObj1 =
+        verbBase.endsWith(' to') && obj1En.startsWith('to ')
+          ? `${verbBase} ${obj1En.slice(3)}`
+          : `${verbBase} ${obj1En}`;
+      const cleanObj2 =
+        verbBase.endsWith(' to') && obj2En.startsWith('to ')
+          ? obj2En.slice(3)
+          : obj2En;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(xiang, 'modal', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.obj1, 'object_1', 3),
+          tokenFromWord(haishi, 'conjunction', 4),
+          tokenFromWord(slots.obj2, 'object_2', 5)
+        ],
+        punctuation: '？',
+        english: capitalizeSentence(`${doAux} ${subj.text} want to ${cleanVerbObj1} or ${cleanObj2}`, '?'),
+        distractorTokens: buildDistractors([
+          { hanzi: '或者', pinyin: 'huòzhě', reason: 'Use 还是 (not 或者) for "or" inside questions' },
+          { hanzi: '吗', pinyin: 'ma', reason: 'Choice questions with 还是 NEVER take 吗 at the end' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'choice_huozhe_stmt',
+    hskLevel: 3,
+    title: 'Choice Statement with 或者 (S + 想 + V + O1 + 或者 + O2)',
+    ruleSummary:
+      'Use 或者 (huòzhě, "or") in declarative STATEMENTS—never use 或者 to ask a choice question.',
+    requiredParticles: ['想', '或者'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          ['吃', '喝', '买', '去', '看', '学', '学习'].includes(w.hanzi)
+      },
+      {
+        role: 'obj1',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb, w) && !hasFeature(w, 'human')
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.obj1?.hanzi &&
+          doesVerbMatchObject(chosen.verb, w) &&
+          !hasFeature(w, 'human') &&
+          getWordPos(w) === getWordPos(chosen.obj1) &&
+          sharesSemanticCategory(chosen.obj1, w)
+      }
+    ],
+    realize(slots, poolMap) {
+      const xiang = getParticleEntry('想', poolMap);
+      const huozhe = getParticleEntry('或者', poolMap);
+      if (!xiang || !huozhe || !slots?.subject || !slots?.verb || !slots?.obj1 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const wantVerb = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning || slots.verb.hanzi, {
+        subjectType: subj.subjectType,
+        tense: 'present',
+        modal: 'want to'
+      });
+      const obj1En =
+        getWordPos(slots.obj1) === 'place'
+          ? realizeGoPlaceEnglish(slots.obj1)
+          : realizeEnglishNoun(slots.obj1.enGloss || slots.obj1.meaning || slots.obj1.hanzi, {
+              count: 1,
+              indefinite: true
+            });
+      const obj2En =
+        getWordPos(slots.obj2) === 'place'
+          ? realizeGoPlaceEnglish(slots.obj2)
+          : realizeEnglishNoun(slots.obj2.enGloss || slots.obj2.meaning || slots.obj2.hanzi, {
+              count: 1,
+              indefinite: true
+            });
+      const cleanVerbObj1 =
+        wantVerb.endsWith(' to') && obj1En.startsWith('to ')
+          ? `${wantVerb} ${obj1En.slice(3)}`
+          : `${wantVerb} ${obj1En}`;
+      const cleanObj2 =
+        wantVerb.endsWith(' to') && obj2En.startsWith('to ')
+          ? obj2En.slice(3)
+          : obj2En;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(xiang, 'modal', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.obj1, 'object_1', 3),
+          tokenFromWord(huozhe, 'conjunction', 4),
+          tokenFromWord(slots.obj2, 'object_2', 5)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${cleanVerbObj1} or ${cleanObj2}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '还是', pinyin: 'háishi', reason: 'Use 或者 (not 还是) for "or" in a plain statement' },
+          { hanzi: '和', pinyin: 'hé', reason: '和 means "and"; 或者 means "or" (either option)' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'perspective_dui_laishuo',
+    hskLevel: 4,
+    title: 'Perspective with 对…来说 (对 + Pron + 来说，Topic + 很 + Adj)',
+    ruleSummary:
+      'Frame a personal opinion or perspective with 对 (duì) + Person + 来说 (láishuō, "as for / to..."), followed by the topic and comment.',
+    requiredParticles: ['对', '来说', '很'],
+    slots: [
+      {
+        role: 'pron',
+        filter: (w) =>
+          getWordPos(w) === 'pron' &&
+          hasFeature(w, 'human') &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative'])
+      },
+      {
+        role: 'topic',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' || getWordPos(w) === 'place') &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location', 'human'])
+      },
+      {
+        role: 'adj',
+        filter: (w, chosen) => doesAdjMatchSubject(w, chosen.topic)
+      }
+    ],
+    realize(slots, poolMap) {
+      const dui = getParticleEntry('对', poolMap);
+      const laishuo = getParticleEntry('来说', poolMap);
+      const hen = getParticleEntry('很', poolMap);
+      if (!dui || !laishuo || !hen || !slots?.pron || !slots?.topic || !slots?.adj) return null;
+
+      const pronObjEn = realizeAgentObjectEnglish(slots.pron);
+      const topicEn =
+        getWordPos(slots.topic) === 'place'
+          ? realizePlaceEnglish(slots.topic)
+          : realizeSubjectEnglish(slots.topic).text;
+      const adjEn = realizeAdjEnglish(slots.adj);
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(dui, 'prep', 0),
+          tokenFromWord(slots.pron, 'pron', 1),
+          tokenFromWord(laishuo, 'perspective_marker', 2),
+          tokenFromWord(slots.topic, 'topic', 3),
+          tokenFromWord(hen, 'adverb', 4),
+          tokenFromWord(slots.adj, 'adj', 5)
+        ],
+        clauseBreakAfterIndex: 2,
+        punctuation: '。',
+        english: capitalizeSentence(`For ${pronObjEn}, ${topicEn} is very ${adjEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '在', pinyin: 'zài', reason: 'Perspective framing uses 对…来说, not 在…来说' },
+          { hanzi: '给', pinyin: 'gěi', reason: 'Use 对 (duì) before the person in 对…来说' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'compare_buru',
+    hskLevel: 4,
+    title: 'Inferior Comparison with 不如 (A + 不如 + B + Adj)',
+    ruleSummary:
+      'Use A + 不如 (bùrú) + B + Adjective to express that A is inferior to / not as good as B.',
+    requiredParticles: ['不如'],
+    slots: [
+      {
+        role: 'nounA',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'time' && hasAnyFeature(w, ['time_present', 'time_past', 'time_future']))) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'nounB',
+        filter: (w, chosen) =>
+          w.hanzi !== chosen.nounA?.hanzi &&
+          getWordPos(w) === getWordPos(chosen.nounA) &&
+          (getWordPos(w) !== 'noun' || sharesSemanticCategory(chosen.nounA, w)) &&
+          (getWordPos(w) !== 'time' || hasAnyFeature(w, ['time_present', 'time_past', 'time_future'])) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'adj',
+        filter: (w, chosen) =>
+          doesAdjMatchSubject(w, chosen.nounA) && doesAdjMatchSubject(w, chosen.nounB)
+      }
+    ],
+    realize(slots, poolMap) {
+      const buru = getParticleEntry('不如', poolMap);
+      if (!buru || !slots?.nounA || !slots?.nounB || !slots?.adj) return null;
+
+      const aEn = realizeSubjectEnglish(slots.nounA).text;
+      const bEn = realizeSubjectEnglish(slots.nounB).text;
+      const adjEn = realizeAdjEnglish(slots.adj);
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.nounA, 'compare_a', 0),
+          tokenFromWord(buru, 'compare_neg', 1),
+          tokenFromWord(slots.nounB, 'compare_b', 2),
+          tokenFromWord(slots.adj, 'adj', 3)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${aEn} is not as ${adjEn} as ${bEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '比', pinyin: 'bǐ', reason: '比 states A is MORE than B; 不如 states A is NOT AS [Adj] as B' },
+          { hanzi: '很', pinyin: 'hěn', reason: 'Do not insert 很 before the adjective after 不如' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'emphatic_lian_dou',
+    hskLevel: 4,
+    title: 'Emphatic "Not Even" with 连…都/也… (S + 连 + O + 都 + 没 + V)',
+    ruleSummary:
+      'Front the object with 连 (lián) + Object + 都/也 + 没 + Verb to emphasize "did not even [V] [O]".',
+    requiredParticles: ['连', '都', '没'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          ['吃', '喝', '看', '买', '读', '写', '学', '学习', '去', '做'].includes(w.hanzi)
+      },
+      {
+        role: 'object',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb, w) && !hasFeature(w, 'human')
+      }
+    ],
+    realize(slots, poolMap) {
+      const lian = getParticleEntry('连', poolMap);
+      const dou = getParticleEntry('都', poolMap);
+      const mei = getParticleEntry('没', poolMap);
+      if (!lian || !dou || !mei || !slots?.subject || !slots?.verb || !slots?.object) return null;
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const verbBase = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning || slots.verb.hanzi, {
+        subjectType: '1sg',
+        tense: 'present'
+      });
+      const objEn =
+        getWordPos(slots.object) === 'place'
+          ? realizeGoPlaceEnglish(slots.object)
+          : realizeEnglishNoun(slots.object.enGloss || slots.object.meaning || slots.object.hanzi, {
+              count: 1,
+              indefinite: true
+            });
+      const voPhrase =
+        verbBase.endsWith(' to') && objEn.startsWith('to ')
+          ? `${verbBase} ${objEn.slice(3)}`
+          : `${verbBase} ${objEn}`;
+      const yeVariant = `${slots.subject.hanzi}连${slots.object.hanzi}也没${slots.verb.hanzi}。`;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(lian, 'emphatic_prep', 1),
+          tokenFromWord(slots.object, 'object', 2),
+          tokenFromWord(dou, 'adverb', 3),
+          tokenFromWord(mei, 'negation', 4),
+          tokenFromWord(slots.verb, 'verb', 5)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} did not even ${voPhrase}`, '.'),
+        acceptedVariants: [yeVariant],
+        distractorTokens: buildDistractors([
+          { hanzi: '把', pinyin: 'bǎ', reason: '连…都/也… emphasizes "not even"; 把 marks disposal of an object' },
+          { hanzi: '不', pinyin: 'bù', reason: 'Completed past "did not even" uses 没, not 不' }
         ])
       });
     }

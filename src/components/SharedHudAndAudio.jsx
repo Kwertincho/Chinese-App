@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, createContext, useContext } from 'react';
 import {
   Volume2,
   Turtle,
@@ -23,6 +23,11 @@ import {
   formatSessionClock,
   resolveCharacterInspectorInfo
 } from '../utils/mandarinHelpers.js';
+
+export const InspectorPrefsContext = createContext({
+  showTraditional: false,
+  progress: null
+});
 
 // ============================================================================
 // CUSTOM INLINE 16-BIT PIXEL-ART SVG SPRITES (shape-rendering="crispEdges")
@@ -643,12 +648,17 @@ export function SessionGameTopHud({
 // ============================================================================
 export function CharacterInspectModal({
   charEntry,
+  courseWords,
+  masteryMap,
+  progress,
+  showTraditional,
   isSlowMode,
   onSetSlowMode,
   speakMandarin,
   speakingState,
   onClose
 }) {
+  const inspectorPrefs = useContext(InspectorPrefsContext);
   const [scriptStatus, setScriptStatus] = useState('loading');
   const [charLoadError, setCharLoadError] = useState(false);
   const [charDetails, setCharDetails] = useState({ strokeCount: null, radStrokes: [] });
@@ -658,6 +668,23 @@ export function CharacterInspectModal({
   const targetChar = charEntry?.char || '你';
   const knownInfo = KNOWN_CHARACTER_INFO[targetChar] || null;
   const isOfflineFallback = scriptStatus === 'error' || charLoadError;
+  const effectiveShowTraditional =
+    showTraditional !== undefined
+      ? Boolean(showTraditional)
+      : Boolean(inspectorPrefs?.showTraditional);
+  const effectiveProgress =
+    progress !== undefined ? progress : inspectorPrefs?.progress || null;
+  const effectiveMasteryMap = masteryMap || effectiveProgress?.mastery || {};
+
+  const inspectedInfo = useMemo(
+    () =>
+      resolveCharacterInspectorInfo(targetChar, {
+        courseWords: Array.isArray(courseWords) ? courseWords : [],
+        masteryMap: effectiveMasteryMap,
+        progress: effectiveProgress
+      }),
+    [targetChar, courseWords, effectiveMasteryMap, effectiveProgress]
+  );
 
   useEffect(() => {
     let mounted = true;
@@ -729,17 +756,36 @@ export function CharacterInspectModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-[2px] bg-slate-900 border-2 border-amber-500 p-5 space-y-4">
-        <div className="flex items-center justify-between border-b-2 border-slate-800 pb-3">
+      <div className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-[2px] bg-slate-900 border-2 border-amber-500 p-5 space-y-4">
+        <div className="flex items-start justify-between border-b-2 border-slate-800 pb-3">
           <div className="flex-1 min-w-0 pr-2">
             <span className="text-[10px] font-extrabold uppercase text-amber-400">
-              Hanzi Inspector • Mastery Lv.{charEntry?.mastery ?? 0}/10 ({getMasteryTierMeta(charEntry?.mastery ?? 0).tier})
+              Hanzi Inspector • Mastery Lv.{charEntry?.mastery ?? inspectedInfo.masteryLevel ?? 0}/10 (
+              {getMasteryTierMeta(charEntry?.mastery ?? inspectedInfo.masteryLevel ?? 0).tier})
             </span>
-            <h3 className="text-lg font-black text-white">
-              Character "<span className="font-hanzi">{targetChar}</span>" ({knownInfo?.pinyin || charEntry?.pinyinSyllables?.join(' / ')})
+            <h3 className="text-lg font-black text-white flex items-center flex-wrap gap-1.5 mt-0.5">
+              <span>
+                Character "<span className="font-hanzi">{targetChar}</span>"
+              </span>
+              {effectiveShowTraditional && inspectedInfo.traditional && (
+                <span className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-amber-300 font-hanzi text-xs font-extrabold">
+                  繁 {inspectedInfo.traditional}
+                </span>
+              )}
+              <span className="font-clarity text-sm font-bold text-rose-300">
+                ({inspectedInfo.pinyin !== '—' ? inspectedInfo.pinyin : knownInfo?.pinyin || charEntry?.pinyinSyllables?.join(' / ')})
+              </span>
             </h3>
+            {inspectedInfo.altReadings.length > 0 && (
+              <p className="font-clarity text-[11px] text-slate-400 mt-1 leading-snug">
+                Also:{' '}
+                {inspectedInfo.altReadings
+                  .map((r) => (r.meaning ? `${r.pinyin} (${r.meaning})` : r.pinyin))
+                  .join(' · ')}
+              </p>
+            )}
             <div className="mt-1.5 max-w-[180px]">
-              <MasterySegmentedBar level={charEntry?.mastery ?? 0} compact={true} />
+              <MasterySegmentedBar level={charEntry?.mastery ?? inspectedInfo.masteryLevel ?? 0} compact={true} />
             </div>
           </div>
           <button
@@ -809,22 +855,63 @@ export function CharacterInspectModal({
         </div>
 
         <div className="rounded-[2px] bg-slate-950 border-2 border-slate-700 p-3 space-y-1.5 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400 font-bold">Core Meaning:</span>
-            <span className="text-emerald-300 font-extrabold">
-              {knownInfo?.meaning || charEntry?.meanings?.join('; ')}
+          <div className="flex items-start justify-between gap-2">
+            <span className="text-slate-400 font-bold shrink-0">Core Meaning:</span>
+            <span className="text-emerald-300 font-extrabold text-right">
+              {inspectedInfo.meaning || knownInfo?.meaning || charEntry?.meanings?.join('; ')}
             </span>
           </div>
-          <div className="flex items-center justify-between">
-            <span className="text-slate-400 font-bold">Semantic Radical:</span>
-            <span className="text-red-400 font-extrabold font-hanzi">
-              {knownInfo?.radical ||
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400 font-bold shrink-0">Semantic Radical:</span>
+            <span className="text-red-400 font-extrabold font-hanzi text-right">
+              {inspectedInfo.radical ||
+                knownInfo?.radical ||
                 (charDetails.radStrokes?.length > 0
                   ? `Highlighted in Red (${charDetails.radStrokes.length} strokes)`
                   : 'Highlighted in Red (#dc2626)')}
             </span>
           </div>
         </div>
+
+        {inspectedInfo.knownCompounds.length > 0 && (
+          <div className="rounded-[2px] bg-slate-950 border-2 border-slate-700 p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-clarity text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                Known Compounds
+              </span>
+              <span className="font-clarity text-[10px] text-slate-400">Tap to listen</span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {inspectedInfo.knownCompounds.map((comp) => (
+                <button
+                  key={comp.hanzi}
+                  type="button"
+                  onClick={() => {
+                    soundFX.playPop();
+                    speakMandarin?.(comp.hanzi);
+                  }}
+                  title={`${comp.hanzi} (${comp.pinyin}) — ${comp.meaning}`}
+                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-[2px] bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/60 transition-colors cursor-pointer"
+                >
+                  {comp.discovered && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                      aria-label="Discovered word"
+                    />
+                  )}
+                  <span className="font-hanzi text-xs font-black text-white leading-none">
+                    {comp.hanzi}
+                  </span>
+                  {comp.pinyin && (
+                    <span className="font-clarity text-[10px] font-semibold text-amber-300 leading-none">
+                      {comp.pinyin}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -924,6 +1011,8 @@ export function InteractiveExampleText({
   speakMandarin,
   masteryMap = {},
   courseWords = [],
+  progress,
+  showTraditional,
   className = '',
   charClassName = '',
   stopPropagation = true,
@@ -931,7 +1020,15 @@ export function InteractiveExampleText({
   showHint = true,
   onInspectOpenChange = null
 }) {
+  const inspectorPrefs = useContext(InspectorPrefsContext);
   const [selectedIndex, setSelectedIndex] = useState(null);
+
+  const effectiveShowTraditional =
+    showTraditional !== undefined
+      ? Boolean(showTraditional)
+      : Boolean(inspectorPrefs?.showTraditional);
+  const effectiveProgress =
+    progress !== undefined ? progress : inspectorPrefs?.progress || null;
 
   const tokens = useMemo(() => {
     return Array.from(String(sentence || '')).map((ch, idx) => ({
@@ -960,9 +1057,10 @@ export function InteractiveExampleText({
     if (!selectedToken) return null;
     return resolveCharacterInspectorInfo(selectedToken.ch, {
       courseWords,
-      masteryMap
+      masteryMap,
+      progress: effectiveProgress
     });
-  }, [selectedToken, courseWords, masteryMap]);
+  }, [selectedToken, courseWords, masteryMap, effectiveProgress]);
 
   if (!sentence) return null;
 
@@ -1018,7 +1116,7 @@ export function InteractiveExampleText({
           onClick={(e) => {
             if (stopPropagation) e.stopPropagation();
           }}
-          className="mt-2 rounded-[2px] bg-slate-950 border-2 border-amber-400 p-2.5 shadow-[0_3px_0_#020617] text-left space-y-1.5"
+          className="mt-2 rounded-[2px] bg-slate-950 border-2 border-amber-400 p-2.5 shadow-[0_3px_0_#020617] text-left space-y-2"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -1032,6 +1130,11 @@ export function InteractiveExampleText({
                   <span className="font-clarity text-sm font-black text-amber-300 leading-tight">
                     {inspectedInfo.pinyin}
                   </span>
+                  {effectiveShowTraditional && inspectedInfo.traditional && (
+                    <span className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-amber-300 font-hanzi text-[10px] font-extrabold leading-none">
+                      繁 {inspectedInfo.traditional}
+                    </span>
+                  )}
                   <span
                     className={`inline-flex items-center px-1.5 py-0.5 rounded-[2px] border text-[9px] font-black uppercase leading-none ${inspectedInfo.badgeClass}`}
                   >
@@ -1041,6 +1144,14 @@ export function InteractiveExampleText({
                 <p className="font-clarity text-xs font-semibold text-slate-200 leading-snug mt-0.5 break-words">
                   {inspectedInfo.meaning}
                 </p>
+                {inspectedInfo.altReadings.length > 0 && (
+                  <p className="font-clarity text-[10px] text-slate-400 leading-snug mt-0.5 break-words">
+                    Also:{' '}
+                    {inspectedInfo.altReadings
+                      .map((r) => (r.meaning ? `${r.pinyin} (${r.meaning})` : r.pinyin))
+                      .join(' · ')}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1058,10 +1169,51 @@ export function InteractiveExampleText({
             </button>
           </div>
 
-          {inspectedInfo.compoundHint && (
-            <div className="font-clarity text-[10px] text-sky-300 bg-slate-900/90 border border-slate-800 rounded-[2px] px-2 py-1">
-              In vocabulary: <span className="font-hanzi font-bold text-white">{inspectedInfo.compoundHint}</span>
+          {inspectedInfo.knownCompounds.length > 0 ? (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-[2px] px-2 py-1.5 space-y-1">
+              <div className="font-clarity text-[9px] font-extrabold uppercase tracking-wider text-sky-300">
+                Known Compounds
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {inspectedInfo.knownCompounds.map((comp) => (
+                  <button
+                    key={comp.hanzi}
+                    type="button"
+                    onClick={(e) => {
+                      if (stopPropagation) e.stopPropagation();
+                      soundFX.playPop();
+                      speakMandarin?.(comp.hanzi);
+                    }}
+                    title={`${comp.hanzi} (${comp.pinyin}) — ${comp.meaning}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] bg-slate-950 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/60 transition-colors cursor-pointer"
+                  >
+                    {comp.discovered && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                        aria-label="Discovered word"
+                      />
+                    )}
+                    <span className="font-hanzi text-xs font-bold text-white leading-none">
+                      {comp.hanzi}
+                    </span>
+                    {comp.pinyin && (
+                      <span className="font-clarity text-[10px] font-semibold text-amber-300 leading-none">
+                        {comp.pinyin}
+                      </span>
+                    )}
+                  </button>
+                ))}
+              </div>
             </div>
+          ) : (
+            inspectedInfo.compoundHint && (
+              <div className="font-clarity text-[10px] text-sky-300 bg-slate-900/90 border border-slate-800 rounded-[2px] px-2 py-1">
+                In vocabulary:{' '}
+                <span className="font-hanzi font-bold text-white">
+                  {inspectedInfo.compoundHint}
+                </span>
+              </div>
+            )
           )}
 
           <div className="flex items-center justify-between gap-2 pt-0.5">

@@ -841,6 +841,30 @@ const PARTICLE_CONTRAST_INFO = {
     ruleTitle: 'Location / Progressive Marker (在)',
     ruleExplanation: 'Use 在 before a place or verb to anchor where or when an action happens.',
     distractors: ['了', '过', '不', '没', '吗']
+  },
+  得: {
+    pinyin: 'de',
+    ruleTitle: 'State / Potential Complement (得)',
+    ruleExplanation: 'Use 得 directly after a verb to introduce a state complement (V + 得 + 很 + Adj) or potential ability (V + 得 + 懂/完).',
+    distractors: ['的', '了', '过', '地']
+  },
+  还是: {
+    pinyin: 'háishi',
+    ruleTitle: 'Choice Question Conjunction (还是)',
+    ruleExplanation: 'Use 还是 ("or") inside alternative questions without adding 吗.',
+    distractors: ['或者', '和', '但是', '吗']
+  },
+  或者: {
+    pinyin: 'huòzhě',
+    ruleTitle: 'Declarative Choice Conjunction (或者)',
+    ruleExplanation: 'Use 或者 ("or") in declarative statements to express either option.',
+    distractors: ['还是', '和', '但是', '也']
+  },
+  离: {
+    pinyin: 'lí',
+    ruleTitle: 'Distance Preposition (离)',
+    ruleExplanation: 'Use Place A + 离 + Place B + 很 + 远/近 to express spatial distance between two places.',
+    distractors: ['在', '从', '到', '比']
   }
 };
 

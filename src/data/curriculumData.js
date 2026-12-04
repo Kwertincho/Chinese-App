@@ -1233,9 +1233,11 @@ export const INITIAL_PROGRESS_STATE = {
   mastery: {},
   srsData: {},
   skillTelemetry: {},
+  tonePairStats: {},
   preferredSpeed: 1.0,
   isSlowMode: false,
   soundMuted: false,
+  showTraditional: false,
   stats: {
     writingStagesCompleted: 0,
     perfectBossWins: 0,

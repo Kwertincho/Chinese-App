@@ -547,6 +547,18 @@ const SYNTAX_TRANSFORM_PAIRS = [
     baseSchemaId: 'modal_xiang',
     targetSchemaId: 'suggestion_ba',
     instruction: 'Turn this into a friendly group suggestion using 我们...吧 ("Let\'s...").'
+  },
+  {
+    transformType: 'to_compare_meiyou',
+    baseSchemaId: 'compare_bi',
+    targetSchemaId: 'compare_meiyou',
+    instruction: 'Rewrite this 比 comparison as a negative comparison using 没有 (A 没有 B + Adj).'
+  },
+  {
+    transformType: 'to_choice_haishi',
+    baseSchemaId: 'choice_huozhe_stmt',
+    targetSchemaId: 'choice_haishi_q',
+    instruction: 'Turn this 或者 ("or") statement into a choice question using 还是 (háishi).'
   }
 ];
 
@@ -894,6 +906,64 @@ export function generateErrorSpotterItem(enrichedUnlockedWords = [], focusWord =
           { id: 'fix_d2', text: `Add 很 before ${tV1.hanzi}${tV2.hanzi}`, isCorrect: false }
         ],
         explanation: `${slots.separableVerb.hanzi} is a separable verb (离合词): modifiers go INSIDE between ${tV1.hanzi} and ${tV2.hanzi} → "${correct.hanzi}".`
+      });
+    },
+
+    // 8. de_instead_of_de_comp: S + V + 得 + 很 + Adj -> *S + V + 的 + 很 + Adj
+    () => {
+      const schema = SCHEMA_BY_ID.get('state_complement_de');
+      const deAttr = getParticleEntry('的', poolMap);
+      if (!schema || !deAttr) return null;
+      const slots = findSlotAssignment(schema, pool, poolMap, { targetWord: enrichedFocus });
+      if (!slots) return null;
+      const correct = finalizeGeneratedSentence(schema, slots, poolMap, enrichedFocus);
+      if (!correct) return null;
+      const brokenTokens = correct.tokens.map((t, idx) =>
+        idx === 2
+          ? { ...t, id: 'err_de_comp', hanzi: '的', pinyin: deAttr.pinyin || 'de', sourceWord: deAttr }
+          : t
+      );
+      return buildErrorItem({
+        errorType: 'de_instead_of_de_comp',
+        brokenTokens,
+        errorTokenIndex: 2,
+        errorTokenIndices: [2],
+        correctedSentence: correct,
+        fixOptions: [
+          { id: 'fix_ok', text: `Replace 的 with 得 after ${slots.verb.hanzi}`, isCorrect: true },
+          { id: 'fix_d1', text: 'Delete 很 before the adjective', isCorrect: false },
+          { id: 'fix_d2', text: 'Move 的 to the end of the sentence', isCorrect: false }
+        ],
+        explanation: `After a verb describing how an action is done, ALWAYS use complement particle 得 (de), never possessive 的 → "${correct.hanzi}".`
+      });
+    },
+
+    // 9. huozhe_in_question: S + 想 + V + O1 + 还是 + O2？ -> *S + 想 + V + O1 + 或者 + O2？
+    () => {
+      const schema = SCHEMA_BY_ID.get('choice_haishi_q');
+      const huozhe = getParticleEntry('或者', poolMap);
+      if (!schema || !huozhe) return null;
+      const slots = findSlotAssignment(schema, pool, poolMap, { targetWord: enrichedFocus });
+      if (!slots) return null;
+      const correct = finalizeGeneratedSentence(schema, slots, poolMap, enrichedFocus);
+      if (!correct) return null;
+      const brokenTokens = correct.tokens.map((t, idx) =>
+        idx === 4
+          ? { ...t, id: 'err_huozhe_q', hanzi: '或者', pinyin: huozhe.pinyin || 'huòzhě', sourceWord: huozhe }
+          : t
+      );
+      return buildErrorItem({
+        errorType: 'huozhe_in_question',
+        brokenTokens,
+        errorTokenIndex: 4,
+        errorTokenIndices: [4],
+        correctedSentence: correct,
+        fixOptions: [
+          { id: 'fix_ok', text: 'Replace 或者 with 还是 for a choice question', isCorrect: true },
+          { id: 'fix_d1', text: 'Add 吗 at the end of the question', isCorrect: false },
+          { id: 'fix_d2', text: 'Replace 想 with 是', isCorrect: false }
+        ],
+        explanation: `Use 还是 (háishi) for "or" inside questions; 或者 (huòzhě) is only used in statements → "${correct.hanzi}".`
       });
     }
   ]);

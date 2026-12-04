@@ -249,6 +249,15 @@ export const CORE_SEMANTIC_ONTOLOGY = {
   因为: { pos: 'conj', features: ['conjunction', 'causal'] },
   所以: { pos: 'conj', features: ['conjunction', 'result'] },
   但是: { pos: 'conj', features: ['conjunction', 'contrast'] },
+  得: { pos: 'particle', features: ['particle', 'complement_de'] },
+  离: { pos: 'prep', features: ['prep', 'distance_li'] },
+  就: { pos: 'adv', features: ['adv', 'immediate_jiu'] },
+  还是: { pos: 'conj', features: ['conjunction', 'or_question'] },
+  或者: { pos: 'conj', features: ['conjunction', 'or_statement'] },
+  来说: { pos: 'expression', features: ['perspective_marker'] },
+  不如: { pos: 'verb', features: ['compare_buru'] },
+  连: { pos: 'prep', features: ['prep', 'emphatic_lian'] },
+  极了: { pos: 'adv', features: ['degree_extreme'] },
 
   // --------------------------------------------------------------------------
   // 9. CORE VERBS (常用动词)
@@ -445,6 +454,23 @@ export const CORE_SEMANTIC_ONTOLOGY = {
     valence: { subjFeatures: ['human'], objFeatures: ['human'] },
     enGloss: { base: 'please / invite', third: 'invites', past: 'invited', gerund: 'inviting' }
   },
+  懂: {
+    pos: 'verb',
+    features: ['result_complement', 'potential_comp'],
+    valence: { subjFeatures: ['human'], objFeatures: ['language', 'abstract', 'readable'] },
+    enGloss: { base: 'understand', third: 'understands', past: 'understood', gerund: 'understanding' }
+  },
+  完: {
+    pos: 'verb',
+    features: ['result_complement', 'potential_comp'],
+    enGloss: { base: 'finish', third: 'finishes', past: 'finished', gerund: 'finishing' }
+  },
+  跑: {
+    pos: 'verb',
+    features: ['action', 'intransitive', 'manner_verb'],
+    valence: { subjFeatures: ['human', 'animal'] },
+    enGloss: { base: 'run', third: 'runs', past: 'ran', gerund: 'running' }
+  },
 
   // --------------------------------------------------------------------------
   // 10. SEPARABLE VERBS (离合词 — Cannot take a direct object after VO!)
@@ -593,6 +619,14 @@ export const CORE_SEMANTIC_ONTOLOGY = {
     sepParts: ['帮', '忙'],
     enGloss: { base: 'help out', third: 'helps out', past: 'helped out', gerund: 'helping out' }
   },
+  跑步: {
+    pos: 'verb',
+    features: ['action', 'separable', 'manner_verb'],
+    valence: { subjFeatures: ['human'], takesPlace: true },
+    isSeparable: true,
+    sepParts: ['跑', '步'],
+    enGloss: { base: 'jog', third: 'jogs', past: 'jogged', gerund: 'jogging' }
+  },
 
   // --------------------------------------------------------------------------
   // 11. COMMON ADJECTIVES (常用形容词)
@@ -619,6 +653,12 @@ export const CORE_SEMANTIC_ONTOLOGY = {
   好看: { pos: 'adj', features: ['adj', 'gradable', 'appearance'] },
   远: { pos: 'adj', features: ['adj', 'gradable', 'distance'] },
   近: { pos: 'adj', features: ['adj', 'gradable', 'distance'] },
+  早: { pos: 'adj', features: ['adj', 'gradable', 'manner_speed'], enGloss: { singular: 'early', plural: 'early' } },
+  晚: { pos: 'adj', features: ['adj', 'gradable', 'manner_speed'], enGloss: { singular: 'late', plural: 'late' } },
+  有意思: { pos: 'adj', features: ['adj', 'gradable', 'abstract_pred'], enGloss: { singular: 'interesting', plural: 'interesting' } },
+  简单: { pos: 'adj', features: ['adj', 'gradable', 'abstract_pred'], enGloss: { singular: 'simple', plural: 'simple' } },
+  方便: { pos: 'adj', features: ['adj', 'gradable', 'place_pred'], enGloss: { singular: 'convenient', plural: 'convenient' } },
+  舒服: { pos: 'adj', features: ['adj', 'gradable', 'human_pred'], enGloss: { singular: 'comfortable', plural: 'comfortable' } },
 
   // --------------------------------------------------------------------------
   // 12. COMMON EXPRESSIONS & GREETINGS (常用语)

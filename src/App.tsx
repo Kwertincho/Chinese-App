@@ -16,7 +16,8 @@ import {
   PixelFlameSprite,
   PixelCoinSprite,
   PixelCrownSprite,
-  PixelBlockGauge
+  PixelBlockGauge,
+  InspectorPrefsContext
 } from './components/SharedHudAndAudio.jsx';
 import {
   NORMAL_SPEECH_RATE,
@@ -72,6 +73,8 @@ import {
 } from './components/StageModals.jsx';
 import {
   ToneSandhiDrillModal,
+  TonePairDrillModal,
+  LessonDialogueReaderModal,
   HskMockExamModal,
   AdaptiveMixedSessionModal,
   BlitzMatchModal,
@@ -114,6 +117,7 @@ import {
   createLockedGenerativeReadiness
 } from './engine/translationGrader.js';
 import {
+  getAllCorpusSentences,
   getCorpusReadinessStats,
   mineCorpusSentences,
   minedSentenceToOpenClozeItem,
@@ -167,6 +171,7 @@ export default function App() {
           ...cleanParsed,
           isSlowMode: slow,
           preferredSpeed: slow ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE,
+          showTraditional: Boolean(parsed.showTraditional),
           dailyGoalXp: Number(parsed.dailyGoalXp) > 0 ? Number(parsed.dailyGoalXp) : 30,
           totalStudySeconds: Math.max(0, Number(parsed.totalStudySeconds) || 0),
           dailyStudySeconds:
@@ -192,6 +197,10 @@ export default function App() {
               ? { ...parsed.srsData }
               : {},
           skillTelemetry: { ...(parsed.skillTelemetry || {}) },
+          tonePairStats:
+            parsed.tonePairStats && typeof parsed.tonePairStats === 'object'
+              ? { ...parsed.tonePairStats }
+              : {},
           stats: { ...INITIAL_PROGRESS_STATE.stats, ...(parsed.stats || {}) }
         };
       }
@@ -561,6 +570,22 @@ export default function App() {
       return { ...prev, soundMuted: nextMuted };
     });
   };
+
+  const handleToggleShowTraditional = useCallback(() => {
+    soundFX.playPop();
+    setProgress((prev: any) => ({
+      ...prev,
+      showTraditional: !prev.showTraditional
+    }));
+  }, []);
+
+  const inspectorPrefsValue = useMemo(
+    () => ({
+      showTraditional: Boolean(progress.showTraditional),
+      progress
+    }),
+    [progress]
+  );
 
   // Resolve Active Course and Active Lesson (always numerically sorted)
   const activeCourse = useMemo(() => {
@@ -1050,6 +1075,7 @@ export default function App() {
       progress: {
         ...progress,
         srsData: progress.srsData || {},
+        tonePairStats: progress.tonePairStats || {},
         wordLinguisticOverrides: progress.wordLinguisticOverrides || {},
         wordPriorityOverrides: progress.wordPriorityOverrides || {}
       },
@@ -1121,6 +1147,10 @@ export default function App() {
             cleanBackupProgress.srsData && typeof cleanBackupProgress.srsData === 'object'
               ? { ...cleanBackupProgress.srsData }
               : prev.srsData || {},
+          tonePairStats:
+            cleanBackupProgress.tonePairStats && typeof cleanBackupProgress.tonePairStats === 'object'
+              ? { ...cleanBackupProgress.tonePairStats }
+              : prev.tonePairStats || {},
           totalStudySeconds: Math.max(
             0,
             Number(cleanBackupProgress.totalStudySeconds ?? prev.totalStudySeconds) || 0
@@ -1150,6 +1180,24 @@ export default function App() {
     },
     [triggerToast]
   );
+
+  const handleRecordTonePairResult = useCallback((pairKey: string, isCorrect: boolean) => {
+    const cleanKey = String(pairKey || '').trim();
+    if (!cleanKey) return;
+    setProgress((prev: any) => {
+      const existing = prev.tonePairStats?.[cleanKey] || { correct: 0, total: 0 };
+      return {
+        ...prev,
+        tonePairStats: {
+          ...(prev.tonePairStats || {}),
+          [cleanKey]: {
+            correct: Math.max(0, Number(existing.correct) || 0) + (isCorrect ? 1 : 0),
+            total: Math.max(0, Number(existing.total) || 0) + 1
+          }
+        }
+      };
+    });
+  }, []);
 
   const handleSelectStageNode = (stage: any) => {
     soundFX.playPop();
@@ -1970,6 +2018,13 @@ export default function App() {
       },
       onLaunchGenerativeMode: (modeKey: string) => handleLaunchGenerativeDrill(modeKey),
       onLaunchConfusable: () => handleLaunchGenerativeDrill('confusable_chars'),
+      onLaunchTonePairDrill: () => {
+        const pool = unlockedWords.length > 0 ? unlockedWords : activeWords;
+        setActiveModal({
+          type: 'tone_pair_drill',
+          words: pool
+        });
+      },
       onOpenLibrarySection: (targetKey: string) => {
         if (targetKey === 'corpus') {
           setLibraryNavTarget({ section: 'decks', studioToolMode: 'none', referenceTab: 'corpus' });
@@ -2181,7 +2236,8 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-dvh bg-slate-900 text-slate-100 flex justify-center font-sans select-none">
+    <InspectorPrefsContext.Provider value={inspectorPrefsValue}>
+      <div className="min-h-dvh bg-slate-900 text-slate-100 flex justify-center font-sans select-none">
       <div className="w-full max-w-md min-h-dvh bg-slate-900 border-x border-slate-800/80 flex flex-col justify-between pb-28 relative">
         <OfflineIndicator />
 
@@ -2314,6 +2370,10 @@ export default function App() {
               speakMandarin={speakMandarin}
               onSelectStageNode={handleSelectStageNode}
               onOpenLibraryImporter={() => setActiveTab('library')}
+              onOpenLessonDialogue={() => {
+                soundFX.playPop();
+                setActiveModal({ type: 'lesson_dialogue' });
+              }}
             />
           )}
 
@@ -2464,6 +2524,13 @@ export default function App() {
                   words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
                 });
               }}
+              onLaunchTonePairDrill={(pool: any) => {
+                soundFX.playPop();
+                setActiveModal({
+                  type: 'tone_pair_drill',
+                  words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
+                });
+              }}
               onLaunchHskMockExam={(pool: any) => {
                 soundFX.playPop();
                 setActiveModal({
@@ -2527,6 +2594,7 @@ export default function App() {
               onSyncLinguisticData={handleSyncLinguisticData}
               onSaveWordLinguisticOverride={handleSaveWordLinguisticOverride}
               onCycleWordPriority={handleCycleWordPriority}
+              showTraditional={Boolean(progress.showTraditional)}
               isSlowMode={progress.isSlowMode}
               onSetSlowMode={handleSetSlowMode}
               speakMandarin={speakMandarin}
@@ -2674,6 +2742,8 @@ export default function App() {
               onToggleSpeed={handleToggleSpeed}
               soundMuted={Boolean(progress.soundMuted)}
               onToggleMuteSfx={handleToggleMuteSfx}
+              showTraditional={Boolean(progress.showTraditional)}
+              onToggleShowTraditional={handleToggleShowTraditional}
               speakMandarin={speakMandarin}
               onExportAllData={handleExportAllData}
               onImportBackupData={handleImportBackupData}
@@ -2697,6 +2767,7 @@ export default function App() {
                   mastery: {},
                   srsData: {},
                   skillTelemetry: {},
+                  tonePairStats: {},
                   stats: {
                     writingStagesCompleted: 0,
                     perfectBossWins: 0,
@@ -2805,6 +2876,7 @@ export default function App() {
             courseWords={allUniqueWordsArray}
             nodeLevel={activeModal.nodeLevel || 0}
             progress={progress}
+            showTraditional={Boolean(progress.showTraditional)}
             wordNotes={progress.wordNotes}
             onSaveWordNote={handleSaveWordNote}
             isSlowMode={progress.isSlowMode}
@@ -3004,6 +3076,54 @@ export default function App() {
           />
         )}
 
+        {activeModal?.type === 'tone_pair_drill' && (
+          <TonePairDrillModal
+            words={activeModal.words || activeWords}
+            tonePairStats={progress.tonePairStats || {}}
+            isSlowMode={progress.isSlowMode}
+            onSetSlowMode={handleSetSlowMode}
+            speakMandarin={speakMandarin}
+            speakingState={speakingState}
+            onRecordTonePairResult={handleRecordTonePairResult}
+            onRecordSkillEvent={handleRecordSkillEvent}
+            onRecordStudySeconds={handleRecordStudySeconds}
+            onClose={() => setActiveModal(null)}
+            onComplete={(
+              practicedWords: any[],
+              totalXp = 25,
+              maxCombo = 1,
+              failedWordKeys: string[] = []
+            ) =>
+              handleCompleteStageSession({
+                stageId: null,
+                wordsPracticed: Array.isArray(practicedWords) ? practicedWords : [],
+                xpEarned: totalXp,
+                maxCombo,
+                completedModeKeys: ['tone_pair_drill'],
+                failedWordKeys
+              })
+            }
+          />
+        )}
+
+        {activeModal?.type === 'lesson_dialogue' && (
+          <LessonDialogueReaderModal
+            courseName={activeCourse?.courseName || ''}
+            lesson={activeLesson}
+            lessonWords={activeWords}
+            corpusSentences={getAllCorpusSentences()}
+            masteryMap={progress.mastery || {}}
+            courseWords={allUniqueWordsArray}
+            showTraditional={Boolean(progress.showTraditional)}
+            isSlowMode={progress.isSlowMode}
+            onSetSlowMode={handleSetSlowMode}
+            speakMandarin={speakMandarin}
+            speakingState={speakingState}
+            onRecordStudySeconds={handleRecordStudySeconds}
+            onClose={() => setActiveModal(null)}
+          />
+        )}
+
         {activeModal?.type === 'hsk_mock_exam' && (
           <HskMockExamModal
             words={activeModal.words || activeWords}
@@ -3086,5 +3206,6 @@ export default function App() {
         />
       </div>
     </div>
+    </InspectorPrefsContext.Provider>
   );
 }

@@ -19,7 +19,7 @@ import {
 
 const PUNCT_AND_SPACE_REGEX = /[，。！？、；：“”‘’《》【】（）,.!?;:'"()\s]+/g;
 const CJK_CHAR_REGEX = /[\u4e00-\u9fff]/;
-const NEUTRAL_ONLY_PARTICLES = new Set(['的', '吗', '呢', '了', '吧', '么', '过', '着']);
+const NEUTRAL_ONLY_PARTICLES = new Set(['的', '得', '吗', '呢', '了', '吧', '么', '过', '着']);
 const CLOSE_FAMILY_SCHOOL_NOUNS = [
   '爸爸',
   '妈妈',
@@ -456,8 +456,43 @@ function diagnoseMandarinError(rawInput, generatedItem = {}) {
     }
   }
 
-  // 6. Missing required particle (吗, 了, 的, 正在, 都, 吧, 过, 比)
-  const importantParticles = ['吗', '了', '的', '正在', '都', '吧', '过', '比'];
+  // 5b. HSK 2–3 particle confusion diagnostics (的 vs 得, 或者 vs 还是)
+  if (
+    isHanzi &&
+    schemaId === 'state_complement_de' &&
+    !cleanHanzi.includes('得') &&
+    (cleanHanzi.includes('的') || cleanHanzi.includes('地'))
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic: 'Use complement particle 得 (de) after the verb to describe manner—not possessive 的 or adverbial 地.'
+    };
+  }
+  if (
+    isHanzi &&
+    schemaId === 'choice_haishi_q' &&
+    cleanHanzi.includes('或者') &&
+    !cleanHanzi.includes('还是')
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic: 'Use 还是 (háishi) for "or" inside questions—或者 (huòzhě) is only used in declarative statements.'
+    };
+  }
+  if (
+    isHanzi &&
+    schemaId === 'choice_huozhe_stmt' &&
+    cleanHanzi.includes('还是') &&
+    !cleanHanzi.includes('或者')
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic: 'Use 或者 (huòzhě) for "or" in a plain statement—还是 (háishi) is used in choice questions.'
+    };
+  }
+
+  // 6. Missing required particle (吗, 了, 的, 得, 正在, 都, 吧, 过, 比, 离, 还是, 或者, 不如, 连)
+  const importantParticles = ['吗', '了', '的', '得', '正在', '都', '吧', '过', '比', '离', '还是', '或者', '不如', '连'];
   for (const pChar of importantParticles) {
     const requiredInTokens = tokens.some((t) => t.hanzi === pChar);
     if (!requiredInTokens) continue;
@@ -761,7 +796,9 @@ const TRANSFORM_READINESS_PAIRS = [
   ['time_action', 'a_not_a_verb'],
   ['completed_le_obj', 'past_neg_mei'],
   ['modal_xiang', 'progressive_zhengzai'],
-  ['modal_xiang', 'suggestion_ba']
+  ['modal_xiang', 'suggestion_ba'],
+  ['compare_bi', 'compare_meiyou'],
+  ['choice_huozhe_stmt', 'choice_haishi_q']
 ];
 
 export function createLockedGenerativeReadiness(unlockedWordsCount = 0) {
@@ -854,7 +891,9 @@ export function getGenerativeEngineReadiness(enrichedUnlockedWords = []) {
       activeIds.has('you_possession') && Boolean(getParticleEntry('两', poolMap)) && Boolean(getParticleEntry('二', poolMap)), // er_before_classifier
       activeIds.has('you_possession') && unlockedClassifiers.length >= 2, // wrong_classifier
       activeIds.has('scope_dou'), // misplaced_adverb_ye_dou
-      activeIds.has('separable_modifier') // separable_object_error
+      activeIds.has('separable_modifier'), // separable_object_error
+      activeIds.has('state_complement_de') && Boolean(getParticleEntry('的', poolMap)), // de_instead_of_de_comp
+      activeIds.has('choice_haishi_q') && Boolean(getParticleEntry('或者', poolMap)) // huozhe_in_question
     ];
     const availableErrorPatternsCount = errorPatternFlags.filter(Boolean).length;
 

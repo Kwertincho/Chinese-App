@@ -147,6 +147,157 @@ function normalizeClassifiers(rawClassifiers) {
 }
 
 /**
+ * Curated HSK 1-4 polyphonic (多音字) reading prioritization.
+ * Fixes common `complete-hsk-vocabulary` `forms[0]` pitfalls where rare/literary
+ * readings appear ahead of the everyday learner reading.
+ */
+export const HSK_PREFERRED_POLYPHONE_READINGS = {
+  便宜: {
+    pinyin: 'piányi',
+    meaning: 'cheap; inexpensive',
+    altReadings: [{ pinyin: 'biànyí', meaning: 'convenient' }]
+  },
+  地道: {
+    pinyin: 'dìdao',
+    meaning: 'authentic; genuine',
+    altReadings: [{ pinyin: 'dìdào', meaning: 'tunnel' }]
+  },
+  更: {
+    pinyin: 'gèng',
+    meaning: 'more; even more',
+    altReadings: [{ pinyin: 'gēng', meaning: 'to change; watch of night' }]
+  },
+  少: {
+    pinyin: 'shǎo',
+    meaning: 'few; little; less',
+    altReadings: [{ pinyin: 'shào', meaning: 'young' }]
+  },
+  重: {
+    pinyin: 'zhòng',
+    meaning: 'heavy; serious; important',
+    altReadings: [{ pinyin: 'chóng', meaning: 'again; to repeat' }]
+  },
+  长: {
+    pinyin: 'cháng',
+    meaning: 'long; length',
+    altReadings: [{ pinyin: 'zhǎng', meaning: 'to grow; chief; elder' }]
+  },
+  还: {
+    pinyin: 'hái',
+    meaning: 'still; also; yet',
+    altReadings: [{ pinyin: 'huán', meaning: 'to return; to pay back' }]
+  },
+  乐: {
+    pinyin: 'lè',
+    meaning: 'happy; cheerful; to laugh',
+    altReadings: [{ pinyin: 'yuè', meaning: 'music' }]
+  },
+  行: {
+    pinyin: 'xíng',
+    meaning: 'OK; to walk; capable',
+    altReadings: [{ pinyin: 'háng', meaning: 'row; profession; bank' }]
+  },
+  得: {
+    pinyin: 'de',
+    meaning: 'structural particle',
+    altReadings: [
+      { pinyin: 'děi', meaning: 'must; have to' },
+      { pinyin: 'dé', meaning: 'to obtain; to get' }
+    ]
+  },
+  觉: {
+    pinyin: 'jué',
+    meaning: 'to feel; to think',
+    altReadings: [{ pinyin: 'jiào', meaning: 'sleep; nap' }]
+  },
+  都: {
+    pinyin: 'dōu',
+    meaning: 'all; both',
+    altReadings: [{ pinyin: 'dū', meaning: 'capital city' }]
+  },
+  干: {
+    pinyin: 'gàn',
+    meaning: 'to do; to work',
+    altReadings: [{ pinyin: 'gān', meaning: 'dry; clean' }]
+  },
+  教: {
+    pinyin: 'jiāo',
+    meaning: 'to teach',
+    altReadings: [{ pinyin: 'jiào', meaning: 'religion; teaching' }]
+  },
+  只: {
+    pinyin: 'zhǐ',
+    meaning: 'only; merely',
+    altReadings: [{ pinyin: 'zhī', meaning: 'measure word for animals/single items' }]
+  },
+  为: {
+    pinyin: 'wèi',
+    meaning: 'for; because of',
+    altReadings: [{ pinyin: 'wéi', meaning: 'to act as; to become' }]
+  },
+  差: {
+    pinyin: 'chà',
+    meaning: 'poor; lacking; differ',
+    altReadings: [{ pinyin: 'chā', meaning: 'difference; discrepancy' }]
+  },
+  难: {
+    pinyin: 'nán',
+    meaning: 'difficult; hard',
+    altReadings: [{ pinyin: 'nàn', meaning: 'disaster; hardship' }]
+  },
+  种: {
+    pinyin: 'zhǒng',
+    meaning: 'kind; type; seed',
+    altReadings: [{ pinyin: 'zhòng', meaning: 'to plant; to grow' }]
+  },
+  数: {
+    pinyin: 'shù',
+    meaning: 'number; figure',
+    altReadings: [{ pinyin: 'shǔ', meaning: 'to count' }]
+  },
+  发: {
+    pinyin: 'fā',
+    meaning: 'to send; to emit; to develop',
+    altReadings: [{ pinyin: 'fà', meaning: 'hair' }]
+  },
+  空: {
+    pinyin: 'kōng',
+    meaning: 'empty; sky; air',
+    altReadings: [{ pinyin: 'kòng', meaning: 'free time; blank space' }]
+  }
+};
+
+export function getPreferredPolyphoneEntry(hanzi = '') {
+  const key = String(hanzi || '').trim();
+  if (!key) return null;
+  return Object.prototype.hasOwnProperty.call(HSK_PREFERRED_POLYPHONE_READINGS, key)
+    ? HSK_PREFERRED_POLYPHONE_READINGS[key]
+    : null;
+}
+
+function mergeAltReadings(primaryPinyin = '', candidates = []) {
+  const seen = new Set();
+  const primaryNorm = String(primaryPinyin || '').trim().toLowerCase();
+  if (primaryNorm) seen.add(primaryNorm);
+  const result = [];
+
+  for (let i = 0; i < candidates.length; i++) {
+    const item = candidates[i];
+    if (!item || typeof item !== 'object') continue;
+    const py = String(item.pinyin || '').trim();
+    const mn = String(item.meaning || '').trim();
+    if (!py) continue;
+    const norm = py.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    result.push({ pinyin: py, meaning: mn || 'alternate reading' });
+    if (result.length >= 4) break;
+  }
+
+  return result;
+}
+
+/**
  * Normalizes a raw entry from either minified `complete-hsk-vocabulary`
  * (`{ s, r, l, q, p, f }`), unminified `complete-hsk-vocabulary`, or
  * pre-enriched `hsk_lexicon.json` records into a unified lookup object.
@@ -166,6 +317,8 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
 
   if (!hanzi) return null;
 
+  const polyOverride = getPreferredPolyphoneEntry(hanzi);
+
   if (isRawHskMinified || isRawHskFull) {
     const forms = Array.isArray(rawEntry.f)
       ? rawEntry.f
@@ -174,7 +327,7 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
       : [];
     const primaryForm = forms[0] || {};
     const transcriptions = primaryForm.i || primaryForm.transcriptions || {};
-    const pinyin = String(
+    let pinyin = String(
       transcriptions.y || transcriptions.pinyin || rawEntry.pinyin || ''
     ).trim();
     const pinyinNum = String(
@@ -186,11 +339,62 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
       : Array.isArray(primaryForm.meanings)
       ? primaryForm.meanings
       : [];
-    const meaning = meaningsArr
+    let meaning = meaningsArr
       .map((m) => String(m || '').trim())
       .filter(Boolean)
       .slice(0, 3)
       .join('; ');
+
+    const formWithTraditional = forms.find(
+      (fm) => fm && (typeof fm.t === 'string' || typeof fm.traditional === 'string')
+    );
+    const traditional = String(
+      rawEntry.traditional ||
+        rawEntry.t ||
+        primaryForm.t ||
+        primaryForm.traditional ||
+        formWithTraditional?.t ||
+        formWithTraditional?.traditional ||
+        ''
+    ).trim();
+
+    const rawFormAlts = [];
+    for (let fIdx = 0; fIdx < forms.length; fIdx++) {
+      const fm = forms[fIdx];
+      if (!fm || typeof fm !== 'object') continue;
+      const fmTr = fm.i || fm.transcriptions || {};
+      const fmPy = String(fmTr.y || fmTr.pinyin || '').trim();
+      const fmMeanings = Array.isArray(fm.m)
+        ? fm.m
+        : Array.isArray(fm.meanings)
+        ? fm.meanings
+        : [];
+      const fmMeaning = fmMeanings
+        .map((m) => String(m || '').trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join('; ');
+      if (fmPy) {
+        rawFormAlts.push({ pinyin: fmPy, meaning: fmMeaning });
+      }
+    }
+    if (Array.isArray(rawEntry.altReadings)) {
+      rawEntry.altReadings.forEach((ar) => {
+        if (ar && ar.pinyin) rawFormAlts.push(ar);
+      });
+    }
+
+    let altReadings = [];
+    if (polyOverride) {
+      pinyin = polyOverride.pinyin;
+      meaning = polyOverride.meaning;
+      altReadings = mergeAltReadings(pinyin, [
+        ...(polyOverride.altReadings || []),
+        ...rawFormAlts
+      ]);
+    } else {
+      altReadings = mergeAltReadings(pinyin, rawFormAlts.slice(1));
+    }
 
     const rawPosTags = Array.isArray(rawEntry.p)
       ? rawEntry.p
@@ -222,6 +426,8 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
 
     return {
       hanzi,
+      traditional,
+      altReadings,
       pos: mapIctclasTagsToPos(rawPosTags),
       ictclasPos: rawPosTags,
       features: Array.isArray(rawEntry.features) ? [...rawEntry.features] : [],
@@ -246,8 +452,32 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
     ? rawEntry.p
     : [];
 
+  const traditional = String(rawEntry.traditional || rawEntry.t || '').trim();
+  const basePinyin = rawEntry.pinyin ? String(rawEntry.pinyin).trim() : '';
+  const baseMeaning = rawEntry.meaning ? String(rawEntry.meaning).trim() : '';
+  const rawAlts = Array.isArray(rawEntry.altReadings) ? rawEntry.altReadings : [];
+
+  let finalPinyin = basePinyin;
+  let finalMeaning = baseMeaning;
+  let altReadings = [];
+
+  if (polyOverride) {
+    finalPinyin = polyOverride.pinyin;
+    finalMeaning = polyOverride.meaning;
+    const displaced = basePinyin ? [{ pinyin: basePinyin, meaning: baseMeaning }] : [];
+    altReadings = mergeAltReadings(finalPinyin, [
+      ...(polyOverride.altReadings || []),
+      ...rawAlts,
+      ...displaced
+    ]);
+  } else {
+    altReadings = mergeAltReadings(finalPinyin, rawAlts);
+  }
+
   return {
     hanzi,
+    traditional,
+    altReadings,
     pos: rawEntry.pos || mapIctclasTagsToPos(rawPosTags) || null,
     ictclasPos: rawPosTags,
     features: Array.isArray(rawEntry.features) ? [...rawEntry.features] : [],
@@ -262,9 +492,9 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
         ? rawEntry.freqRank
         : null,
     radical: rawEntry.radical ? String(rawEntry.radical).trim() : null,
-    pinyin: rawEntry.pinyin ? String(rawEntry.pinyin).trim() : '',
+    pinyin: finalPinyin,
     pinyinNum: rawEntry.pinyinNum ? String(rawEntry.pinyinNum).trim() : '',
-    meaning: rawEntry.meaning ? String(rawEntry.meaning).trim() : ''
+    meaning: finalMeaning
   };
 }
 
@@ -347,6 +577,9 @@ function normalizeCurriculumPayload(payload) {
             }
             if (Array.isArray(lesson.grammarPoints) && lesson.grammarPoints.length > 0) {
               normalizedLesson.grammarPoints = [...lesson.grammarPoints];
+            }
+            if (Array.isArray(lesson.dialogues) && lesson.dialogues.length > 0) {
+              normalizedLesson.dialogues = [...lesson.dialogues];
             }
             return normalizedLesson;
           })

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, useContext } from 'react';
 import { motion, useReducedMotion } from 'motion/react';
 import {
   RefreshCw,
@@ -44,7 +44,8 @@ import {
   getWritingStageMeta,
   loadHanziWriterScript,
   CJK_SINGLE_CHAR_REGEX,
-  extractWritableCjkChars
+  extractWritableCjkChars,
+  toTraditionalHanzi
 } from '../utils/mandarinHelpers.js';
 import {
   ChaoToneVisualizer,
@@ -53,6 +54,7 @@ import {
   PixelHeartSprite,
   PixelJadeDragonSprite,
   PixelBlockGauge,
+  InspectorPrefsContext,
   InteractiveExampleText
 } from './SharedHudAndAudio.jsx';
 
@@ -91,6 +93,7 @@ export function FlashcardStageModal({
   courseWords,
   nodeLevel = 0,
   progress,
+  showTraditional,
   wordNotes = {},
   onSaveWordNote,
   isSlowMode,
@@ -102,6 +105,7 @@ export function FlashcardStageModal({
   onClose,
   onComplete
 }) {
+  const inspectorPrefs = useContext(InspectorPrefsContext);
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const [cardIndex, setCardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
@@ -113,6 +117,14 @@ export function FlashcardStageModal({
   const [flippedCardsSet, setFlippedCardsSet] = useState(new Set());
 
   const currentWord = words[cardIndex] || words[0];
+  const effectiveShowTraditional =
+    showTraditional !== undefined
+      ? Boolean(showTraditional)
+      : Boolean(inspectorPrefs?.showTraditional);
+  const traditionalBackForm = useMemo(
+    () => (effectiveShowTraditional && currentWord?.hanzi ? toTraditionalHanzi(currentWord.hanzi) : ''),
+    [effectiveShowTraditional, currentWord?.hanzi]
+  );
   const masteryLevel = getWordMasteryLevel(progress?.mastery, currentWord);
   const tierMeta = getMasteryTierMeta(masteryLevel);
   const isRun2OrHigher = nodeLevel >= 1;
@@ -338,8 +350,13 @@ export function FlashcardStageModal({
 
               <div className="my-auto space-y-3.5 py-2 overflow-y-auto">
                 <div className="text-center border-b border-slate-800 pb-3 space-y-1">
-                  <div className="flex items-center justify-center gap-2.5">
+                  <div className="flex items-center justify-center flex-wrap gap-2">
                     <span className="text-4xl font-black text-white font-hanzi">{currentWord.hanzi}</span>
+                    {traditionalBackForm && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-amber-300 font-hanzi text-sm font-extrabold">
+                        繁 {traditionalBackForm}
+                      </span>
+                    )}
                     <span className="font-pinyin text-rose-400">({currentWord.pinyin})</span>
                   </div>
                   <div className="font-clarity text-lg font-extrabold text-emerald-400 pt-0.5">
@@ -367,6 +384,8 @@ export function FlashcardStageModal({
                     speakMandarin={speakMandarin}
                     masteryMap={progress?.mastery}
                     courseWords={Array.isArray(courseWords) && courseWords.length > 0 ? courseWords : words}
+                    progress={progress}
+                    showTraditional={effectiveShowTraditional}
                     charClassName="text-lg font-bold text-white"
                     stopPropagation={true}
                   />

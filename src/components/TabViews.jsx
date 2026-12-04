@@ -95,9 +95,14 @@ import {
   sortCoursesCanonically,
   isWordDiscovered,
   rankWeakestDiscoveredWords,
-  extractPrimaryMeaning
+  extractPrimaryMeaning,
+  toTraditionalHanzi
 } from '../utils/mandarinHelpers.js';
-import { getMasterLexiconMap } from '../engine/linguisticDataLoader.js';
+import {
+  getMasterLexiconMap,
+  getLexiconEntry,
+  getPreferredPolyphoneEntry
+} from '../engine/linguisticDataLoader.js';
 import {
   CharacterInspectModal,
   MasterySegmentedBar,
@@ -134,7 +139,8 @@ export function ProgressionMapView({
   onSelectCourseAndLesson,
   speakMandarin,
   onSelectStageNode,
-  onOpenLibraryImporter
+  onOpenLibraryImporter,
+  onOpenLessonDialogue
 }) {
   const [selectedStagePreview, setSelectedStagePreview] = useState(null);
   const [courseBandFilter, setCourseBandFilter] = useState('all');
@@ -496,7 +502,7 @@ export function ProgressionMapView({
       </div>
 
       {/* Active Unit Adventure World Banner (Compact) */}
-      <div className="rounded-[2px] bg-gradient-to-br from-rose-700 via-red-800 to-amber-800 border-2 border-amber-400 px-4 py-3 relative overflow-hidden">
+      <div className="rounded-[2px] bg-gradient-to-br from-rose-700 via-red-800 to-amber-800 border-2 border-amber-400 px-4 py-3 relative overflow-hidden space-y-2">
         <div className="flex items-center justify-between gap-2.5 relative z-10">
           <ScrollingText
             text={activeLesson.title}
@@ -510,37 +516,49 @@ export function ProgressionMapView({
             </span>
           </span>
         </div>
-      </div>
 
-      {/* COLLAPSIBLE LESSON GRAMMAR FOCUS DRAWER (小语讲堂) */}
-      {Array.isArray(activeLesson?.grammarPoints) && activeLesson.grammarPoints.length > 0 && (
-        <div className="rounded-2xl bg-slate-900/90 border border-amber-500/35 overflow-hidden shadow-lg">
+        {/* Compact Banner Pills: Grammar Focus + Dialogue / 课文 */}
+        <div className="flex items-center gap-2 flex-wrap relative z-10">
+          {Array.isArray(activeLesson?.grammarPoints) && activeLesson.grammarPoints.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playPop();
+                setIsGrammarDrawerOpen((prev) => !prev);
+              }}
+              className="px-2.5 py-1 rounded-[2px] bg-slate-950/80 hover:bg-slate-950 border border-amber-300/60 text-amber-200 text-[11px] font-extrabold flex items-center gap-1.5 transition-colors"
+            >
+              <BookMarked className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Grammar Focus ({activeLesson.grammarPoints.length})</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-amber-300 transition-transform duration-200 ${
+                  isGrammarDrawerOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
               soundFX.playPop();
-              setIsGrammarDrawerOpen((prev) => !prev);
+              onOpenLessonDialogue?.();
             }}
-            className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-800/70 transition-colors"
+            className="px-2.5 py-1 rounded-[2px] bg-slate-950/80 hover:bg-slate-950 border border-amber-300/60 text-white text-[11px] font-extrabold flex items-center gap-1.5 transition-colors"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="w-6 h-6 rounded-lg bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-                <BookMarked className="w-3.5 h-3.5" />
-              </span>
-              <span className="text-xs font-extrabold text-amber-200 truncate">
-                Grammar Focus • <span className="font-hanzi">小语讲堂</span> (
-                {activeLesson.grammarPoints.length})
-              </span>
-            </div>
-            <ChevronDown
-              className={`w-4 h-4 text-amber-300 shrink-0 transition-transform duration-200 ${
-                isGrammarDrawerOpen ? 'rotate-180' : ''
-              }`}
-            />
+            <BookOpen className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>
+              Dialogue / <span className="font-hanzi">课文</span>
+            </span>
           </button>
+        </div>
+      </div>
 
-          {isGrammarDrawerOpen && (
-            <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-800 space-y-2">
+      {/* EXPANDABLE LESSON GRAMMAR FOCUS DRAWER (小语讲堂) */}
+      {Array.isArray(activeLesson?.grammarPoints) &&
+        activeLesson.grammarPoints.length > 0 &&
+        isGrammarDrawerOpen && (
+          <div className="rounded-2xl bg-slate-900/90 border border-amber-500/35 overflow-hidden shadow-lg">
+            <div className="px-3.5 pb-3.5 pt-3 space-y-2">
               {activeLesson.grammarPoints.map((gp, gpIdx) => {
                 const isObj = gp && typeof gp === 'object';
                 const titleText = isObj
@@ -587,9 +605,8 @@ export function ProgressionMapView({
                 );
               })}
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        )}
 
       {/* WINDING VERTICAL ADVENTURE PATH OF SQUARE PIXEL GAME NODES */}
       <div className="rounded-3xl bg-gradient-to-b from-slate-900 via-slate-900/95 to-slate-950 border border-slate-800 p-5 relative overflow-hidden shadow-2xl">
@@ -998,6 +1015,7 @@ export function SmartReviewArenaView({
   onLaunchNumbersTimeLab,
   onLaunchClozeDrill,
   onLaunchToneSandhiDrill,
+  onLaunchTonePairDrill,
   onLaunchHskMockExam,
   onLaunchBlitzMatch,
   onLaunchGenerativeDrill,
@@ -1712,6 +1730,28 @@ export function SmartReviewArenaView({
       tagClass: 'text-emerald-300',
       iconClass: 'text-emerald-400',
       onLaunch: () => onLaunchToneSandhiDrill(effectiveUnlockedPool)
+    },
+    {
+      key: 'tone_pair_drill',
+      isUnlocked: isToneDrillUnlocked,
+      tag: '声调组合 • 4×5 Matrix',
+      tagHanzi: true,
+      title: 'Tone Pair Drill',
+      subtitle: (() => {
+        const tested = Object.values(progress?.tonePairStats || {}).filter(
+          (st) => Number(st?.total || 0) > 0
+        ).length;
+        return tested > 0 ? `${tested}/20 Pairs Tracked • 2-Tap Ear` : '20 Tone Pairs • 4×5 Heatmap';
+      })(),
+      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Words Required)',
+      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or unlock more units!`,
+      icon: LayoutGrid,
+      unlockedClass:
+        'bg-gradient-to-br from-sky-500/20 to-amber-500/20 hover:from-sky-500/30 hover:to-amber-500/30 border-sky-400/50',
+      tagClass: 'text-sky-300',
+      iconClass: 'text-sky-400',
+      onLaunch: () => onLaunchTonePairDrill?.(effectiveUnlockedPool)
     },
     {
       key: 'classifiers',
@@ -2902,6 +2942,7 @@ export function LibraryView({
   onSyncLinguisticData,
   onSaveWordLinguisticOverride,
   onCycleWordPriority,
+  showTraditional = false,
   isSlowMode,
   onSetSlowMode,
   speakMandarin,
@@ -5068,6 +5109,35 @@ export function LibraryView({
               const existingLingOverride =
                 progress.wordLinguisticOverrides?.[word.hanzi] || null;
               const currentCategoryKey = resolveWordCategoryPresetKey(existingLingOverride);
+              const wordTraditional =
+                isExpanded && showTraditional ? toTraditionalHanzi(word.hanzi) : '';
+              const wordAltReadings = (() => {
+                if (!isExpanded) return [];
+                const seenPy = new Set();
+                const primaryPy = String(word.pinyin || '').trim().toLowerCase();
+                if (primaryPy) seenPy.add(primaryPy);
+                const lexEntry = getLexiconEntry(word.hanzi);
+                const polyEntry = getPreferredPolyphoneEntry(word.hanzi);
+                const rawAlts = [
+                  ...(Array.isArray(word.altReadings) ? word.altReadings : []),
+                  ...(Array.isArray(lexEntry?.altReadings) ? lexEntry.altReadings : []),
+                  ...(Array.isArray(polyEntry?.altReadings) ? polyEntry.altReadings : [])
+                ];
+                const deduped = [];
+                for (let aIdx = 0; aIdx < rawAlts.length; aIdx++) {
+                  const ar = rawAlts[aIdx];
+                  if (!ar || !ar.pinyin) continue;
+                  const pyNorm = String(ar.pinyin).trim().toLowerCase();
+                  if (!pyNorm || seenPy.has(pyNorm)) continue;
+                  seenPy.add(pyNorm);
+                  deduped.push({
+                    pinyin: String(ar.pinyin).trim(),
+                    meaning: String(ar.meaning || '').trim()
+                  });
+                  if (deduped.length >= 3) break;
+                }
+                return deduped;
+              })();
 
               return (
                 <div
@@ -5182,6 +5252,33 @@ export function LibraryView({
                           </span>
                         ))}
                       </div>
+
+                      {(wordTraditional || wordAltReadings.length > 0) && (
+                        <div className="rounded-xl bg-slate-900/80 border border-slate-700/70 px-2.5 py-2 space-y-1">
+                          {wordTraditional && (
+                            <div className="flex items-center gap-2 text-xs">
+                              <span className="font-clarity text-[10px] font-extrabold uppercase tracking-wider text-slate-400 shrink-0">
+                                Traditional:
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-amber-300 font-hanzi text-sm font-black leading-none">
+                                繁 {wordTraditional}
+                              </span>
+                            </div>
+                          )}
+                          {wordAltReadings.length > 0 && (
+                            <div className="font-clarity text-[11px] text-slate-300 leading-snug">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mr-1.5">
+                                Alt readings:
+                              </span>
+                              <span>
+                                {wordAltReadings
+                                  .map((r) => (r.meaning ? `${r.pinyin} (${r.meaning})` : r.pinyin))
+                                  .join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {onSaveWordLinguisticOverride && (
                         <div className="flex items-center gap-2">
@@ -5739,6 +5836,10 @@ export function LibraryView({
       {selectedCharEntry && (
         <CharacterInspectModal
           charEntry={selectedCharEntry}
+          courseWords={allUniqueWordsArray}
+          masteryMap={progress.mastery}
+          progress={progress}
+          showTraditional={showTraditional}
           isSlowMode={isSlowMode}
           onSetSlowMode={onSetSlowMode}
           speakMandarin={speakMandarin}
@@ -5787,6 +5888,8 @@ export function ProfileView({
   onToggleSpeed,
   soundMuted = false,
   onToggleMuteSfx,
+  showTraditional = false,
+  onToggleShowTraditional,
   speakMandarin,
   onExportAllData,
   onImportBackupData,
@@ -6245,6 +6348,30 @@ export function ProfileView({
                 <span>On</span>
               </>
             )}
+          </button>
+        </div>
+
+        {/* SHOW TRADITIONAL HANZI (繁体字) TOGGLE */}
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-700/70">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-white">
+              Show Traditional Hanzi (<span className="font-hanzi">繁体字</span>)
+            </p>
+            <p className="text-[11px] text-slate-400">
+              Display traditional equivalents in Character Inspector &amp; Flashcard backs when different
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onToggleShowTraditional?.()}
+            className={`game-btn-3d px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 shrink-0 ${
+              showTraditional
+                ? 'bg-amber-500/20 border-amber-400/70 text-amber-300'
+                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <span className="font-hanzi text-xs">繁</span>
+            <span>{showTraditional ? 'On' : 'Off'}</span>
           </button>
         </div>
 
