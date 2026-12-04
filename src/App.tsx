@@ -208,7 +208,16 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return sortCoursesCanonically(parsed.map((c: any) => sortCourseLessonsNumerically(c)));
+          const filtered =
+            parsed.length > 1
+              ? parsed.filter(
+                  (c: any) => c?.id !== 'course_default_unit1' && c?.sourceType !== 'built-in'
+                )
+              : parsed;
+          const effective = filtered.length > 0 ? filtered : parsed;
+          return sortCoursesCanonically(
+            effective.map((c: any) => sortCourseLessonsNumerically(c))
+          );
         }
       }
     } catch (e) {
@@ -217,13 +226,24 @@ export default function App() {
     return sortCoursesCanonically(DEFAULT_COURSES.map((c: any) => sortCourseLessonsNumerically(c)));
   });
 
-  // Custom Decks State
+  // Custom Decks State (one-time migration strips legacy test seed ids from Custom Vocabulary)
   const [customDecks, setCustomDecks] = useState(() => {
+    const LEGACY_SEED_WORD_IDS = new Set(['nihao', 'xiexie', 'zaijian']);
     try {
       const saved = localStorage.getItem(STORAGE_KEY_DECKS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.map((deck: any) => {
+            if (deck?.id !== 'deck_custom_default' || !Array.isArray(deck.words)) {
+              return deck;
+            }
+            return {
+              ...deck,
+              words: deck.words.filter((w: any) => !LEGACY_SEED_WORD_IDS.has(w?.id))
+            };
+          });
+        }
       }
     } catch (e) {
       // Ignore
@@ -313,6 +333,8 @@ export default function App() {
 
     const isUserPreservedCourse = (c: any) =>
       Boolean(c) &&
+      c.id !== 'course_default_unit1' &&
+      c.sourceType !== 'built-in' &&
       c.sourceType !== 'preloaded-hsk' &&
       !String(c.id || '').startsWith('preloaded_') &&
       !String(c.courseName || '').endsWith('• Gradual Path');
@@ -2464,9 +2486,17 @@ export default function App() {
               }}
               onAddWordsToDeck={(deckName: string, newRawWords: any[]) => {
                 setCustomDecks((prev: any[]) => {
-                  const normalizedNew = newRawWords.map((w, idx) =>
-                    normalizeWordEntry(w, Date.now() + idx)
-                  );
+                  const baseTs = Date.now();
+                  const normalizedNew = newRawWords.map((w, idx) => {
+                    const ts = baseTs + idx;
+                    const hanziKey = String(w?.hanzi || w?.simplified || 'custom').trim();
+                    const stampedId = `word_${hanziKey}_${ts}`;
+                    const normalized = normalizeWordEntry({ ...w, id: stampedId }, ts);
+                    return {
+                      ...normalized,
+                      id: stampedId
+                    };
+                  });
                   const existingIdx = prev.findIndex(
                     (d) => d.name.toLowerCase() === deckName.toLowerCase()
                   );
@@ -2523,10 +2553,8 @@ export default function App() {
                 setActiveTab('map');
               }}
               onPracticeDeck={(deckWords: any[], mode: string) => {
-                const targetPool =
-                  Array.isArray(deckWords) && deckWords.length > 0
-                    ? deckWords.map((w, i) => normalizeWordEntry(w, i))
-                    : activeWords;
+                if (!Array.isArray(deckWords) || deckWords.length === 0) return;
+                const targetPool = deckWords.map((w, i) => normalizeWordEntry(w, i));
                 setActiveModal({
                   type: mode === 'writing' ? 'writing' : 'flashcards',
                   stageId: null,
@@ -2615,14 +2643,7 @@ export default function App() {
                   wordPriorityOverrides: {},
                   completedStrokeRules: [],
                   lessonProgress: {},
-                  mastery: {
-                    nihao: 0,
-                    你好: 0,
-                    xiexie: 0,
-                    谢谢: 0,
-                    zaijian: 0,
-                    再见: 0
-                  },
+                  mastery: {},
                   srsData: {},
                   skillTelemetry: {},
                   stats: {

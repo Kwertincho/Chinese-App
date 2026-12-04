@@ -169,7 +169,7 @@ export const DEFAULT_CUSTOM_DECKS = [
     id: 'deck_custom_default',
     name: 'Custom Vocabulary',
     description: 'Personal vocabulary & phrases deck',
-    words: [...UNIT_1_WORDS]
+    words: []
   }
 ];
 
@@ -1229,14 +1229,7 @@ export const INITIAL_PROGRESS_STATE = {
   completedStages: [],
   completedStrokeRules: [],
   lessonProgress: {},
-  mastery: {
-    nihao: 0,
-    你好: 0,
-    xiexie: 0,
-    谢谢: 0,
-    zaijian: 0,
-    再见: 0
-  },
+  mastery: {},
   srsData: {},
   skillTelemetry: {},
   preferredSpeed: 1.0,

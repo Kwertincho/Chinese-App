@@ -4459,59 +4459,81 @@ export function LibraryView({
               </button>
             </div>
 
-            {customDecks.map((deck) => (
-              <div
-                key={deck.id}
-                className="rounded-2xl bg-slate-800/75 border border-slate-700/80 p-3.5 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <ScrollingText
-                      text={deck.name}
-                      className="text-sm font-black text-white"
-                    />
-                    <p className="text-[11px] text-slate-400">
-                      {deck.words?.length || 0} word{(deck.words?.length || 0) === 1 ? '' : 's'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onPracticeDeck(deck.words, 'flashcards')}
-                      className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
-                    >
-                      Study Cards
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onPracticeDeck(deck.words, 'writing')}
-                      className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold"
-                    >
-                      Write
-                    </button>
-                  </div>
-                </div>
-
-                {deck.words && deck.words.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
-                    {deck.words.slice(0, 8).map((w, idx) => (
-                      <span
-                        key={`${w.hanzi}_${idx}`}
-                        onClick={() => speakMandarin(w.hanzi, 1.0)}
-                        className="cursor-pointer px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 hover:border-rose-400"
+            {customDecks.map((deck) => {
+              const wordCount = Array.isArray(deck.words) ? deck.words.length : 0;
+              const isEmptyDeck = wordCount === 0;
+              return (
+                <div
+                  key={deck.id}
+                  className="rounded-2xl bg-slate-800/75 border border-slate-700/80 p-3.5 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <ScrollingText
+                        text={deck.name}
+                        className="text-sm font-black text-white"
+                      />
+                      <p className="text-[11px] text-slate-400">
+                        {wordCount} word{wordCount === 1 ? '' : 's'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={isEmptyDeck}
+                        onClick={() => {
+                          if (!isEmptyDeck) onPracticeDeck(deck.words, 'flashcards');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                          isEmptyDeck
+                            ? 'bg-slate-800 text-slate-500 border border-slate-700/80 cursor-not-allowed opacity-60'
+                            : 'bg-rose-600 hover:bg-rose-500 text-white'
+                        }`}
                       >
-                        <span className="font-hanzi">{w.hanzi}</span> <span className="text-rose-400 text-[10px]">{w.pinyin}</span>
-                      </span>
-                    ))}
-                    {deck.words.length > 8 && (
-                      <span className="px-2 py-1 text-[11px] text-slate-400 font-bold">
-                        +{deck.words.length - 8} more
-                      </span>
-                    )}
+                        Study Cards
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isEmptyDeck}
+                        onClick={() => {
+                          if (!isEmptyDeck) onPracticeDeck(deck.words, 'writing');
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                          isEmptyDeck
+                            ? 'bg-slate-800 text-slate-500 border border-slate-700/80 cursor-not-allowed opacity-60'
+                            : 'bg-amber-600 hover:bg-amber-500 text-white'
+                        }`}
+                      >
+                        Write
+                      </button>
+                    </div>
                   </div>
-                )}
-              </div>
-            ))}
+
+                  {isEmptyDeck ? (
+                    <p className="text-[11px] text-slate-400 pt-0.5">
+                      No custom words yet — tap + Add Word to build your own deck.
+                    </p>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {deck.words.slice(0, 8).map((w, idx) => (
+                        <span
+                          key={`${w.hanzi}_${idx}`}
+                          onClick={() => speakMandarin(w.hanzi, 1.0)}
+                          className="cursor-pointer px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs font-bold text-slate-200 hover:border-rose-400"
+                        >
+                          <span className="font-hanzi">{w.hanzi}</span> <span className="text-rose-400 text-[10px]">{w.pinyin}</span>
+                        </span>
+                      ))}
+                      {deck.words.length > 8 && (
+                        <span className="px-2 py-1 text-[11px] text-slate-400 font-bold">
+                          +{deck.words.length - 8} more
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
 
           <div className="space-y-2.5">
