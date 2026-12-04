@@ -17,6 +17,7 @@ import {
   SkipForward,
   Shield,
   Clock,
+  Flame,
   X,
   ShieldAlert,
   Trophy
@@ -36,6 +37,8 @@ import {
   getAdaptiveWritingConfig,
   useSessionTimer,
   buildBossQuestionsForWords,
+  getBossDifficultyConfig,
+  extractPrimaryMeaning,
   canExposeAudioBeforeAnswer,
   highlightRadicalOutlineStrokes,
   getWritingStageMeta,
@@ -1830,7 +1833,7 @@ export function AudioSpeechStageModal({
                 <span className="font-clarity text-[15px] font-semibold text-slate-300 truncate">
                   Meaning:{' '}
                   <strong className="text-white">
-                    {(currentWord.meaning || currentWord.english).split(' / ')[0]}
+                    {extractPrimaryMeaning(currentWord.meaning || currentWord.english)}
                   </strong>
                 </span>
               </div>
@@ -1922,7 +1925,7 @@ export function AudioSpeechStageModal({
                 <p className="text-[11px] text-slate-400">
                   {dictationSubMode === 'pinyin'
                     ? 'Tones required: use tone marks (nǐ hǎo) or tone numbers (ni3 hao3). Sandhi & neutral tones accepted.'
-                    : `${currentWord.chars?.length || Array.from(currentWord.hanzi || '').length} character(s) — Meaning: ${(currentWord.meaning || currentWord.english || '').split(/[;/]/)[0].trim()}`}
+                    : `${currentWord.chars?.length || Array.from(currentWord.hanzi || '').length} character(s) — Meaning: ${extractPrimaryMeaning(currentWord.meaning || currentWord.english || '')}`}
                 </p>
               </form>
 
@@ -2148,6 +2151,7 @@ export function AudioSpeechStageModal({
 export function BossChallengeModal({
   words = UNIT_1_WORDS,
   courseWords,
+  distractorContext,
   progress,
   pastLessonWords = [],
   nodeLevel = 0,
@@ -2162,22 +2166,25 @@ export function BossChallengeModal({
   onComplete
 }) {
   const [status, setStatus] = useState('playing'); // 'playing' | 'lost' | 'won'
+  const [lossReason, setLossReason] = useState('hearts'); // 'hearts' | 'timeout'
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(
     status === 'playing',
     onRecordStudySeconds
   );
+  const bossCfg = useMemo(() => getBossDifficultyConfig(nodeLevel), [nodeLevel]);
   const isRun2OrHigher = nodeLevel >= 1;
   const isMasteryTrial = nodeLevel >= 2;
-  const turnDurationSeconds = isMasteryTrial ? 12 : 15;
+  const turnDurationSeconds = bossCfg.turnSeconds;
 
   const questions = useMemo(
-    () => buildBossQuestionsForWords(words, pastLessonWords, nodeLevel),
-    [words, pastLessonWords, nodeLevel]
+    () => buildBossQuestionsForWords(words, pastLessonWords, nodeLevel, distractorContext),
+    [words, pastLessonWords, nodeLevel, distractorContext]
   );
   const [questionIndex, setQuestionIndex] = useState(0);
   const [hearts, setHearts] = useState(3);
   const [bossHp, setBossHp] = useState(questions.length);
   const [timeLeft, setTimeLeft] = useState(turnDurationSeconds);
+  const [totalTimeLeft, setTotalTimeLeft] = useState(bossCfg.totalTimeLimitSec);
   const [selectedOptionId, setSelectedOptionId] = useState(null);
   const [isAnswered, setIsAnswered] = useState(false);
   const [showPinyinHint, setShowPinyinHint] = useState(false);
@@ -2242,6 +2249,7 @@ export function BossChallengeModal({
       pendingNextHeartsRef.current = null;
       setIsInspectingExample(false);
       if (nextHeartsValue <= 0) {
+        setLossReason('hearts');
         setStatus('lost');
         return;
       }
@@ -2290,6 +2298,15 @@ export function BossChallengeModal({
   useEffect(() => {
     if (status !== 'playing' || isAnswered) return;
 
+    if (bossCfg.totalTimeLimitSec !== null && totalTimeLeft !== null && totalTimeLeft <= 0) {
+      clearFeedbackTimer();
+      pendingNextHeartsRef.current = null;
+      soundFX.playMistake();
+      setLossReason('timeout');
+      setStatus('lost');
+      return;
+    }
+
     if (timeLeft <= 0) {
       soundFX.playMistake();
       setCombo(0);
@@ -2312,17 +2329,23 @@ export function BossChallengeModal({
 
     const timerId = setTimeout(() => {
       setTimeLeft((prev) => prev - 1);
+      if (bossCfg.totalTimeLimitSec !== null) {
+        setTotalTimeLeft((prev) => (prev === null ? null : Math.max(0, prev - 1)));
+      }
     }, 1000);
 
     return () => clearTimeout(timerId);
   }, [
     timeLeft,
+    totalTimeLeft,
+    bossCfg.totalTimeLimitSec,
     status,
     isAnswered,
     hearts,
     currentQuestion,
     currentQuestionWord,
     onRecordSkillEvent,
+    clearFeedbackTimer,
     scheduleBossTurnAdvance
   ]);
 
@@ -2387,11 +2410,20 @@ export function BossChallengeModal({
     setCombo(0);
     setBonusXp(0);
     setTimeLeft(turnDurationSeconds);
+    setTotalTimeLeft(bossCfg.totalTimeLimitSec);
+    setLossReason('hearts');
     setSelectedOptionId(null);
     setIsAnswered(false);
     setShowPinyinHint(false);
     setCorrectWordIds([]);
     setStatus('playing');
+  };
+
+  const formatBossClockMmSs = (sec) => {
+    const safe = Math.max(0, Math.floor(Number(sec) || 0));
+    const mins = Math.floor(safe / 60);
+    const rem = safe % 60;
+    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
   const correctOptionObj = currentQuestion?.options?.find((o) => o.isCorrect);
@@ -2404,22 +2436,17 @@ export function BossChallengeModal({
   const hideBossFocusPinyin =
     !isAnswered &&
     !currentQuestion?.optionsHavePinyin &&
-    (isMasteryTrial || ((currentQuestionMasteryLv >= 4 || isRun2OrHigher) && !showPinyinHint));
+    (!bossCfg.allowPinyinHint ||
+      ((currentQuestionMasteryLv >= 4 || isRun2OrHigher) && !showPinyinHint));
 
   return (
     <StageModalMotionShell>
         <div>
           <SessionGameTopHud
-            title={
-              isPracticeMode
-                ? 'Practice Arena Quiz'
-                : isMasteryTrial
-                ? 'Boss Battle • Trial 3/3'
-                : isRun2OrHigher
-                ? 'Boss Battle • Run 2/3'
-                : 'Stage 4 • Boss Battle'
-            }
-            subtitle={`Turn ${questionIndex + 1} of ${questions.length} • ${turnDurationSeconds}s Clock`}
+            title={isPracticeMode ? 'Practice Arena Quiz' : bossCfg.tierLabel}
+            subtitle={`Turn ${questionIndex + 1} of ${questions.length} • ${turnDurationSeconds}s/turn${
+              bossCfg.totalTimeLimitSec !== null ? ` • ${bossCfg.totalTimeLimitSec}s Cap` : ''
+            }`}
             totalSegments={questions.length}
             completedSegments={questionIndex + (isAnswered ? 1 : 0)}
             combo={combo}
@@ -2498,15 +2525,31 @@ export function BossChallengeModal({
                 ))}
               </div>
 
-              <div
-                className={`flex items-center gap-1 px-3 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
-                  timeLeft <= 5
-                    ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
-                    : 'bg-slate-900 border-amber-500/70 text-amber-300'
-                }`}
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span>{timeLeft}s</span>
+              <div className="flex items-center gap-1.5">
+                {bossCfg.totalTimeLimitSec !== null && totalTimeLeft !== null && (
+                  <div
+                    title="Total Battle Clock"
+                    className={`flex items-center gap-1 px-2.5 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
+                      totalTimeLeft <= 15
+                        ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
+                        : 'bg-slate-900 border-purple-400/70 text-purple-200'
+                    }`}
+                  >
+                    <Flame className="w-3.5 h-3.5 text-rose-400" />
+                    <span>{formatBossClockMmSs(totalTimeLeft)}</span>
+                  </div>
+                )}
+                <div
+                  title="Per-Turn Clock"
+                  className={`flex items-center gap-1 px-2.5 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
+                    timeLeft <= 5
+                      ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
+                      : 'bg-slate-900 border-amber-500/70 text-amber-300'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{timeLeft}s</span>
+                </div>
               </div>
             </div>
           </div>
@@ -2575,7 +2618,7 @@ export function BossChallengeModal({
                       ? 'Run 2/3 • Pinyin hidden by default'
                       : `Lv.${currentQuestionMasteryLv} Recall • Pinyin hidden by default`}
                   </p>
-                  {!isMasteryTrial && (
+                  {bossCfg.allowPinyinHint && (
                     <button
                       type="button"
                       onClick={() => {
@@ -2711,9 +2754,15 @@ export function BossChallengeModal({
           >
             <div className="rounded-[2px] bg-slate-900 border-2 border-rose-500 p-6 text-center space-y-4 animate-game-shake">
             <ShieldAlert className="w-12 h-12 text-rose-400 mx-auto" />
-            <h2 className="font-pixel-header text-sm text-rose-400">Out of Hearts!</h2>
+            <h2 className="font-pixel-header text-sm text-rose-400">
+              {lossReason === 'timeout'
+                ? "Time's Up! The Jade Dragon Escaped"
+                : 'Out of Hearts!'}
+            </h2>
             <p className="text-xs text-slate-300">
-              The Jade Dragon Guardian held strong with {bossHp} HP left. Regroup and challenge the boss again!
+              {lossReason === 'timeout'
+                ? `The battle clock expired with ${bossHp} HP left on the Jade Dragon. Strike faster on your next attempt!`
+                : `The Jade Dragon Guardian held strong with ${bossHp} HP left. Regroup and challenge the boss again!`}
             </p>
             <div className="flex gap-2.5 pt-2">
               <button

@@ -376,6 +376,7 @@ export const HANZI_WRITER_CDN = 'https://cdn.jsdelivr.net/npm/hanzi-writer@3.5/d
 
 export const KNOWN_CHARACTER_INFO = {
   你: { pinyin: 'nǐ', meaning: 'you (singular)', radical: '亻 (Person, 2 strokes)' },
+  您: { pinyin: 'nín', meaning: 'you (polite)', radical: '心 (Heart, 4 strokes)' },
   好: { pinyin: 'hǎo', meaning: 'good / well / fine', radical: '女 (Woman, 3 strokes)' },
   谢: { pinyin: 'xiè', meaning: 'to thank / apologize', radical: '讠 (Speech, 2 strokes)' },
   再: { pinyin: 'zài', meaning: 'again / once more', radical: '冂 (Borders, 2 strokes)' },

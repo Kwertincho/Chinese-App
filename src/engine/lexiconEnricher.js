@@ -653,10 +653,33 @@ const CLAUSE_PUNCT_REGEX = /[，。！？、；：“”‘’,!?;:]/;
  * Derives basic English verb/noun inflections from a raw dictionary gloss
  * when explicit `enGloss` metadata is absent.
  */
+function extractTopLevelGlossSegment(raw = '') {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(' || ch === '（' || ch === '[') {
+      depth += 1;
+    } else if (ch === ')' || ch === '）' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+    } else if (depth === 0 && (ch === ';' || ch === '/')) {
+      const seg = str.slice(start, i).trim();
+      if (seg) return seg;
+      start = i + 1;
+    }
+  }
+  return str.slice(start).trim();
+}
+
 function inferEnGloss(pos, rawMeaning = '') {
-  const firstGloss = String(rawMeaning || '')
-    .split(/[;/]/)[0]
+  const topSegment = extractTopLevelGlossSegment(rawMeaning);
+  const firstGloss = topSegment
     .replace(/\([^)]*\)/g, '')
+    .replace(/（[^）]*）/g, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/[（(\[]+[^)）\]]*$/g, '')
     .trim();
   if (!firstGloss) return null;
 

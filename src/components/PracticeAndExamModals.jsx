@@ -32,6 +32,8 @@ import {
   computeSpeechSimilarity,
   buildSentenceBuilderPuzzle,
   buildClozeExerciseData,
+  selectPedagogicalDistractors,
+  extractPrimaryMeaning,
   buildClassifierExerciseData,
   buildDialogueQaExerciseData,
   getUnlockedClassifierItems,
@@ -88,6 +90,7 @@ export function ClozeExerciseCard({
   masteryLv = 0,
   masteryMap = {},
   courseWords,
+  distractorContext,
   lessonPool = UNIT_1_WORDS,
   seed = 0,
   nodeLevel = 0,
@@ -102,8 +105,8 @@ export function ClozeExerciseCard({
   onInspectOpenChange = null
 }) {
   const clozeData = useMemo(
-    () => buildClozeExerciseData(word, lessonPool, seed, nodeLevel),
-    [word, lessonPool, seed, nodeLevel]
+    () => buildClozeExerciseData(word, lessonPool, seed, nodeLevel, distractorContext),
+    [word, lessonPool, seed, nodeLevel, distractorContext]
   );
 
   // Anti-Spoiler Rule: Cloze tests contextual reading deduction.
@@ -1654,6 +1657,7 @@ export function HskMockExamModal({
 export function AdaptiveMixedSessionModal({
   sessionConfig,
   courseWords,
+  distractorContext,
   enrichedUnlockedWords,
   progress,
   wordNotes = {},
@@ -2179,43 +2183,17 @@ export function AdaptiveMixedSessionModal({
   }, []);
 
   const recognitionOptions = useMemo(() => {
-    const courseDistractors = [];
-    if (Array.isArray(courseWords) && courseWords.length > 0) {
-      courseWords.forEach((w) => {
-        if (
-          w &&
-          w.hanzi !== currentWord.hanzi &&
-          !courseDistractors.some((d) => d.hanzi === w.hanzi)
-        ) {
-          courseDistractors.push(w);
-        }
-      });
-    }
-    let rotatedCourse =
-      courseDistractors.length > 0
-        ? courseDistractors.map(
-            (_, i) => courseDistractors[(i + stepIdx * 3) % courseDistractors.length]
-          )
-        : [];
-    if (nodeLevel >= 1 && rotatedCourse.length > 1) {
-      rotatedCourse = [...rotatedCourse];
-      for (let i = rotatedCourse.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = rotatedCourse[i];
-        rotatedCourse[i] = rotatedCourse[j];
-        rotatedCourse[j] = tmp;
-      }
-    }
-    const fallbackPool = [...queue.map((q) => q.word), ...UNIT_1_WORDS];
-    const uniqueDistractors = [...rotatedCourse];
-    fallbackPool.forEach((w) => {
-      if (
-        w &&
-        w.hanzi !== currentWord.hanzi &&
-        !uniqueDistractors.some((d) => d.hanzi === w.hanzi)
-      ) {
-        uniqueDistractors.push(w);
-      }
+    const uniqueDistractors = selectPedagogicalDistractors(currentWord, 3, {
+      discoveredWords: distractorContext?.discoveredWords || [],
+      lessonWords: [
+        ...lessonWordPool,
+        ...(Array.isArray(distractorContext?.lessonWords) ? distractorContext.lessonWords : [])
+      ],
+      sameCourseWords: distractorContext?.sameCourseWords || [],
+      sameHskBandWords: distractorContext?.sameHskBandWords || [],
+      unlockedWords: distractorContext?.unlockedWords || enrichedUnlockedWords || [],
+      seed: stepIdx,
+      randomize: nodeLevel >= 1
     });
     const safeUnit1Distractors = UNIT_1_WORDS.filter((w) => w.hanzi !== currentWord.hanzi);
     while (uniqueDistractors.length < 3 && safeUnit1Distractors.length > 0) {
@@ -2279,7 +2257,16 @@ export function AdaptiveMixedSessionModal({
     }
     const shift = (stepIdx + (isReverseMeaningStep ? 1 : 0)) % rawOpts.length;
     return rawOpts.map((_, idx) => rawOpts[(idx + shift) % rawOpts.length]);
-  }, [courseWords, currentWord, isPinyinMeaningComboStep, isReverseMeaningStep, nodeLevel, queue, stepIdx]);
+  }, [
+    currentWord,
+    distractorContext,
+    enrichedUnlockedWords,
+    isPinyinMeaningComboStep,
+    isReverseMeaningStep,
+    lessonWordPool,
+    nodeLevel,
+    stepIdx
+  ]);
 
   // Reset step state ONLY when advancing to a new stepIdx
   useEffect(() => {
@@ -3561,7 +3548,7 @@ export function AdaptiveMixedSessionModal({
                 {masteryLv >= 7 ? 'Lv.7+ Strict Audio Dictation' : 'Audio Dictation Challenge'}
               </span>
               <span className="text-xs font-bold text-slate-300">
-                Meaning: <strong className="text-white">{(currentWord.meaning || currentWord.english).split(' / ')[0]}</strong>
+                Meaning: <strong className="text-white">{extractPrimaryMeaning(currentWord.meaning || currentWord.english)}</strong>
               </span>
             </div>
 
@@ -4015,6 +4002,7 @@ export function AdaptiveMixedSessionModal({
             masteryLv={masteryLv}
             masteryMap={progress?.mastery}
             courseWords={Array.isArray(courseWords) && courseWords.length > 0 ? courseWords : lessonWordPool}
+            distractorContext={distractorContext}
             lessonPool={lessonWordPool}
             seed={stepIdx}
             nodeLevel={nodeLevel}
@@ -4474,7 +4462,7 @@ export function BlitzMatchModal({
         pairId: item.pairId,
         word: item.word,
         pinyin: item.word.pinyin,
-        meaningShort: (item.word.meaning || item.word.english || '').split(/[;/]/)[0].trim()
+        meaningShort: extractPrimaryMeaning(item.word.meaning || item.word.english || '')
       }))
       .sort(() => Math.random() - 0.5);
 

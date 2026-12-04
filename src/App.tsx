@@ -1430,10 +1430,61 @@ export default function App() {
   const streakAtRisk = progress.lastStudyDate === yesterdayIso && rawStreak > 0;
   const effectiveStreak = studiedToday || streakAtRisk ? rawStreak : 0;
 
-  const discoveredWordsCount = useMemo(
-    () => allUniqueWordsArray.filter((w: any) => isWordDiscovered(w, progress)).length,
+  const discoveredWords = useMemo(
+    () => allUniqueWordsArray.filter((w: any) => isWordDiscovered(w, progress)),
     [allUniqueWordsArray, progress]
   );
+  const discoveredWordsCount = discoveredWords.length;
+
+  const activeCourseAllWords = useMemo(() => {
+    const map = new globalThis.Map<string, any>();
+    (activeCourse?.lessons || []).forEach((lesson: any) => {
+      (lesson.words || []).forEach((w: any, idx: number) => {
+        const norm = normalizeWordEntry(w, idx);
+        if (norm.hanzi && !map.has(norm.hanzi)) {
+          map.set(norm.hanzi, norm);
+        }
+      });
+    });
+    return Array.from(map.values());
+  }, [activeCourse]);
+
+  const sameHskBandWords = useMemo(() => {
+    const activeBand = getCourseHskBandNumber(activeCourse);
+    if (activeBand === null) return activeCourseAllWords;
+    const map = new globalThis.Map<string, any>();
+    courses.forEach((c: any) => {
+      if (getCourseHskBandNumber(c) !== activeBand) return;
+      (c.lessons || []).forEach((l: any) => {
+        (l.words || []).forEach((w: any, idx: number) => {
+          const norm = normalizeWordEntry(w, idx);
+          if (norm.hanzi && !map.has(norm.hanzi)) {
+            map.set(norm.hanzi, norm);
+          }
+        });
+      });
+    });
+    return Array.from(map.values());
+  }, [courses, activeCourse, activeCourseAllWords]);
+
+  const distractorContext = useMemo(() => {
+    const pastWords = collectPastLessonWords(activeCourse, activeLessonIndex, activeWords);
+    return {
+      lessonWords: [...activeWords, ...pastWords],
+      sameCourseWords: activeCourseAllWords,
+      sameHskBandWords,
+      discoveredWords,
+      unlockedWords
+    };
+  }, [
+    activeCourse,
+    activeLessonIndex,
+    activeWords,
+    activeCourseAllWords,
+    sameHskBandWords,
+    discoveredWords,
+    unlockedWords
+  ]);
 
   const srsDueCount = useMemo(() => {
     const nowMs = Date.now();
@@ -2836,6 +2887,7 @@ export default function App() {
           <BossChallengeModal
             words={activeModal.words || activeWords}
             courseWords={allUniqueWordsArray}
+            distractorContext={distractorContext}
             progress={progress}
             pastLessonWords={activeModal.pastLessonWords || []}
             nodeLevel={activeModal.nodeLevel || 0}
@@ -2873,6 +2925,7 @@ export default function App() {
           <AdaptiveMixedSessionModal
             sessionConfig={activeModal.sessionConfig}
             courseWords={allUniqueWordsArray}
+            distractorContext={distractorContext}
             enrichedUnlockedWords={activeModal.scopedUnlockedWords || enrichedUnlockedWords}
             progress={progress}
             wordNotes={progress.wordNotes}

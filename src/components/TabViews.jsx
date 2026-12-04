@@ -94,7 +94,8 @@ import {
   sortCourseLessonsNumerically,
   sortCoursesCanonically,
   isWordDiscovered,
-  rankWeakestDiscoveredWords
+  rankWeakestDiscoveredWords,
+  extractPrimaryMeaning
 } from '../utils/mandarinHelpers.js';
 import { getMasterLexiconMap } from '../engine/linguisticDataLoader.js';
 import {
@@ -825,7 +826,9 @@ export function ProgressionMapView({
               : 'bg-slate-950 text-slate-300 border-slate-700';
           const nextTrialNote =
             activeNodeLv === 0
-              ? 'Run 1 (0/3 → 1/3): Standard scaffolding • Unlocks next node'
+              ? activeStageObj.launchType === 'boss'
+                ? 'Run 1/3 • Guardian Trial: 6–8 Qs • 15s/turn • Unlocks next lesson'
+                : 'Run 1 (0/3 → 1/3): Standard scaffolding • Unlocks next node'
               : activeNodeLv === 1
               ? activeStageObj.launchType === 'flashcards'
                 ? 'Run 2 (1/3 → 2/3): Listening, Meaning & Reverse Hanzi Recall (+25% XP)'
@@ -834,19 +837,19 @@ export function ProgressionMapView({
                 : activeStageObj.launchType === 'writing'
                 ? 'Run 2 (1/3 → 2/3): Shuffled Word Order + Hidden Pinyin (+25% XP)'
                 : activeStageObj.launchType === 'boss'
-                ? 'Run 2 (1/3 → 2/3): Reverse Hanzi & Cloze Attacks + Past Review (+25% XP)'
+                ? 'Run 2/3 • Enraged Guardian: 8–10 Qs • 12s/turn • 90s cap (+25% XP)'
                 : 'Run 2 (1/3 → 2/3): Permuted Skills + Hidden Pinyin + Past Review (+25% XP)'
               : activeNodeLv === 2
               ? activeStageObj.launchType === 'flashcards'
                 ? 'Mastery Trial (2/3 → 3/3 MAX): Sentence Builder, Cloze & Listening (+50% XP)'
                 : activeStageObj.launchType === 'meaning_mc'
                 ? 'Mastery Trial (2/3 → 3/3 MAX): Reverse Hanzi + Cloze Context (+50% XP)'
-                : `Mastery Trial (2/3 → 3/3 MAX): Shuffled Production • No Pinyin Hints${
-                    activeStageObj.launchType === 'boss' ? ' • 12s Clock' : ''
-                  } (+50% XP)`
-              : `MAX Crown Trial: Shuffled Mastery Mix • Strict No-Pinyin${
-                  activeStageObj.launchType === 'boss' ? ' • 12s Clock' : ''
-                } (+50% XP)`;
+                : activeStageObj.launchType === 'boss'
+                ? 'Trial 3/3 • Jade Emperor: 10–12 Qs • 9s/turn • 75s cap • No Pinyin (+50% XP)'
+                : 'Mastery Trial (2/3 → 3/3 MAX): Shuffled Production • No Pinyin Hints (+50% XP)'
+              : activeStageObj.launchType === 'boss'
+              ? 'MAX Crown • Jade Emperor: 10–12 Qs • 9s/turn • 75s cap • No Pinyin (+50% XP)'
+              : 'MAX Crown Trial: Shuffled Mastery Mix • Strict No-Pinyin (+50% XP)';
 
           return (
             <div className="mt-2 rounded-2xl bg-slate-800/95 border border-slate-700 p-3.5 flex items-center justify-between gap-3">
@@ -950,7 +953,7 @@ export function ProgressionMapView({
                         {word.pinyin}
                       </div>
                       <ScrollingText
-                        text={(word.meaning || word.english).split(/[/;]/)[0]}
+                        text={extractPrimaryMeaning(word.meaning || word.english)}
                         className="font-clarity text-xs text-slate-300 mt-0.5"
                       />
                     </div>
@@ -3495,7 +3498,7 @@ export function LibraryView({
             charMap.set(ch, {
               char: ch,
               pinyinSyllables: [syllable],
-              meanings: [(word.meaning || word.english).split(/[;/]/)[0].trim()],
+              meanings: [extractPrimaryMeaning(word.meaning || word.english)],
               sourceWords: [word]
             });
           } else {
@@ -3503,7 +3506,7 @@ export function LibraryView({
             if (!existing.pinyinSyllables.includes(syllable)) {
               existing.pinyinSyllables.push(syllable);
             }
-            const shortMeaning = (word.meaning || word.english).split(/[;/]/)[0].trim();
+            const shortMeaning = extractPrimaryMeaning(word.meaning || word.english);
             if (!existing.meanings.includes(shortMeaning)) {
               existing.meanings.push(shortMeaning);
             }
@@ -3533,7 +3536,7 @@ export function LibraryView({
           word.pinyin;
         const shortMeaning =
           KNOWN_CHARACTER_INFO[ch]?.meaning ||
-          (word.meaning || word.english).split(/[;/]/)[0].trim();
+          extractPrimaryMeaning(word.meaning || word.english);
 
         if (!map.has(ch)) {
           map.set(ch, {
@@ -6052,7 +6055,7 @@ export function ProfileView({
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-clarity font-bold text-white truncate max-w-[215px] text-[14px]">
                     <span className="font-hanzi text-base">{word.hanzi}</span>{' '}
-                    <span className="text-rose-300 font-extrabold">({word.pinyin})</span> — {(word.meaning || word.english).split(/[/;]/)[0]}
+                    <span className="text-rose-300 font-extrabold">({word.pinyin})</span> — {extractPrimaryMeaning(word.meaning || word.english)}
                   </span>
                   <span className={`text-[10px] font-extrabold ${tierMeta.textClass}`}>
                     {tierMeta.tier} {lv >= 9 ? '★' : ''}
