@@ -140,8 +140,11 @@ export function StudyModesHub({
           desc: 'Audio-only recall & listening loop with screen wake lock.',
           icon: Headphones,
           iconBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40',
-          statusLabel: 'Audio Loop',
-          statusClass: 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40',
+          statusLabel: Number(discoveredWordsCount || 0) > 0 ? 'Audio Loop' : '0 Studied',
+          statusClass:
+            Number(discoveredWordsCount || 0) > 0
+              ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+              : 'bg-slate-800 text-slate-400 border-slate-700',
           actionLabel: 'Listen',
           onLaunch: () => onOpenShadowing?.()
         },
@@ -151,7 +154,7 @@ export function StudyModesHub({
           desc: 'Timed rapid-recognition speed sprint for reflex reading.',
           icon: Zap,
           iconBg: 'bg-yellow-500/20 text-yellow-300 border-yellow-400/40',
-          statusLabel: isBlitzUnlocked ? 'Ready' : `${unlockedWordsCount}/${blitzThreshold} Words`,
+          statusLabel: isBlitzUnlocked ? 'Ready' : `${unlockedWordsCount}/${blitzThreshold} Studied`,
           statusClass: isBlitzUnlocked
             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
             : 'bg-slate-800 text-slate-400 border-slate-700',
@@ -227,7 +230,7 @@ export function StudyModesHub({
           desc: 'Cloze, Tone & Sandhi Drill, 20-Pair Tone Drill (4×5 Matrix), Numbers & Time Lab, and HSK Mock Exam.',
           icon: Target,
           iconBg: 'bg-sky-500/20 text-sky-300 border-sky-400/40',
-          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Words`,
+          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Studied`,
           statusClass: isWorkbookReady
             ? 'bg-sky-500/20 text-sky-200 border-sky-400/40'
             : 'bg-slate-800 text-slate-400 border-slate-700',
@@ -240,7 +243,7 @@ export function StudyModesHub({
           desc: 'Blind disyllabic ear training with a persistent 4×5 tone-pair accuracy heatmap.',
           icon: LayoutGrid,
           iconBg: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
-          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Words`,
+          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Studied`,
           statusClass: isWorkbookReady
             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
             : 'bg-slate-800 text-slate-400 border-slate-700',
@@ -253,7 +256,7 @@ export function StudyModesHub({
         {
           id: 'phonetics_orthography',
           title: 'Phonetics Studio & Orthography',
-          desc: 'Pinyin/IPA matrix, Basic Strokes (笔画), Character Structures (合体字), Radicals & Stroke Rules.',
+          desc: 'Pinyin/IPA matrix, Tone Sandhi, Neutral Tone & Erhua Rules, Basic Strokes (笔画), Structures & Radicals.',
           icon: Volume2,
           iconBg: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40',
           statusLabel: 'Always Ready',

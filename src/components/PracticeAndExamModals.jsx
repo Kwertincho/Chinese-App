@@ -44,6 +44,7 @@ import {
   getUnlockedDialoguePairs,
   buildNumbersTimeChallenge,
   validateNumbersTimeTypedInput,
+  deriveWordTonePattern,
   buildToneSandhiOptions,
   extractDisyllabicTonePairWords,
   buildHskMockExamQuestions,
@@ -418,6 +419,7 @@ export function ClassifierExerciseCard({
 // ============================================================================
 export function DialogueQaExerciseCard({
   pair,
+  unlockedPairs = [],
   masteryLv = 0,
   masteryMap = {},
   courseWords,
@@ -435,8 +437,8 @@ export function DialogueQaExerciseCard({
   onInspectOpenChange = null
 }) {
   const dialogueData = useMemo(
-    () => buildDialogueQaExerciseData(pair, seed),
-    [pair, seed]
+    () => buildDialogueQaExerciseData(pair, seed, unlockedPairs),
+    [pair, seed, unlockedPairs]
   );
 
   // Anti-Spoiler Rule: Never auto-play audio or expose audio controls before answering.
@@ -892,13 +894,45 @@ export function ToneSandhiDrillModal({
 }) {
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const drillQueue = useMemo(() => {
-    const base = Array.isArray(words) && words.length > 0 ? words : UNIT_1_WORDS;
-    const expanded = [];
-    const targetLen = Math.max(base.length, 6);
-    for (let i = 0; i < targetLen; i++) {
-      expanded.push(normalizeWordEntry(base[i % base.length], i));
+    const rawList = Array.isArray(words) && words.length > 0 ? words : UNIT_1_WORDS;
+    const seenHanzi = new Set();
+    const uniqueWords = [];
+    for (let i = 0; i < rawList.length; i++) {
+      const norm = normalizeWordEntry(rawList[i], i);
+      if (norm.hanzi && !seenHanzi.has(norm.hanzi)) {
+        seenHanzi.add(norm.hanzi);
+        uniqueWords.push(norm);
+      }
     }
-    return expanded;
+    const shuffleInPlace = (arr) => {
+      const copy = [...arr];
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      return copy;
+    };
+    const priorityWords = [];
+    const standardWords = [];
+    for (let i = 0; i < uniqueWords.length; i++) {
+      const w = uniqueWords[i];
+      const pattern = deriveWordTonePattern(w);
+      if (!Array.isArray(pattern.tones) || pattern.tones.length < 1) {
+        continue;
+      }
+      if (pattern.isSandhi || pattern.tones.length >= 3) {
+        priorityWords.push(w);
+      } else {
+        standardWords.push(w);
+      }
+    }
+    const ordered = [...shuffleInPlace(priorityWords), ...shuffleInPlace(standardWords)];
+    const safeOrdered =
+      ordered.length > 0 ? ordered : UNIT_1_WORDS.map((w, idx) => normalizeWordEntry(w, idx));
+    const cap = Math.min(10, safeOrdered.length);
+    return safeOrdered.slice(0, cap);
   }, [words]);
 
   const [stepIdx, setStepIdx] = useState(0);
@@ -4101,6 +4135,7 @@ export function AdaptiveMixedSessionModal({
         {effectiveModality === 'dialogue_qa' && activeDialoguePair && (
           <DialogueQaExerciseCard
             pair={activeDialoguePair}
+            unlockedPairs={fallbackDialoguePairs}
             masteryLv={masteryLv}
             masteryMap={progress?.mastery}
             courseWords={
@@ -4442,12 +4477,14 @@ export function BlitzMatchModal({
 
   const fullPool = useMemo(() => {
     const map = new window.Map();
-    words.forEach((w) => {
+    (Array.isArray(words) ? words : []).forEach((w) => {
       if (w?.hanzi) map.set(w.hanzi, w);
     });
-    SUPPLEMENTAL_BLITZ_WORDS.forEach((w) => {
-      if (w?.hanzi && !map.has(w.hanzi)) map.set(w.hanzi, w);
-    });
+    if (map.size < 4) {
+      SUPPLEMENTAL_BLITZ_WORDS.forEach((w) => {
+        if (w?.hanzi && !map.has(w.hanzi)) map.set(w.hanzi, w);
+      });
+    }
     return Array.from(map.values());
   }, [words]);
 

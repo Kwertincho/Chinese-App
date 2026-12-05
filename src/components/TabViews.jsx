@@ -1000,7 +1000,7 @@ export function SmartReviewArenaView({
   customDecks,
   allUniqueWordsArray,
   unlockedWords,
-  unlockedWordsCount = 3,
+  unlockedWordsCount = 0,
   enrichedUnlockedWords,
   generativeReadiness,
   corpusStats,
@@ -1076,10 +1076,8 @@ export function SmartReviewArenaView({
   }, [activeCourse, activeLesson, activeWords, customDecks, progress.lessonProgress]);
 
   const effectiveUnlockedPool = useMemo(() => {
-    return Array.isArray(unlockedWords) && unlockedWords.length > 0
-      ? unlockedWords
-      : scannedPool;
-  }, [unlockedWords, scannedPool]);
+    return Array.isArray(unlockedWords) ? unlockedWords : [];
+  }, [unlockedWords]);
 
   const classifierStatus = useMemo(
     () => getClassifierDrillUnlockStatus(effectiveUnlockedPool),
@@ -1684,7 +1682,7 @@ export function SmartReviewArenaView({
     const status = card.customStatus ||
       generativeReadiness?.[card.modeKey] || {
         unlocked: false,
-        detailProgressText: `Unlock more vocabulary words (${unlockedWordsCount} unlocked).`
+        detailProgressText: `Study more vocabulary words (${unlockedWordsCount} studied).`
       };
     return {
       ...card,
@@ -1721,9 +1719,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'Tone & Sandhi Drill',
       subtitle: '3+3 → 2+3 & 不/一 Sandhi',
-      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
-      lockedToastTitle: 'Mode Locked (12+ Words Required)',
-      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or unlock more units!`,
+      lockedDetail: `Unlocks at 12 studied words — ${unlockedWordsCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 12 studied words — ${unlockedWordsCount}/12 studied. Complete lessons on the Map first!`,
       icon: Headphones,
       unlockedClass:
         'bg-gradient-to-br from-emerald-500/20 to-amber-500/20 hover:from-emerald-500/30 hover:to-amber-500/30 border-emerald-400/50',
@@ -1743,9 +1741,9 @@ export function SmartReviewArenaView({
         ).length;
         return tested > 0 ? `${tested}/20 Pairs Tracked • 2-Tap Ear` : '20 Tone Pairs • 4×5 Heatmap';
       })(),
-      lockedDetail: `Unlocks at 12 words — ${unlockedWordsCount}/12`,
-      lockedToastTitle: 'Mode Locked (12+ Words Required)',
-      lockedToastMsg: `Unlocks at 12 words — ${unlockedWordsCount}/12 unlocked. Complete Lesson 1 or unlock more units!`,
+      lockedDetail: `Unlocks at 12 studied words — ${unlockedWordsCount}/12`,
+      lockedToastTitle: 'Mode Locked (12+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 12 studied words — ${unlockedWordsCount}/12 studied. Complete lessons on the Map first!`,
       icon: LayoutGrid,
       unlockedClass:
         'bg-gradient-to-br from-sky-500/20 to-amber-500/20 hover:from-sky-500/30 hover:to-amber-500/30 border-sky-400/50',
@@ -1760,9 +1758,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'Measure Words',
       subtitle: `${classifierStatus.distinctClassifiersCount} classifiers • ${classifierStatus.items.length} phrases`,
-      lockedDetail: `Unlocks at 15+ words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 • ${classifierStatus.distinctClassifiersCount}/3)`,
+      lockedDetail: `Unlocks at 15+ studied words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 • ${classifierStatus.distinctClassifiersCount}/3)`,
       lockedToastTitle: 'Mode Locked (Measure Words • 量词)',
-      lockedToastMsg: `Unlocks at 15+ words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 words • ${classifierStatus.distinctClassifiersCount}/3 classifiers).`,
+      lockedToastMsg: `Unlocks at 15+ studied words & 3 classifiers (${classifierStatus.unlockedWordsCount}/15 studied • ${classifierStatus.distinctClassifiersCount}/3 classifiers).`,
       icon: Layers,
       unlockedClass:
         'bg-gradient-to-br from-teal-500/20 to-emerald-500/20 hover:from-teal-500/30 hover:to-emerald-500/30 border-teal-400/50',
@@ -1776,10 +1774,10 @@ export function SmartReviewArenaView({
       tag: '问答 • Mini-Dialogues',
       tagHanzi: true,
       title: 'Conversational Q&A',
-      subtitle: `${dialogueStatus.pairsCount} Q&A patterns unlocked`,
-      lockedDetail: `Unlocks at 20+ words & 4 patterns (${dialogueStatus.unlockedWordsCount}/20 • ${dialogueStatus.pairsCount}/4)`,
+      subtitle: `${dialogueStatus.pairsCount} Q&A patterns ready`,
+      lockedDetail: `Unlocks at 20+ studied words & 4 patterns (${dialogueStatus.unlockedWordsCount}/20 • ${dialogueStatus.pairsCount}/4)`,
       lockedToastTitle: 'Mode Locked (Conversational Q&A • 问答)',
-      lockedToastMsg: `Unlocks at 20+ words & 4 dialogue patterns (${dialogueStatus.unlockedWordsCount}/20 words • ${dialogueStatus.pairsCount}/4 patterns).`,
+      lockedToastMsg: `Unlocks at 20+ studied words & 4 dialogue patterns (${dialogueStatus.unlockedWordsCount}/20 studied • ${dialogueStatus.pairsCount}/4 patterns).`,
       icon: MessageSquare,
       unlockedClass:
         'bg-gradient-to-br from-fuchsia-500/20 to-rose-500/20 hover:from-fuchsia-500/30 hover:to-rose-500/30 border-fuchsia-400/50',
@@ -1810,9 +1808,9 @@ export function SmartReviewArenaView({
       tag: 'Arcade Mini-Game',
       title: '60s Blitz Match',
       subtitle: '4x4 Pairs • +2s / -2s',
-      lockedDetail: `Unlocks at 25 words — ${unlockedWordsCount}/25`,
-      lockedToastTitle: 'Mode Locked (25+ Words Required)',
-      lockedToastMsg: `Unlocks at 25 words — ${unlockedWordsCount}/25 unlocked (Lesson 2 done).`,
+      lockedDetail: `Unlocks at 25 studied words — ${unlockedWordsCount}/25`,
+      lockedToastTitle: 'Mode Locked (25+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 25 studied words — ${unlockedWordsCount}/25 studied. Complete more lessons on the Map!`,
       icon: Clock,
       unlockedClass:
         'bg-gradient-to-br from-amber-500/20 to-rose-500/20 hover:from-amber-500/30 hover:to-rose-500/30 border-amber-400/50',
@@ -1829,9 +1827,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'Numbers, Time & Prices Lab',
       subtitle: '0–999, Clock/Dates & RMB Prices (Listen + Read)',
-      lockedDetail: `Unlocks at 25+ words & 4 number/time chars (${numbersTimeStatus.unlockedWordsCount}/25 • ${numbersTimeStatus.matchedCoreCharsCount}/4)`,
+      lockedDetail: `Unlocks at 25+ studied words & 4 number/time chars (${numbersTimeStatus.unlockedWordsCount}/25 • ${numbersTimeStatus.matchedCoreCharsCount}/4)`,
       lockedToastTitle: 'Mode Locked (Numbers, Time & Prices • 数字与时间)',
-      lockedToastMsg: `Unlocks at 25+ words & number/time basics (${numbersTimeStatus.unlockedWordsCount}/25 words • ${numbersTimeStatus.matchedCoreCharsCount}/4 number/time chars).`,
+      lockedToastMsg: `Unlocks at 25+ studied words & number/time basics (${numbersTimeStatus.unlockedWordsCount}/25 studied • ${numbersTimeStatus.matchedCoreCharsCount}/4 number/time chars).`,
       icon: Clock,
       unlockedClass:
         'bg-gradient-to-r from-sky-600/25 via-cyan-600/20 to-emerald-500/25 hover:from-sky-600/35 hover:to-emerald-500/35 border-sky-400/70',
@@ -1848,9 +1846,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'HSK Mock Test (20 Questions)',
       subtitle: '10 Listening + 10 Reading/Cloze • 15m Timer • Pass: 12/20',
-      lockedDetail: `Unlocks at 40 words — ${unlockedWordsCount}/40 (Lesson 3 done)`,
-      lockedToastTitle: 'Mode Locked (40+ Words Required)',
-      lockedToastMsg: `Unlocks at 40 words — ${unlockedWordsCount}/40 unlocked (Lesson 3 done).`,
+      lockedDetail: `Unlocks at 40 studied words — ${unlockedWordsCount}/40`,
+      lockedToastTitle: 'Mode Locked (40+ Studied Words Required)',
+      lockedToastMsg: `Unlocks at 40 studied words — ${unlockedWordsCount}/40 studied. Complete more lessons on the Map!`,
       icon: Target,
       unlockedClass:
         'bg-gradient-to-r from-indigo-600/30 via-purple-600/30 to-amber-500/25 hover:from-indigo-600/40 hover:to-amber-500/35 border-amber-400/60',
@@ -2310,7 +2308,7 @@ export function SmartReviewArenaView({
                         triggerToast?.(
                           `Mode Locked (${card.title})`,
                           card.status.detailProgressText ||
-                            'Unlock more vocabulary words to activate this lab.'
+                            'Study more vocabulary words on the Map to activate this lab.'
                         );
                       }}
                       className="p-2.5 rounded-[2px] border border-slate-800 bg-slate-950/75 text-left flex flex-col justify-between opacity-80 hover:opacity-100 transition-opacity cursor-pointer"
@@ -2406,10 +2404,10 @@ export function SmartReviewArenaView({
             </div>
           )}
 
-          {/* Focused Single-Skill Drills (Always Available for Active Unit) */}
+          {/* Focused Single-Skill Drills (Strictly Studied Words) */}
           <div className="rounded-2xl bg-slate-800/60 border border-slate-700/80 p-3.5 space-y-2.5">
             <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
-              Focused Single-Skill Drills ({activeLesson?.title || 'Active Unit'})
+              Focused Single-Skill Drills (Studied Words)
             </h3>
             <div className="grid grid-cols-2 gap-2">
               <button

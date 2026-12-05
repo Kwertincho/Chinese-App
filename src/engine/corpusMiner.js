@@ -3,8 +3,6 @@
 // 100% Client-Side, $0 Cost, Offline-Ready (Zero External APIs)
 // ============================================================================
 
-const BASE_FUNCTION_WORDS_AT_10 = ['我', '你', '他', '她', '的', '了', '吗', '呢', '吧'];
-
 const HIGH_VALUE_CLOZE_PARTICLES = new Set([
   '了',
   '的',
@@ -829,13 +827,6 @@ function buildUnlockedTokenSet(unlockedWords = []) {
           ? entry.trim()
           : String(entry?.hanzi || entry?.simplified || '').trim();
       if (h) set.add(h);
-    }
-  }
-
-  // Add standard single-character pronouns/particles ONLY when at least 10 words are unlocked
-  if (set.size >= 10) {
-    for (let i = 0; i < BASE_FUNCTION_WORDS_AT_10.length; i++) {
-      set.add(BASE_FUNCTION_WORDS_AT_10[i]);
     }
   }
 

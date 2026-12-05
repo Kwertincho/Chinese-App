@@ -38,7 +38,25 @@ const OPEN_CLOZE_EQUIVALENTS = {
   一点儿: [{ hanzi: '一点', pinyin: 'yīdiǎn' }],
   一点: [{ hanzi: '一点儿', pinyin: 'yīdiǎnr' }],
   点: [{ hanzi: '点钟', pinyin: 'diǎn zhōng' }],
-  点钟: [{ hanzi: '点', pinyin: 'diǎn' }]
+  点钟: [{ hanzi: '点', pinyin: 'diǎn' }],
+  汉语: [{ hanzi: '中文', pinyin: 'zhōngwén' }],
+  中文: [{ hanzi: '汉语', pinyin: 'hànyǔ' }],
+  星期天: [{ hanzi: '星期日', pinyin: 'xīngqīrì' }],
+  星期日: [{ hanzi: '星期天', pinyin: 'xīngqītiān' }],
+  饭馆: [
+    { hanzi: '饭馆儿', pinyin: 'fànguǎnr' },
+    { hanzi: '饭店', pinyin: 'fàndiàn' }
+  ],
+  饭馆儿: [
+    { hanzi: '饭馆', pinyin: 'fànguǎn' },
+    { hanzi: '饭店', pinyin: 'fàndiàn' }
+  ],
+  饭店: [
+    { hanzi: '饭馆', pinyin: 'fànguǎn' },
+    { hanzi: '饭馆儿', pinyin: 'fànguǎnr' }
+  ],
+  聊天: [{ hanzi: '聊天儿', pinyin: 'liáotiānr' }],
+  聊天儿: [{ hanzi: '聊天', pinyin: 'liáotiān' }]
 };
 
 const PRIORITY_CLOZE_PARTICLES = new Set([

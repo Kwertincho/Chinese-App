@@ -96,20 +96,27 @@ function areSyllableListsPhonologicallyEquivalent(userSyls, targetSyls, targetHa
     // 3rd + 3rd -> 2nd + 3rd sandhi
     if (t.tone === 3 && nextTarget?.tone === 3 && u.tone === 2) continue;
 
-    // 不 (bu4 -> bu2 before 4th tone)
-    if (
-      (curChar === '不' || (!curChar && t.base === 'bu')) &&
-      t.tone === 4 &&
-      nextTarget?.tone === 4 &&
-      u.tone === 2
-    ) {
-      continue;
+    // 不 (bu4 <-> bu2 before 4th tone, symmetric for pre-sandhied textbook entries like 不但 bu2dan4)
+    if ((curChar === '不' || (!curChar && t.base === 'bu')) && nextTarget?.tone === 4) {
+      if ((t.tone === 4 && u.tone === 2) || (t.tone === 2 && u.tone === 4)) {
+        continue;
+      }
     }
 
-    // 一 (yi1 -> yi2 before 4th tone; yi1 -> yi4 before 1st/2nd/3rd tone)
-    if ((curChar === '一' || (!curChar && t.base === 'yi')) && t.tone === 1 && nextTarget) {
-      if (nextTarget.tone === 4 && u.tone === 2) continue;
-      if ([1, 2, 3].includes(nextTarget.tone) && u.tone === 4) continue;
+    // 一 (yi1 <-> yi2 before 4th tone; yi1 <-> yi4 before 1st/2nd/3rd tone, symmetric for pre-sandhied entries)
+    if ((curChar === '一' || (!curChar && t.base === 'yi')) && nextTarget) {
+      if (
+        nextTarget.tone === 4 &&
+        ((t.tone === 1 && u.tone === 2) || (t.tone === 2 && u.tone === 1))
+      ) {
+        continue;
+      }
+      if (
+        [1, 2, 3].includes(nextTarget.tone) &&
+        ((t.tone === 1 && u.tone === 4) || (t.tone === 4 && u.tone === 1))
+      ) {
+        continue;
+      }
     }
 
     // Neutral tone flexibility on neutral particles (de, ma, ne, le, ba, guo, zhe) or reduplicated 2nd syllables

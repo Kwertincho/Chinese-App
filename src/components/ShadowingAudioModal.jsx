@@ -30,7 +30,7 @@ const DECK_FILTERS = [
   { id: 'core', label: 'Core Priority' },
   { id: 'srs_due', label: 'SRS Due' },
   { id: 'lesson', label: 'Current Lesson' },
-  { id: 'all', label: 'All Unlocked' }
+  { id: 'all', label: 'All Studied' }
 ];
 
 const PAUSE_OPTIONS = [
@@ -261,19 +261,16 @@ export function ShadowingAudioModal({
       })
     );
 
+    const seenLessonHanzi = new Set();
     const lessonList = sortByPriorityDesc(
       safeLessonWords
-        .filter((w) => w && w.hanzi)
-        .map((w, idx) => {
-          const matched = enrichedByHanzi.get(String(w.hanzi).trim());
-          if (matched) return matched;
-          const norm = normalizeWordEntry(w, idx);
-          return {
-            ...norm,
-            priorityTier: w.priorityTier || 'standard',
-            priorityWeight: typeof w.priorityWeight === 'number' ? w.priorityWeight : 1.0
-          };
+        .filter((w) => {
+          const h = String(w?.hanzi || '').trim();
+          if (!h || seenLessonHanzi.has(h) || !enrichedByHanzi.has(h)) return false;
+          seenLessonHanzi.add(h);
+          return true;
         })
+        .map((w) => enrichedByHanzi.get(String(w.hanzi).trim()))
     );
 
     return {

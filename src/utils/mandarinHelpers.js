@@ -46,12 +46,97 @@ function splitPinyinVariants(pinyin = '') {
     .filter(Boolean);
 }
 
+export const CJK_SINGLE_CHAR_REGEX = /^[\u4e00-\u9fff]$/;
+
+/**
+ * Extracts strictly single CJK ideographs (/^[\u4e00-\u9fff]$/) for HanziWriter
+ * writing queues and syllable alignment so alphanumeric entries like "3D打印机"
+ * or "AI小语" yield ['打', '印', '机'] and ['小', '语'] without non-CJK characters.
+ */
+export function extractWritableCjkChars(wordOrText) {
+  if (!wordOrText) return [];
+  if (typeof wordOrText === 'string') {
+    return Array.from(wordOrText.trim()).filter((ch) => CJK_SINGLE_CHAR_REGEX.test(ch));
+  }
+  if (Array.isArray(wordOrText.chars) && wordOrText.chars.length > 0) {
+    const filtered = wordOrText.chars
+      .map((c) => String(c || '').trim())
+      .filter((c) => CJK_SINGLE_CHAR_REGEX.test(c));
+    if (filtered.length > 0) return filtered;
+  }
+  const rawHanzi = String(wordOrText.hanzi || wordOrText.simplified || '').trim();
+  return Array.from(rawHanzi).filter((ch) => CJK_SINGLE_CHAR_REGEX.test(ch));
+}
+
+function escapeRegExpLiteral(str = '') {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Strips standalone non-CJK alphanumeric tokens from the primary Pinyin variant
+ * ONLY when those ASCII tokens appear verbatim in hanziStr (e.g. "3D打印机",
+ * "AI眼镜", "T恤", "AA制"), plus any standalone digit-led tokens. Capitalized
+ * Pinyin proper nouns (e.g. "Běijīng", "Zhōngguó") are never touched.
+ */
+export function stripEmbeddedNonCjkTokens(pinyinStr = '', hanziStr = '') {
+  let cleaned = String(pinyinStr || '').split('/')[0].trim();
+  if (!cleaned) return '';
+
+  const embeddedAsciiTokens = String(hanziStr || '').match(/[A-Za-z0-9]+/g) || [];
+  const seenLower = new Set();
+
+  for (const rawSeq of embeddedAsciiTokens) {
+    const lowerSeq = rawSeq.toLowerCase();
+    if (!lowerSeq || seenLower.has(lowerSeq)) continue;
+    seenLower.add(lowerSeq);
+
+    const escaped = escapeRegExpLiteral(rawSeq);
+    const tokenRegex = new RegExp(`(?:^|[\\s'’-])${escaped}(?=$|[\\s'’-])`, 'gi');
+    cleaned = cleaned.replace(tokenRegex, ' ');
+  }
+
+  // Extra safeguard: strip any standalone digit-led token (e.g. "3D", "5G", "2024")
+  cleaned = cleaned.replace(/(?:^|[\s'’-])\d+[a-z]*(?=$|[\s'’-])/gi, ' ');
+
+  return cleaned
+    .replace(/^[\s'’-]+|[\s'’-]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Safely extracts Mandarin tone (1..5) from a single segmented Pinyin token.
+ * Checks tone diacritics first (handling mixed inputs like "bùrú shuo1"),
+ * then checks ONLY for a trailing tone digit (optionally followed by erhua 'r').
+ */
+export function extractToneFromSyllableToken(tok = '') {
+  const s = String(tok || '').trim();
+  if (!s) return 5;
+
+  for (const ch of s) {
+    const lower = ch.toLowerCase();
+    if (TONE_VOWEL_MAP[lower] && TONE_VOWEL_MAP[lower].tone !== 5) {
+      return TONE_VOWEL_MAP[lower].tone;
+    }
+  }
+
+  const m = s.match(/([0-5])r?$/i);
+  if (m) {
+    return m[1] === '0' ? 5 : Number(m[1]);
+  }
+
+  return 5;
+}
+
 export function segmentMandarinPinyin(pinyin = '') {
   // For slash-separated variants (e.g. "shéi / shuí", "biān / bian"), segment the primary variant before '/'
-  const primaryVariant = String(pinyin || '').split('/')[0];
-  const rawChunks = primaryVariant
+  // Collapse standalone spaced erhua tokens (e.g. "yi1 dian3 r5" -> "yi1 dian3r", "yī diǎn r" -> "yī diǎnr")
+  const primaryVariant = String(pinyin || '')
+    .split('/')[0]
     .trim()
     .replace(/u:/gi, 'ü')
+    .replace(/\s+r([0-5])?\b/gi, 'r');
+  const rawChunks = primaryVariant
     .split(/[\s'’-]+/)
     .filter(Boolean);
 
@@ -124,13 +209,24 @@ export function segmentMandarinPinyin(pinyin = '') {
         syllables.push(remainingOrig.slice(0, sylLen));
         pos += sylLen;
       } else {
-        // Fallback if non-standard character sequence is encountered
+        // Fallback if non-standard character sequence is encountered — skip tokens with no Mandarin vowel or starting with a digit
         const fallbackMatch = remainingBase.match(MANDARIN_SYLLABLE_REGEX);
         if (fallbackMatch && fallbackMatch[0].length > 0) {
-          syllables.push(remainingOrig.slice(0, fallbackMatch[0].length));
+          const candidate = remainingOrig.slice(0, fallbackMatch[0].length);
+          if (
+            !/^\d/.test(candidate) &&
+            /[aoeiuüāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/i.test(candidate)
+          ) {
+            syllables.push(candidate);
+          }
           pos += fallbackMatch[0].length;
         } else {
-          syllables.push(remainingOrig);
+          if (
+            !/^\d/.test(remainingOrig) &&
+            /[aoeiuüāáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ]/i.test(remainingOrig)
+          ) {
+            syllables.push(remainingOrig);
+          }
           break;
         }
       }
@@ -146,76 +242,27 @@ export function convertPinyinToNumeric(pinyin = '') {
   return tokens
     .map((rawTok) => {
       const tok = rawTok.toLowerCase().replace(/u:/g, 'ü').replace(/v/g, 'ü');
-      const digitMatch = tok.match(/([0-5])/);
-      if (digitMatch) {
-        const toneNum = digitMatch[1] === '0' ? '5' : digitMatch[1];
-        const basePart = tok
-          .replace(/[0-5]/g, '')
-          .split('')
-          .map((ch) => (TONE_VOWEL_MAP[ch] ? TONE_VOWEL_MAP[ch].base : ch))
-          .join('');
-        return `${basePart}${toneNum}`;
-      }
-      let detectedTone = 5;
-      const baseChars = tok.split('').map((ch) => {
-        if (TONE_VOWEL_MAP[ch]) {
-          if (TONE_VOWEL_MAP[ch].tone !== 5) {
-            detectedTone = TONE_VOWEL_MAP[ch].tone;
-          }
-          return TONE_VOWEL_MAP[ch].base;
-        }
-        return ch;
-      });
-      return `${baseChars.join('')}${detectedTone}`;
+      const toneNum = extractToneFromSyllableToken(tok);
+      const basePart = tok
+        .replace(/([0-5])(r?)$/i, '$2')
+        .split('')
+        .map((ch) => (TONE_VOWEL_MAP[ch] ? TONE_VOWEL_MAP[ch].base : ch))
+        .join('');
+      return `${basePart}${toneNum}`;
     })
     .join(' ');
 }
 
 export function parsePinyinSyllablesWithTones(pinyin = '', hanzi = '') {
-  const tokens = segmentMandarinPinyin(pinyin);
+  const cleanedPinyin = stripEmbeddedNonCjkTokens(pinyin, hanzi);
+  const tokens = segmentMandarinPinyin(cleanedPinyin);
+  const cjkChars = extractWritableCjkChars(hanzi);
 
-  return tokens.map((syl, idx) => {
-    let tone = 5;
-    for (const ch of syl) {
-      const lower = ch.toLowerCase();
-      if (TONE_VOWEL_MAP[lower] && TONE_VOWEL_MAP[lower].tone !== 5) {
-        tone = TONE_VOWEL_MAP[lower].tone;
-        break;
-      }
-    }
-    const numMatch = syl.match(/([0-5])/);
-    if (numMatch) {
-      const parsedNum = Number(numMatch[1]);
-      tone = parsedNum === 0 ? 5 : parsedNum;
-    }
-    return {
-      syllable: syl,
-      tone,
-      char: hanzi[idx] || ''
-    };
-  });
-}
-
-export const CJK_SINGLE_CHAR_REGEX = /^[\u4e00-\u9fff]$/;
-
-/**
- * Extracts strictly single CJK ideographs (/^[\u4e00-\u9fff]$/) for HanziWriter
- * writing queues so alphanumeric entries like "3D打印机" or "AI小语" yield
- * ['打', '印', '机'] and ['小', '语'] without passing non-CJK characters.
- */
-export function extractWritableCjkChars(wordOrText) {
-  if (!wordOrText) return [];
-  if (typeof wordOrText === 'string') {
-    return Array.from(wordOrText.trim()).filter((ch) => CJK_SINGLE_CHAR_REGEX.test(ch));
-  }
-  if (Array.isArray(wordOrText.chars) && wordOrText.chars.length > 0) {
-    const filtered = wordOrText.chars
-      .map((c) => String(c || '').trim())
-      .filter((c) => CJK_SINGLE_CHAR_REGEX.test(c));
-    if (filtered.length > 0) return filtered;
-  }
-  const rawHanzi = String(wordOrText.hanzi || wordOrText.simplified || '').trim();
-  return Array.from(rawHanzi).filter((ch) => CJK_SINGLE_CHAR_REGEX.test(ch));
+  return tokens.map((syl, idx) => ({
+    syllable: syl,
+    tone: extractToneFromSyllableToken(syl),
+    char: cjkChars[idx] || ''
+  }));
 }
 
 export const COURSE_HSK_FILTER_PILLS = [
@@ -546,33 +593,44 @@ function isPhonologicallyEquivalentPinyin(userSyls, targetSyls, hanziChars = [])
   const allowedTonesAtPos = targetSyls.map((s, idx) => {
     const set = new Set([s.tone]);
     const ch = hanziChars[idx];
+    const prevCh = idx > 0 ? hanziChars[idx - 1] : '';
+    const nextCh = idx < n - 1 ? hanziChars[idx + 1] : '';
+    const nextTone = idx < n - 1 ? targetSyls[idx + 1]?.tone : null;
 
-    // Neutral-tone / final-syllable / reduplication flexibility
+    // Neutral-tone / reduplication flexibility on the final syllable of multi-syllable words
     if (idx === n - 1 && n >= 2) {
-      set.add(5); // Always allow neutral tone (5 / 0 / unmarked) on the final syllable of multi-syllable words
       if (targetSyls[idx].base === targetSyls[idx - 1].base) {
         // Reduplicated word (e.g. 谢谢 xie4xie4 / xie4xie5, 妈妈 ma1ma1 / ma1ma5)
+        set.add(5);
         set.add(targetSyls[idx - 1].tone);
       }
-      if (ch && CITATION_TONE_BY_CHAR[ch]) {
+      if (s.tone === 5 && ch && CITATION_TONE_BY_CHAR[ch]) {
         set.add(CITATION_TONE_BY_CHAR[ch]);
       }
     }
 
-    // 不 (bù) sandhi flexibility: check character identity first (fallback to base only when hanzi is empty)
-    if (ch === '不' || (hanziChars.length === 0 && s.base === 'bu')) {
+    // 不 (bù) context-aware sandhi: allow 2 ONLY before Tone 4 (never before 1/2/3 or when neutral)
+    if ((ch === '不' || (hanziChars.length === 0 && s.base === 'bu')) && s.tone !== 5) {
       set.add(4);
-      set.add(2);
+      if (nextTone === 4) {
+        set.add(2);
+      }
     }
 
-    // 一 (yī) sandhi flexibility: check character identity first (fallback to base only when hanzi is empty)
+    // 一 (yī) context-aware sandhi: allow 2 ONLY before Tone 4, allow 4 ONLY before Tones 1/2/3
+    // Exclude ordinal 第一 and calendar/date compounds (一月, 一号, 一日)
+    const isExemptDateOrOrdinalYi =
+      ch === '一' && (prevCh === '第' || nextCh === '月' || nextCh === '号' || nextCh === '日');
     if (
-      (ch === '一' && hanziChars[idx - 1] !== '第') ||
-      (hanziChars.length === 0 && s.base === 'yi')
+      ((ch === '一' && !isExemptDateOrOrdinalYi) || (hanziChars.length === 0 && s.base === 'yi')) &&
+      s.tone !== 5
     ) {
       set.add(1);
-      set.add(2);
-      set.add(4);
+      if (nextTone === 4) {
+        set.add(2);
+      } else if (nextTone === 1 || nextTone === 2 || nextTone === 3) {
+        set.add(4);
+      }
     }
 
     return set;
@@ -743,41 +801,79 @@ export function computeSpeechSimilarity(transcript = '', targetWord = UNIT_1_WOR
   }
 
   const targetChars = Array.from(cleanTarget);
-  const homophonePool = new Set([...targetChars, ...(targetWord.homophones || [])]);
+  const spokenChars = Array.from(cleanTranscript);
+  const remainingSpoken = [...spokenChars];
+  const unmatchedTargetChars = [];
   let exactHits = 0;
-  let homophoneHits = 0;
 
-  targetChars.forEach((ch) => {
-    if (cleanTranscript.includes(ch)) {
+  for (let i = 0; i < targetChars.length; i++) {
+    const ch = targetChars[i];
+    const hitIdx = remainingSpoken.indexOf(ch);
+    if (hitIdx !== -1) {
       exactHits += 1;
+      remainingSpoken.splice(hitIdx, 1);
+    } else {
+      unmatchedTargetChars.push(ch);
     }
-  });
-
-  Array.from(cleanTranscript).forEach((spokenCh) => {
-    if (homophonePool.has(spokenCh)) {
-      homophoneHits += 1;
-    }
-  });
-
-  if (exactHits > 0) {
-    const ratio = Math.min(95, Math.round((exactHits / targetChars.length) * 90) + 10);
-    return {
-      score: ratio,
-      matchedText: cleanTranscript,
-      feedback: `Good pronunciation! Matched ${exactHits}/${targetChars.length} character(s) of ${targetWord.hanzi}.`
-    };
   }
 
-  if (homophoneHits > 0) {
+  // Match homophones at 0.7 weight per unmatched target character position (never double-counting)
+  const rawHomophones = Array.isArray(targetWord.homophones) ? targetWord.homophones : [];
+  const homophoneChars = new Set();
+  rawHomophones.forEach((entry) => {
+    Array.from(String(entry || '').replace(/[\s\p{P}]/gu, '')).forEach((c) => {
+      if (c) homophoneChars.add(c);
+    });
+  });
+
+  let homophoneHits = 0;
+  if (unmatchedTargetChars.length > 0 && homophoneChars.size > 0) {
+    if (rawHomophones.some((h) => String(h || '').replace(/[\s\p{P}]/gu, '') === cleanTranscript)) {
+      homophoneHits = unmatchedTargetChars.length;
+    } else {
+      for (let i = 0; i < remainingSpoken.length && homophoneHits < unmatchedTargetChars.length; i++) {
+        if (homophoneChars.has(remainingSpoken[i])) {
+          homophoneHits += 1;
+        }
+      }
+    }
+  }
+
+  const effectiveHits = exactHits + homophoneHits * 0.7;
+  const targetLen = Math.max(1, targetChars.length);
+  const denomLen = Math.max(targetLen, spokenChars.length);
+  const recall = effectiveHits / targetLen;
+  const precision = effectiveHits / denomLen;
+  let score =
+    precision + recall > 0
+      ? Math.round(((2 * precision * recall) / (precision + recall)) * 100)
+      : 0;
+
+  // Prevent a single-character partial hit on a 2+ character word (e.g. 学校 or 高 for 学生/高兴)
+  // from sneaking past the 50% passing threshold without matching the remaining character or a homophone.
+  if (
+    targetChars.length >= 2 &&
+    exactHits + homophoneHits < targetChars.length &&
+    effectiveHits <= targetChars.length * 0.5
+  ) {
+    score = Math.min(45, score);
+  }
+
+  score = Math.max(0, Math.min(95, score));
+
+  if (score >= 50) {
     return {
-      score: 75,
+      score,
       matchedText: cleanTranscript,
-      feedback: `Close syllable match ("${cleanTranscript}")! Watch the tone contour on ${targetWord.pinyin}.`
+      feedback:
+        homophoneHits > 0 && exactHits < targetChars.length
+          ? `Close pronunciation ("${cleanTranscript}")! Watch the tones on ${targetWord.pinyin}.`
+          : `Good pronunciation! Matched ${exactHits}/${targetChars.length} character(s) of ${targetWord.hanzi}.`
     };
   }
 
   return {
-    score: 25,
+    score,
     matchedText: cleanTranscript,
     feedback: `Heard "${cleanTranscript}". Listen to ${targetWord.hanzi} (${targetWord.pinyin}) and try again!`
   };
@@ -967,8 +1063,31 @@ export function selectPedagogicalDistractors(
   collectFromTier(sameCourseWords, 1);
   collectFromTier(sameHskBandWords, 2);
 
-  // Tier 3 (Safe Fallback): unlockedWords, then FALLBACK_CLOZE_DISTRACTORS / UNIT_1_WORDS
+  // Tier 3 (Safe Fallback): unlockedWords
   collectFromTier(unlockedWords, 3);
+
+  // Relax primaryMeaning collision across caller's own pools before ever touching global fallbacks
+  // so FALLBACK_CLOZE_DISTRACTORS / UNIT_1_WORDS are never injected when >= 4 unique caller words exist.
+  if (picked.length < safeCount) {
+    const callerPools = [
+      ...(Array.isArray(discoveredInBand) ? discoveredInBand : []),
+      ...(Array.isArray(lessonWords) ? lessonWords : []),
+      ...(Array.isArray(sameCourseWords) ? sameCourseWords : []),
+      ...(Array.isArray(sameHskBandWords) ? sameHskBandWords : []),
+      ...(Array.isArray(unlockedWords) ? unlockedWords : [])
+    ];
+    for (let i = 0; i < callerPools.length && picked.length < safeCount; i++) {
+      const raw = callerPools[i];
+      if (!raw) continue;
+      const cand = normalizeWordEntry(raw, i);
+      const h = String(cand?.hanzi || '').trim();
+      if (!h || usedHanzi.has(h)) continue;
+      usedHanzi.add(h);
+      picked.push(cand);
+    }
+  }
+
+  // Last-resort fallback ONLY when fewer than 4 unique words exist in the caller's pool
   if (picked.length < safeCount) {
     collectFromTier(FALLBACK_CLOZE_DISTRACTORS, 4);
   }
@@ -1511,23 +1630,36 @@ export function formatToneName(t) {
 
 export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
   const norm = normalizeWordEntry(word);
-  const numSource = String(norm.pinyinNum || convertPinyinToNumeric(norm.pinyin)).trim();
-  const tokens = segmentMandarinPinyin(numSource);
+  const cleanPinyin = stripEmbeddedNonCjkTokens(norm.pinyin || '', norm.hanzi || '');
+  const cleanPinyinNum = stripEmbeddedNonCjkTokens(norm.pinyinNum || '', norm.hanzi || '');
 
-  let tones = tokens.map((tok) => {
-    const m = tok.match(/[0-5]/);
-    if (!m) return 5;
-    const parsed = Number(m[0]);
-    return parsed === 0 ? 5 : parsed;
-  });
+  const hasExplicitTone = (str = '') => {
+    const s = String(str || '').trim();
+    if (!s) return false;
+    for (const ch of s) {
+      const lower = ch.toLowerCase();
+      if (TONE_VOWEL_MAP[lower] && TONE_VOWEL_MAP[lower].tone !== 5) {
+        return true;
+      }
+    }
+    return segmentMandarinPinyin(s).some((tok) => /([1-5])r?$/i.test(tok));
+  };
 
-  if (tones.length === 0) {
-    const parsed = parsePinyinSyllablesWithTones(norm.pinyin, norm.hanzi);
-    tones = parsed.map((s) => s.tone || 5);
-  }
+  const pinyinHasCjk = /[\u4e00-\u9fff]/.test(cleanPinyin);
+  const useDisplayPinyin =
+    Boolean(cleanPinyin) &&
+    !pinyinHasCjk &&
+    (hasExplicitTone(cleanPinyin) || !hasExplicitTone(cleanPinyinNum));
 
-  const syllables = parsePinyinSyllablesWithTones(norm.pinyin, norm.hanzi);
-  const rawHanziChars = Array.from(String(norm.hanzi || '').replace(/[\s\p{P}]/gu, ''));
+  const chosenSource = useDisplayPinyin
+    ? cleanPinyin
+    : cleanPinyinNum || (!pinyinHasCjk ? cleanPinyin : '');
+
+  const tokens = segmentMandarinPinyin(chosenSource);
+  const tones = tokens.map((tok) => extractToneFromSyllableToken(tok));
+
+  const syllables = parsePinyinSyllablesWithTones(chosenSource, norm.hanzi);
+  const rawHanziChars = extractWritableCjkChars(norm.hanzi);
   // Align erhua trailing 儿 so hanziChars aligns with syllable indices (e.g. 一点儿 -> ['一', '点'])
   const alignedHanziChars =
     rawHanziChars.length > tones.length && rawHanziChars[rawHanziChars.length - 1] === '儿'
@@ -1540,29 +1672,55 @@ export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
   let hasYiTo2Sandhi = false;
   let hasYiTo4Sandhi = false;
   let yiNextToneFor4 = null;
+  let hasMiddleNeutralBu = false;
 
   const spokenTones = [...tones];
+  const citationTones = [...tones];
+  const cleanHanziStr = alignedHanziChars.join('');
+
+  for (let i = 0; i < tones.length; i++) {
+    const ch = alignedHanziChars[i] || '';
+    const cleanSyl = stripToneMarks(syllables[i]?.syllable || tokens[i] || '');
+    const isBuChar = hasHanzi ? ch === '不' : cleanSyl === 'bu';
+    if (tones.length >= 3 && i > 0 && i < tones.length - 1 && isBuChar && tones[i] === 5) {
+      hasMiddleNeutralBu = true;
+    }
+  }
 
   for (let i = 0; i < tones.length - 1; i++) {
     const ch = alignedHanziChars[i] || '';
     const prevCh = alignedHanziChars[i - 1] || '';
+    const nextCh = alignedHanziChars[i + 1] || '';
     const cleanSyl = stripToneMarks(syllables[i]?.syllable || tokens[i] || '');
     const nextTone = tones[i + 1];
 
     const isBuChar = hasHanzi ? ch === '不' : cleanSyl === 'bu';
-    // Ordinal 第一 does not undergo 一 tone sandhi
-    const isYiChar = hasHanzi ? ch === '一' && prevCh !== '第' : cleanSyl === 'yi';
+    // Exclude ordinal 第一 and calendar/date compounds (一月, 一号, 一日, 星期一) from 一 tone sandhi
+    const isExemptDateOrOrdinalYi =
+      ch === '一' &&
+      (prevCh === '第' ||
+        nextCh === '月' ||
+        nextCh === '号' ||
+        nextCh === '日' ||
+        cleanHanziStr === '星期一' ||
+        cleanHanziStr.endsWith('星期一'));
+    const isYiChar = hasHanzi
+      ? ch === '一' && !isExemptDateOrOrdinalYi
+      : cleanSyl === 'yi';
 
-    if (isBuChar && nextTone === 4) {
+    if (isBuChar && tones[i] !== 5 && nextTone === 4) {
       hasBuSandhi = true;
       spokenTones[i] = 2;
-    } else if (isYiChar && nextTone === 4) {
+      citationTones[i] = 4;
+    } else if (isYiChar && tones[i] !== 5 && nextTone === 4) {
       hasYiTo2Sandhi = true;
       spokenTones[i] = 2;
-    } else if (isYiChar && (nextTone === 1 || nextTone === 2 || nextTone === 3)) {
+      citationTones[i] = 1;
+    } else if (isYiChar && tones[i] !== 5 && (nextTone === 1 || nextTone === 2 || nextTone === 3)) {
       hasYiTo4Sandhi = true;
       yiNextToneFor4 = nextTone;
       spokenTones[i] = 4;
+      citationTones[i] = 1;
     } else if (tones[i] === 3 && nextTone === 3) {
       has33Sandhi = true;
       spokenTones[i] = 2;
@@ -1577,7 +1735,7 @@ export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
     label = '2nd + 3rd (Sandhi from 3+3)';
     detailNote = '3rd + 3rd tone sandhi: first syllable rises like a 2nd tone (3+3 → 2+3).';
   } else if (has33Sandhi) {
-    label = `${spokenLabelBase} (Sandhi from ${tones.join('+')})`;
+    label = `${spokenLabelBase} (Sandhi from ${citationTones.join('+')})`;
     detailNote = 'Consecutive 3rd tones trigger 3+3 → 2+3 tone sandhi.';
   } else if (hasBuSandhi) {
     label = `${spokenLabelBase} (不 Sandhi: 4+4 → 2+4)`;
@@ -1588,13 +1746,18 @@ export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
   } else if (hasYiTo4Sandhi) {
     label = `${spokenLabelBase} (一 Sandhi: 1+${yiNextToneFor4} → 4+${yiNextToneFor4})`;
     detailNote = '一 (yī) shifts to 4th tone (yì) before a 1st-, 2nd-, or 3rd-tone syllable.';
+  } else if (hasMiddleNeutralBu) {
+    label = tones.map(formatToneName).join(' + ');
+    detailNote =
+      'In potential complements (V + 不 + C like 对不起) and A-not-A forms, 不 (bu) is pronounced in the neutral tone.';
   } else {
     label = tones.map(formatToneName).join(' + ');
-    detailNote = `Standard citation tones (${norm.pinyinNum || norm.pinyin}) with no sandhi shift.`;
+    detailNote = `Standard citation tones (${chosenSource || norm.pinyin || norm.pinyinNum}) with no sandhi shift.`;
   }
 
   return {
     tones,
+    citationTones,
     spokenTones,
     label,
     detailNote,
@@ -1617,13 +1780,17 @@ export function extractDisyllabicTonePairWords(wordsPool = []) {
     if (!raw || typeof raw !== 'object') continue;
     const norm = normalizeWordEntry(raw, i);
     const hanzi = String(norm.hanzi || '').trim();
-    const chars = Array.from(hanzi);
-    if (chars.length !== 2) continue;
-    if (!chars.every((ch) => /^[\u4e00-\u9fff]$/.test(ch))) continue;
+    const nonWsChars = Array.from(hanzi).filter((ch) => !/\s/.test(ch));
+    if (nonWsChars.length !== 2) continue;
+    if (!nonWsChars.every((ch) => CJK_SINGLE_CHAR_REGEX.test(ch))) continue;
     if (seenHanzi.has(hanzi)) continue;
 
     const pattern = deriveWordTonePattern(norm);
-    const tones = Array.isArray(pattern?.tones) ? pattern.tones : [];
+    const tones = Array.isArray(pattern?.citationTones)
+      ? pattern.citationTones
+      : Array.isArray(pattern?.tones)
+      ? pattern.tones
+      : [];
     const spokenTones = Array.isArray(pattern?.spokenTones) ? pattern.spokenTones : tones;
     if (tones.length !== 2) continue;
 
@@ -1653,17 +1820,24 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
   const correctPattern = deriveWordTonePattern(word);
   const syllableCount = Math.max(1, correctPattern.tones.length);
   const baseTones = correctPattern.tones.length > 0 ? correctPattern.tones : [1];
+  const citationTones =
+    Array.isArray(correctPattern.citationTones) && correctPattern.citationTones.length > 0
+      ? correctPattern.citationTones
+      : baseTones;
+  const spokenPlainLabel = (correctPattern.spokenTones || baseTones).map(formatToneName).join(' + ');
   const candidateLabels = [];
 
   const addCandidate = (lbl) => {
-    if (lbl && lbl !== correctPattern.label && !candidateLabels.includes(lbl)) {
-      candidateLabels.push(lbl);
-    }
+    if (!lbl || lbl === correctPattern.label || candidateLabels.includes(lbl)) return;
+    // When the correct answer is a sandhi pattern (e.g. "2nd + 4th (不 Sandhi: 4+4 → 2+4)"),
+    // never add the bare spoken tone string ("2nd + 4th") as a confusing duplicate distractor.
+    if (correctPattern.isSandhi && lbl === spokenPlainLabel) return;
+    candidateLabels.push(lbl);
   };
 
-  // If the correct answer uses tone sandhi, include its un-sandhied citation tones as a strong distractor of identical length
+  // If the correct answer uses tone sandhi, include its true un-sandhied citation tones as a strong distractor
   if (correctPattern.isSandhi) {
-    addCandidate(baseTones.map(formatToneName).join(' + '));
+    addCandidate(citationTones.map(formatToneName).join(' + '));
   }
 
   if (syllableCount === 1) {
@@ -1692,35 +1866,87 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
       addCandidate(twoSyllablePool[(i + seed) % twoSyllablePool.length]);
     }
   } else {
-    // Dynamically synthesize distractors with the EXACT same syllableCount (>= 3)
+    // Dynamically synthesize diverse distractors across ALL syllable positions (>= 3)
+    // so remaining syllables are never leaked by identical prefixes/suffixes.
     const activeTones = correctPattern.spokenTones || baseTones;
-    const toneCycle = [1, 2, 3, 4];
+    const altTonesFor = (origTone, pos) => {
+      if (origTone === 5) {
+        // Neutral syllables (e.g. 不 in 对不起) are most naturally confused with 4th or 2nd tone
+        return [4, 2, 1, 3];
+      }
+      const nonOrig = [1, 2, 3, 4].filter((t) => t !== origTone);
+      const rot = Math.abs((Number(seed) || 0) + pos) % nonOrig.length;
+      return nonOrig.map((_, i) => nonOrig[(i + rot) % nonOrig.length]);
+    };
 
-    // Variant family 1: mutate a single syllable position
-    for (let pos = 0; pos < syllableCount; pos++) {
-      for (let step = 1; step <= 3; step++) {
+    // Bucket single-position mutations per syllable index
+    const singleByPos = Array.from({ length: syllableCount }, (_, pos) => {
+      const alts = altTonesFor(activeTones[pos], pos);
+      const list = [];
+      for (let i = 0; i < alts.length; i++) {
         const mutated = [...activeTones];
-        const origTone = mutated[pos];
-        const nextTone =
-          origTone === 5
-            ? toneCycle[(pos + step + seed) % 4]
-            : ((origTone - 1 + step + seed) % 4) + 1;
-        if (nextTone !== origTone) {
-          mutated[pos] = nextTone;
-          addCandidate(mutated.map(formatToneName).join(' + '));
+        mutated[pos] = alts[i];
+        const lbl = mutated.map(formatToneName).join(' + ');
+        if (lbl !== correctPattern.label) list.push(lbl);
+      }
+      return list;
+    });
+
+    // Order positions: prioritize neutral-tone positions first (e.g. middle 不), then rotate remaining by seed
+    const neutralPositions = [];
+    const fullPositions = [];
+    for (let pos = 0; pos < syllableCount; pos++) {
+      if (activeTones[pos] === 5) neutralPositions.push(pos);
+      else fullPositions.push(pos);
+    }
+    const rotFull =
+      fullPositions.length > 0 ? Math.abs(Number(seed) || 0) % fullPositions.length : 0;
+    const rotatedFull = fullPositions.map(
+      (_, idx) => fullPositions[(idx + rotFull) % fullPositions.length]
+    );
+    const posOrder = [...neutralPositions, ...rotatedFull];
+
+    // Build 2-position mutations spanning distinct positions (especially combining the 3rd position + neutral/1st)
+    const twoPosCandidates = [];
+    const pairCombos = [
+      [posOrder[0], posOrder[2] ?? posOrder[1]],
+      [posOrder[1], posOrder[2] ?? posOrder[0]],
+      [posOrder[0], posOrder[1]]
+    ];
+    for (let c = 0; c < pairCombos.length; c++) {
+      const [pA, pB] = pairCombos[c];
+      if (pA === undefined || pB === undefined || pA === pB) continue;
+      const altsA = altTonesFor(activeTones[pA], pA);
+      const altsB = altTonesFor(activeTones[pB], pB);
+      for (let k = 0; k < 2; k++) {
+        const mutated = [...activeTones];
+        // For neutral pA on first 2-pos combo, use its 2nd confusable tone (2nd) so both 4th and 2nd appear
+        mutated[pA] =
+          activeTones[pA] === 5 && k === 0
+            ? altsA[1] ?? altsA[0]
+            : altsA[(c + k) % altsA.length];
+        mutated[pB] = altsB[(c + k) % altsB.length];
+        const lbl = mutated.map(formatToneName).join(' + ');
+        if (lbl !== correctPattern.label && !twoPosCandidates.includes(lbl)) {
+          twoPosCandidates.push(lbl);
         }
       }
     }
 
-    // Variant family 2: mutate two syllable positions for extra diversity
-    for (let attempt = 0; attempt < 12 && candidateLabels.length < 6; attempt++) {
-      const mutated = activeTones.map((t, idx) => {
-        if ((idx + attempt) % 2 === 0) {
-          return ((Math.max(1, t) - 1 + attempt + idx + seed + 1) % 4) + 1;
-        }
-        return t;
-      });
-      addCandidate(mutated.map(formatToneName).join(' + '));
+    // Interleave picks across DIFFERENT positions + 2-position mutations so no syllable stays constant
+    if (posOrder.length >= 2) {
+      addCandidate(singleByPos[posOrder[0]]?.[0]);
+      addCandidate(singleByPos[posOrder[1]]?.[0]);
+      addCandidate(twoPosCandidates[0]);
+      addCandidate(singleByPos[posOrder[2]]?.[0]);
+    }
+    for (let i = 0; i < twoPosCandidates.length && candidateLabels.length < 6; i++) {
+      addCandidate(twoPosCandidates[i]);
+    }
+    for (let round = 0; round < 3 && candidateLabels.length < 6; round++) {
+      for (let i = 0; i < posOrder.length && candidateLabels.length < 6; i++) {
+        addCandidate(singleByPos[posOrder[i]]?.[round]);
+      }
     }
   }
 
@@ -1748,7 +1974,8 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
       ? unlockedWords.map((w, idx) => normalizeWordEntry(w, idx))
       : UNIT_1_WORDS;
 
-  const distractorPool = [...basePool, ...FALLBACK_CLOZE_DISTRACTORS];
+  const distractorPool =
+    basePool.length >= 4 ? basePool : [...basePool, ...FALLBACK_CLOZE_DISTRACTORS];
   const shuffledSource = [...basePool].sort(() => Math.random() - 0.5);
 
   const pickDistractors = (targetWord, count = 3, seed = 0) => {
@@ -5457,18 +5684,38 @@ export function getUnlockedDialoguePairs(unlockedWords = []) {
   const safePool = Array.isArray(unlockedWords) ? unlockedWords : [];
   if (safePool.length === 0) return [];
 
+  const exactByHanzi = new Map();
+  const studiedCharSet = new Set();
+
+  for (let i = 0; i < safePool.length; i++) {
+    const w = safePool[i];
+    const hz = String(w?.hanzi || '').trim();
+    if (!hz) continue;
+    if (!exactByHanzi.has(hz)) {
+      exactByHanzi.set(hz, w);
+    }
+    Array.from(hz).forEach((ch) => {
+      if (/[\u4e00-\u9fff]/.test(ch)) studiedCharSet.add(ch);
+    });
+  }
+
+  // Strictly require exact token matches (no loose single-character substring matching)
   const findGroupMatch = (group = []) => {
     for (const token of group) {
-      const exact = safePool.find((w) => w && w.hanzi === token);
+      const exact = exactByHanzi.get(String(token || '').trim());
       if (exact) return exact;
     }
-    for (const token of group) {
-      const contained = safePool.find(
-        (w) => w && typeof w.hanzi === 'string' && w.hanzi.includes(token)
-      );
-      if (contained) return contained;
-    }
     return null;
+  };
+
+  const hasSufficientCharCoverage = (sentence = '') => {
+    const chars = Array.from(String(sentence || '')).filter((ch) => /[\u4e00-\u9fff]/.test(ch));
+    if (chars.length === 0) return true;
+    let known = 0;
+    for (let i = 0; i < chars.length; i++) {
+      if (studiedCharSet.has(chars[i])) known += 1;
+    }
+    return known / chars.length >= 0.8;
   };
 
   const matched = [];
@@ -5480,7 +5727,11 @@ export function getUnlockedDialoguePairs(unlockedWords = []) {
       return Boolean(hit);
     });
 
-    if (allGroupsMatched) {
+    if (
+      allGroupsMatched &&
+      hasSufficientCharCoverage(pair.questionHanzi) &&
+      hasSufficientCharCoverage(pair.correctReply?.hanzi)
+    ) {
       matched.push({
         ...pair,
         sourceWord: normalizeWordEntry(primaryMatchedWord || safePool[0])
@@ -5508,11 +5759,60 @@ export function getDialogueQaUnlockStatus(unlockedWords = []) {
   };
 }
 
-export function buildDialogueQaExerciseData(dialoguePair, seed = 0) {
+export function buildDialogueQaExerciseData(dialoguePair, seed = 0, unlockedPairs = []) {
   const pair = dialoguePair || {
     ...HSK1_DIALOGUE_QA_BANK[0],
     sourceWord: UNIT_1_WORDS[0]
   };
+
+  const chosenDistractors = [];
+  const usedReplyHanzi = new Set([String(pair.correctReply?.hanzi || '').trim()]);
+
+  // When >= 3 studied dialogue pairs are unlocked, pull distractors from other studied pairs first
+  // (preferring different grammarTag and distinct replies) to prevent unstudied distractor leaks.
+  const safeUnlockedPairs = Array.isArray(unlockedPairs) ? unlockedPairs : [];
+  if (safeUnlockedPairs.length >= 3) {
+    const others = safeUnlockedPairs.filter(
+      (p) =>
+        p &&
+        p.id !== pair.id &&
+        p.correctReply?.hanzi &&
+        !usedReplyHanzi.has(String(p.correctReply.hanzi).trim())
+    );
+    const diffTag = others.filter((p) => p.grammarTag !== pair.grammarTag);
+    const sameTag = others.filter((p) => p.grammarTag === pair.grammarTag);
+
+    const rotate = (list, offset) => {
+      if (list.length <= 1) return list;
+      const r = Math.abs(Math.floor(offset)) % list.length;
+      return list.map((_, idx) => list[(idx + r) % list.length]);
+    };
+
+    const seedOffset = (Number(seed) || 0) + (pair.questionHanzi?.charCodeAt(0) || 0);
+    const orderedCandidates = [
+      ...rotate(diffTag, seedOffset),
+      ...rotate(sameTag, seedOffset)
+    ];
+
+    for (let i = 0; i < orderedCandidates.length && chosenDistractors.length < 2; i++) {
+      const reply = orderedCandidates[i].correctReply;
+      const replyHz = String(reply?.hanzi || '').trim();
+      if (!replyHz || usedReplyHanzi.has(replyHz)) continue;
+      usedReplyHanzi.add(replyHz);
+      chosenDistractors.push(reply);
+    }
+  }
+
+  // Fallback to built-in distractor replies only if fewer than 2 distinct studied replies were found
+  const fallbackReplies = Array.isArray(pair.distractorReplies) ? pair.distractorReplies : [];
+  for (let i = 0; i < fallbackReplies.length && chosenDistractors.length < 2; i++) {
+    const reply = fallbackReplies[i];
+    const replyHz = String(reply?.hanzi || '').trim();
+    if (!replyHz || usedReplyHanzi.has(replyHz)) continue;
+    usedReplyHanzi.add(replyHz);
+    chosenDistractors.push(reply);
+  }
+
   const rawOptions = [
     {
       id: `qa_opt_correct_${pair.id}`,
@@ -5521,7 +5821,7 @@ export function buildDialogueQaExerciseData(dialoguePair, seed = 0) {
       english: pair.correctReply.english,
       isCorrect: true
     },
-    ...(pair.distractorReplies || []).slice(0, 2).map((d, idx) => ({
+    ...chosenDistractors.slice(0, 2).map((d, idx) => ({
       id: `qa_opt_d_${idx}_${pair.id}`,
       hanzi: d.hanzi,
       pinyin: d.pinyin,
@@ -6115,9 +6415,9 @@ export const CURATED_CONFUSABLE_GROUPS = [
   },
   {
     id: 'ji_yi_si',
-    chars: ['己', '已', '巳'],
+    chars: ['己', '已'],
     contrastType: 'visual',
-    contrastNote: 'Watch the left vertical stroke: 己 (self) is open, 已 (already) is half-closed, 巳 (6th earthly branch) is fully closed.'
+    contrastNote: 'Watch the left vertical stroke: 己 (self) is open at the top-left, while 已 (already) is half-closed.'
   },
   {
     id: 'wu_niu',
@@ -6249,7 +6549,6 @@ const CONFUSABLE_CHAR_FALLBACK_INFO = {
   情: { pinyin: 'qíng', meaning: 'feeling / emotion', radical: '忄 (Heart)' },
   己: { pinyin: 'jǐ', meaning: 'self / oneself', radical: '己 (Self)' },
   已: { pinyin: 'yǐ', meaning: 'already', radical: '己 (Self)' },
-  巳: { pinyin: 'sì', meaning: '6th earthly branch (9–11 AM)', radical: '己 (Self)' },
   午: { pinyin: 'wǔ', meaning: 'noon / midday', radical: '十 (Ten)' },
   牛: { pinyin: 'niú', meaning: 'cow / ox / beef', radical: '牛 (Cow)' },
   干: { pinyin: 'gān / gàn', meaning: 'dry / to do', radical: '干 (Dry)' },
@@ -6434,18 +6733,47 @@ export function buildConfusableDrillItems(
   const items = [];
   const usedTargets = new Set();
 
+  const countStudiedCharsInGroup = (group) => {
+    if (!group || !Array.isArray(group.chars)) return 0;
+    let count = 0;
+    for (const ch of group.chars) {
+      if (unlockedByHanzi.has(ch) || unlockedCharOwners.has(ch)) count += 1;
+    }
+    return count;
+  };
+
   const pickSupplementChars = (groupId, excludeSet, neededCount) => {
     const chosen = [];
     const preferredSupplements = CONFUSABLE_PAIR_SUPPLEMENTS[groupId] || [];
+
+    // 1. Prefer studied single-character words first (preferring curated pair supplements if studied)
     for (const ch of preferredSupplements) {
+      if (chosen.length >= neededCount) break;
+      if (
+        !excludeSet.has(ch) &&
+        !chosen.includes(ch) &&
+        (unlockedByHanzi.has(ch) || unlockedCharOwners.has(ch))
+      ) {
+        chosen.push(ch);
+      }
+    }
+    for (const w of shuffleList(singleCharUnlockedList)) {
+      if (chosen.length >= neededCount) break;
+      const ch = w.hanzi.trim();
+      if (!excludeSet.has(ch) && !chosen.includes(ch)) {
+        chosen.push(ch);
+      }
+    }
+    // 2. Also prefer any studied component characters from multi-character studied words
+    for (const ch of shuffleList(Array.from(unlockedCharOwners.keys()))) {
       if (chosen.length >= neededCount) break;
       if (!excludeSet.has(ch) && !chosen.includes(ch)) {
         chosen.push(ch);
       }
     }
-    for (const w of singleCharUnlockedList) {
+    // 3. Only fall back to unstudied supplements / CONFUSABLE_CHAR_FALLBACK_INFO if studied chars are insufficient
+    for (const ch of preferredSupplements) {
       if (chosen.length >= neededCount) break;
-      const ch = w.hanzi.trim();
       if (!excludeSet.has(ch) && !chosen.includes(ch)) {
         chosen.push(ch);
       }
@@ -6461,6 +6789,7 @@ export function buildConfusableDrillItems(
 
   const buildCuratedItemForChar = (group, targetChar, ownerWord) => {
     if (!targetChar || usedTargets.has(targetChar)) return null;
+    if (countStudiedCharsInGroup(group) < 2) return null;
 
     const targetMeta = resolveConfusableCharMetadata(
       targetChar,
@@ -6472,13 +6801,17 @@ export function buildConfusableDrillItems(
     const unlockedTwins = otherGroupChars.filter(
       (c) => unlockedByHanzi.has(c) || unlockedCharOwners.has(c)
     );
-    const lockedTwins = otherGroupChars.filter((c) => !unlockedTwins.includes(c));
-    const orderedDistractors = [...unlockedTwins, ...lockedTwins].slice(0, 3);
+    const orderedDistractors = [...unlockedTwins].slice(0, 3);
 
     const excludeSet = new Set([targetChar, ...orderedDistractors]);
     if (orderedDistractors.length < 2) {
       const extras = pickSupplementChars(group.id, excludeSet, 2 - orderedDistractors.length);
-      extras.forEach((ch) => orderedDistractors.push(ch));
+      extras.forEach((ch) => {
+        if (!excludeSet.has(ch)) {
+          excludeSet.add(ch);
+          orderedDistractors.push(ch);
+        }
+      });
     }
 
     const rawOptions = [
@@ -6514,10 +6847,13 @@ export function buildConfusableDrillItems(
     };
   };
 
-  const shuffledCuratedGroups = shuffleList(CURATED_CONFUSABLE_GROUPS);
+  // Strictly gate curated confusable groups to groups with >= 2 studied characters
+  const eligibleCuratedGroups = shuffleList(
+    CURATED_CONFUSABLE_GROUPS.filter((group) => countStudiedCharsInGroup(group) >= 2)
+  );
 
   // Pass 1: Curated sets matching exact single-char unlocked words first
-  for (const group of shuffledCuratedGroups) {
+  for (const group of eligibleCuratedGroups) {
     const exactMatches = shuffleList(group.chars.filter((ch) => unlockedByHanzi.has(ch)));
     for (const ch of exactMatches) {
       const built = buildCuratedItemForChar(group, ch, unlockedByHanzi.get(ch));
@@ -6632,9 +6968,9 @@ export function buildConfusableDrillItems(
     });
   });
 
-  // Pass 3: Curated sets matching characters embedded inside unlocked multi-char words
+  // Pass 3: Curated sets (>= 2 studied chars) matching characters embedded inside unlocked multi-char words
   if (items.length < maxItems) {
-    for (const group of shuffleList(shuffledCuratedGroups)) {
+    for (const group of shuffleList(eligibleCuratedGroups)) {
       if (items.length >= maxItems) break;
       const embeddedMatches = shuffleList(
         group.chars.filter((ch) => !usedTargets.has(ch) && unlockedCharOwners.has(ch))
@@ -6649,9 +6985,9 @@ export function buildConfusableDrillItems(
     }
   }
 
-  // Pass 4: Secondary curated twins from groups where 2+ members are unlocked
+  // Pass 4: Secondary curated twins from eligible groups where 2+ members are unlocked
   if (items.length < maxItems) {
-    for (const group of shuffleList(shuffledCuratedGroups)) {
+    for (const group of shuffleList(eligibleCuratedGroups)) {
       if (items.length >= maxItems) break;
       const remainingUnlocked = shuffleList(
         group.chars.filter(

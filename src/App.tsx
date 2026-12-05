@@ -42,7 +42,6 @@ import {
 } from './data/curriculumData.js';
 import {
   normalizeWordEntry,
-  computeUnlockedWordsPool,
   buildDynamicModalityQueue,
   partitionLessonWordsIntoChunks,
   buildProportionalUnitNodes,
@@ -626,25 +625,48 @@ export default function App() {
     return raw.map((w: any, idx: number) => normalizeWordEntry(w, idx));
   }, [activeLesson]);
 
-  const { unlockedWords, unlockedWordsCount } = useMemo(
-    () => computeUnlockedWordsPool(courses, activeCourse, activeLesson, progress),
-    [courses, activeCourse, activeLesson, progress]
-  );
+  // Single source of truth for EVERY practice mode, review queue, generative lab, exam, and shadowing deck:
+  // ONLY words actually studied/discovered by the learner (preserving lower-HSK priority order).
+  const discoveredWords = useMemo(() => {
+    const map = new globalThis.Map<string, any>();
+    const canonicalCourses = sortCoursesCanonically(courses);
+    canonicalCourses.forEach((c: any) => {
+      (c.lessons || []).forEach((l: any) => {
+        (l.words || []).forEach((w: any, idx: number) => {
+          const norm = normalizeWordEntry(w, idx);
+          if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, progress)) {
+            map.set(norm.hanzi, norm);
+          }
+        });
+      });
+    });
+    customDecks.forEach((d: any) => {
+      (d.words || []).forEach((w: any, idx: number) => {
+        const norm = normalizeWordEntry(w, idx);
+        if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, progress)) {
+          map.set(norm.hanzi, norm);
+        }
+      });
+    });
+    return Array.from(map.values());
+  }, [courses, customDecks, progress]);
 
-  // Enrich ONLY unlocked words (strictly isolating the silent master lexicon from exercise pools)
-  const enrichedUnlockedWords = useMemo(() => {
+  const discoveredWordsCount = discoveredWords.length;
+
+  // Enrich ONLY studied/discovered words (strictly isolating unstudied words & master lexicon from practice pools)
+  const enrichedDiscoveredWords = useMemo(() => {
     try {
       return enrichWordsCollection(
-        unlockedWords,
+        discoveredWords,
         progress.wordLinguisticOverrides,
         progress.wordPriorityOverrides
       );
     } catch (err) {
-      console.warn('[App] enrichWordsCollection failed, falling back to raw unlocked words:', err);
-      return Array.isArray(unlockedWords) ? unlockedWords : [];
+      console.warn('[App] enrichWordsCollection failed, falling back to raw studied words:', err);
+      return Array.isArray(discoveredWords) ? discoveredWords : [];
     }
   }, [
-    unlockedWords,
+    discoveredWords,
     progress.wordLinguisticOverrides,
     progress.wordPriorityOverrides,
     linguisticDataStatus.loaded,
@@ -652,25 +674,25 @@ export default function App() {
     linguisticDataStatus.lastSyncedAt
   ]);
 
-  // Memoized readiness metadata for Phase 3 & Phase 4 generative exercise modes
+  // Memoized readiness metadata for Phase 3 & Phase 4 generative exercise modes (strictly studied words)
   const generativeReadiness = useMemo(() => {
     try {
-      return getGenerativeEngineReadiness(enrichedUnlockedWords);
+      return getGenerativeEngineReadiness(enrichedDiscoveredWords);
     } catch (err) {
       console.warn('[App] getGenerativeEngineReadiness failed, using locked fallback:', err);
-      return createLockedGenerativeReadiness(unlockedWordsCount);
+      return createLockedGenerativeReadiness(discoveredWordsCount);
     }
-  }, [enrichedUnlockedWords, unlockedWordsCount]);
+  }, [enrichedDiscoveredWords, discoveredWordsCount]);
 
-  // Memoized bilingual corpus i+0 / i+1 readiness statistics
+  // Memoized bilingual corpus i+0 / i+1 readiness statistics (strictly studied words)
   const corpusStats = useMemo(() => {
     try {
-      return getCorpusReadinessStats(enrichedUnlockedWords);
+      return getCorpusReadinessStats(enrichedDiscoveredWords);
     } catch (err) {
       console.warn('[App] getCorpusReadinessStats failed:', err);
       return { totalCorpusSentences: 0, i0Count: 0, i1Count: 0 };
     }
-  }, [enrichedUnlockedWords, linguisticDataStatus.corpusCount]);
+  }, [enrichedDiscoveredWords, linguisticDataStatus.corpusCount]);
 
   const todayCalendarDate = getLocalIsoDate();
 
@@ -1408,7 +1430,7 @@ export default function App() {
 
   const allUniqueWordsMap = useMemo(() => {
     const map = new globalThis.Map();
-    courses.forEach((c: any) => {
+    sortCoursesCanonically(courses).forEach((c: any) => {
       (c.lessons || []).forEach((l: any) => {
         (l.words || []).forEach((w: any, idx: number) => {
           const norm = normalizeWordEntry(w, idx);
@@ -1478,12 +1500,6 @@ export default function App() {
   const streakAtRisk = progress.lastStudyDate === yesterdayIso && rawStreak > 0;
   const effectiveStreak = studiedToday || streakAtRisk ? rawStreak : 0;
 
-  const discoveredWords = useMemo(
-    () => allUniqueWordsArray.filter((w: any) => isWordDiscovered(w, progress)),
-    [allUniqueWordsArray, progress]
-  );
-  const discoveredWordsCount = discoveredWords.length;
-
   const activeCourseAllWords = useMemo(() => {
     const map = new globalThis.Map<string, any>();
     (activeCourse?.lessons || []).forEach((lesson: any) => {
@@ -1522,7 +1538,7 @@ export default function App() {
       sameCourseWords: activeCourseAllWords,
       sameHskBandWords,
       discoveredWords,
-      unlockedWords
+      unlockedWords: discoveredWords
     };
   }, [
     activeCourse,
@@ -1530,27 +1546,35 @@ export default function App() {
     activeWords,
     activeCourseAllWords,
     sameHskBandWords,
-    discoveredWords,
-    unlockedWords
+    discoveredWords
   ]);
+
+  const reviewDistractorContext = useMemo(
+    () => ({
+      lessonWords: [],
+      sameCourseWords: [],
+      sameHskBandWords: [],
+      discoveredWords,
+      unlockedWords: discoveredWords
+    }),
+    [discoveredWords]
+  );
 
   const srsDueCount = useMemo(() => {
     const nowMs = Date.now();
-    return unlockedWords.filter(
-      (w: any) =>
-        isWordDiscovered(w, progress) &&
-        isWordSrsDue(progress.srsData, w, getWordMasteryLevel(progress.mastery, w), nowMs)
+    return discoveredWords.filter((w: any) =>
+      isWordSrsDue(progress.srsData, w, getWordMasteryLevel(progress.mastery, w), nowMs)
     ).length;
-  }, [unlockedWords, progress]);
+  }, [discoveredWords, progress]);
 
   const leechWordsList = useMemo(
-    () => getLeechWords(unlockedWords, progress.srsData),
-    [unlockedWords, progress.srsData]
+    () => getLeechWords(discoveredWords, progress.srsData),
+    [discoveredWords, progress.srsData]
   );
 
   const confusableReadyCount = useMemo(
-    () => buildConfusableDrillItems(unlockedWords, getMasterLexiconMap(), 8).length,
-    [unlockedWords, linguisticDataStatus.lexiconCount]
+    () => buildConfusableDrillItems(discoveredWords, getMasterLexiconMap(), 8).length,
+    [discoveredWords, linguisticDataStatus.lexiconCount]
   );
 
   const handleLaunchGenerativeDrill = useCallback(
@@ -1566,7 +1590,7 @@ export default function App() {
         }
       } else if (modeKey === 'confusable_chars') {
         const previewConfusable = buildConfusableDrillItems(
-          unlockedWords,
+          discoveredWords,
           getMasterLexiconMap(),
           8
         );
@@ -1584,13 +1608,14 @@ export default function App() {
           soundFX.playMistake();
           triggerToast(
             'Generative Mode Locked',
-            modeStatus?.detailProgressText || 'Unlock more vocabulary words to activate this lab.'
+            modeStatus?.detailProgressText ||
+              'Study more vocabulary words on the Map to activate this lab.'
           );
           return;
         }
       }
 
-      const pool = Array.isArray(enrichedUnlockedWords) ? enrichedUnlockedWords : [];
+      const pool = Array.isArray(enrichedDiscoveredWords) ? enrichedDiscoveredWords : [];
       if (pool.length === 0) return;
 
       const nowMs = Date.now();
@@ -1609,7 +1634,7 @@ export default function App() {
         });
       }
 
-      const focusWords = [...srsDueWords, ...activeWords];
+      const focusWords = [...srsDueWords, ...pool];
       const modeMeta =
         modeKey === 'corpus_immersion'
           ? {
@@ -1644,7 +1669,7 @@ export default function App() {
             if (genItem) {
               queue.push({
                 stepId: `corp_imm_${mined.id}_${idx}`,
-                word: genItem.targetWord || pool[idx % pool.length] || activeWords[0],
+                word: genItem.targetWord || pool[idx % pool.length],
                 modality: chosenModality,
                 generativeItem: genItem,
                 reason: `Corpus Immersion (i+0) • ${
@@ -1663,7 +1688,7 @@ export default function App() {
           batch.forEach((genItem: any, idx: number) => {
             queue.push({
               stepId: `${modeKey}_${genItem.id}_${idx}`,
-              word: genItem.targetWord || pool[idx % pool.length] || activeWords[0],
+              word: genItem.targetWord || pool[idx % pool.length],
               modality: modeKey,
               generativeItem: genItem,
               reason: `${modeMeta.shortLabel} • ${genItem.grammarPoint?.title || 'Grammar Pattern'}`
@@ -1685,8 +1710,7 @@ export default function App() {
                 word:
                   xform.expectedSentence?.targetWord ||
                   focusWord ||
-                  pool[queue.length % pool.length] ||
-                  activeWords[0],
+                  pool[queue.length % pool.length],
                 modality: 'syntax_transform',
                 generativeItem: xform,
                 reason: `Transform • ${xform.targetGrammarPoint?.title || 'Sentence Syntax'}`
@@ -1707,8 +1731,7 @@ export default function App() {
               const tokenWord =
                 errItem.correctedTokens?.find((t: any) => t?.isTarget)?.sourceWord ||
                 focusWord ||
-                pool[queue.length % pool.length] ||
-                activeWords[0];
+                pool[queue.length % pool.length];
               queue.push({
                 stepId: `err_${errItem.id}_${queue.length}`,
                 word: tokenWord,
@@ -1768,7 +1791,7 @@ export default function App() {
               seenCompleted.add(key);
               queue.push({
                 stepId: `glab_sep_${queue.length}_${attempt}`,
-                word: normSep.targetWord || pool[queue.length % pool.length] || activeWords[0],
+                word: normSep.targetWord || pool[queue.length % pool.length],
                 modality: 'grammar_lab',
                 generativeItem: normSep,
                 reason: `Grammar Lab • ${normSep.ruleTitle || '离合词'}`
@@ -1786,7 +1809,7 @@ export default function App() {
               seenCompleted.add(key);
               queue.push({
                 stepId: `glab_part_${queue.length}_${attempt}`,
-                word: particleLab.targetWord || focusWord || pool[queue.length % pool.length] || activeWords[0],
+                word: particleLab.targetWord || focusWord || pool[queue.length % pool.length],
                 modality: 'grammar_lab',
                 generativeItem: particleLab,
                 reason: `Grammar Lab • ${particleLab.ruleTitle || 'Aspect & Particles'}`
@@ -1802,7 +1825,7 @@ export default function App() {
               seenPassages.add(key);
               queue.push({
                 stepId: `mread_${passage.id || queue.length}_${attempt}`,
-                word: passage.protagonist || pool[queue.length % pool.length] || activeWords[0],
+                word: passage.protagonist || pool[queue.length % pool.length],
                 modality: 'micro_reading',
                 generativeItem: passage,
                 reason: `Micro-Reading • ${passage.title || 'Short Story'}`
@@ -1811,14 +1834,14 @@ export default function App() {
           }
         } else if (modeKey === 'confusable_chars') {
           const confusableItems = buildConfusableDrillItems(
-            unlockedWords,
+            discoveredWords,
             getMasterLexiconMap(),
             8
           );
           confusableItems.slice(0, 8).forEach((item: any, idx: number) => {
             queue.push({
               stepId: `conf_${item.id || idx}_${idx}`,
-              word: item.targetWord || pool[idx % pool.length] || activeWords[0],
+              word: item.targetWord || pool[idx % pool.length],
               modality: 'confusable_chars',
               confusableItem: item,
               reason:
@@ -1836,7 +1859,7 @@ export default function App() {
         soundFX.playMistake();
         triggerToast(
           'Not Enough Grammar Variety Yet',
-          'Unlock a few more words to build a full generative drill session.'
+          'Study a few more words on the Map to build a full generative drill session.'
         );
         return;
       }
@@ -1861,19 +1884,20 @@ export default function App() {
     [
       generativeReadiness,
       corpusStats,
-      unlockedWords,
-      enrichedUnlockedWords,
+      discoveredWords,
+      enrichedDiscoveredWords,
       progress?.mastery,
       progress?.srsData,
       allUniqueWordsArray,
-      activeWords,
       triggerToast
     ]
   );
 
   const handleLaunchLeechRemediationSession = useCallback(
     (leechPool: any[]) => {
-      const safeLeeches = Array.isArray(leechPool) ? leechPool.filter(Boolean) : [];
+      const safeLeeches = Array.isArray(leechPool)
+        ? leechPool.filter((w: any) => w && isWordDiscovered(w, progress))
+        : [];
       if (safeLeeches.length === 0) {
         triggerToast('Memory Stable!', 'No leech words currently need remediation.');
         return;
@@ -1889,7 +1913,7 @@ export default function App() {
       ];
 
       const openClozeByHanzi: Record<string, any> = {};
-      if (openClozeUnlocked && enrichedUnlockedWords.length > 0) {
+      if (openClozeUnlocked && enrichedDiscoveredWords.length > 0) {
         try {
           const enrichedLeeches = safeLeeches.map((w: any) =>
             enrichWordEntry(
@@ -1898,7 +1922,7 @@ export default function App() {
               progress.wordPriorityOverrides
             )
           );
-          const batch = generateGenerativeBatch(enrichedUnlockedWords, {
+          const batch = generateGenerativeBatch(enrichedDiscoveredWords, {
             count: Math.min(8, Math.max(4, safeLeeches.length * 2)),
             focusWords: enrichedLeeches,
             mode: 'open_cloze'
@@ -1911,7 +1935,7 @@ export default function App() {
           });
           enrichedLeeches.forEach((lw: any) => {
             if (lw?.hanzi && !openClozeByHanzi[lw.hanzi]) {
-              const single = generateSentenceForWord(lw, enrichedUnlockedWords);
+              const single = generateSentenceForWord(lw, enrichedDiscoveredWords);
               if (single && single.targetWord?.hanzi) {
                 openClozeByHanzi[lw.hanzi] = single;
               }
@@ -1958,16 +1982,15 @@ export default function App() {
     },
     [
       generativeReadiness,
-      enrichedUnlockedWords,
-      progress.wordLinguisticOverrides,
-      progress.wordPriorityOverrides,
+      enrichedDiscoveredWords,
+      progress,
       triggerToast
     ]
   );
 
   const studyModesHubProps = useMemo(
     () => ({
-      unlockedWordsCount,
+      unlockedWordsCount: discoveredWordsCount,
       discoveredWordsCount,
       srsDueCount,
       leechCount: leechWordsList.length,
@@ -1976,7 +1999,7 @@ export default function App() {
       confusableCount: confusableReadyCount,
       onNavigateTab: (tabId: string) => setActiveTab(tabId),
       onLaunchSmartReview: () => {
-        const discoveredPool = rankWeakestDiscoveredWords(enrichedUnlockedWords, progress);
+        const discoveredPool = rankWeakestDiscoveredWords(enrichedDiscoveredWords, progress);
         if (discoveredPool.length < 1) {
           soundFX.playMistake();
           triggerToast(
@@ -1993,7 +2016,7 @@ export default function App() {
           activeLessonIndex,
           [],
           0,
-          enrichedUnlockedWords,
+          enrichedDiscoveredWords,
           generativeReadiness
         );
         setActiveModal({
@@ -2010,19 +2033,27 @@ export default function App() {
       onLaunchLeechRemediation: () => handleLaunchLeechRemediationSession(leechWordsList),
       onOpenShadowing: () => setIsShadowingOpen(true),
       onLaunchBlitz: () => {
-        const pool = unlockedWords.length > 0 ? unlockedWords : activeWords;
+        if (discoveredWords.length < 4) {
+          soundFX.playMistake();
+          triggerToast('60s Blitz Locked', 'Complete a lesson node on the Map first.');
+          return;
+        }
         setActiveModal({
           type: 'blitz_match',
-          words: pool
+          words: discoveredWords
         });
       },
       onLaunchGenerativeMode: (modeKey: string) => handleLaunchGenerativeDrill(modeKey),
       onLaunchConfusable: () => handleLaunchGenerativeDrill('confusable_chars'),
       onLaunchTonePairDrill: () => {
-        const pool = unlockedWords.length > 0 ? unlockedWords : activeWords;
+        if (discoveredWords.length === 0) {
+          soundFX.playMistake();
+          triggerToast('Tone Pair Drill Locked', 'Complete a lesson node on the Map first.');
+          return;
+        }
         setActiveModal({
           type: 'tone_pair_drill',
-          words: pool
+          words: discoveredWords
         });
       },
       onOpenLibrarySection: (targetKey: string) => {
@@ -2035,17 +2066,15 @@ export default function App() {
       }
     }),
     [
-      unlockedWordsCount,
       discoveredWordsCount,
       srsDueCount,
       leechWordsList,
       generativeReadiness,
       corpusStats,
       confusableReadyCount,
-      unlockedWords,
-      activeWords,
+      discoveredWords,
       activeLessonIndex,
-      enrichedUnlockedWords,
+      enrichedDiscoveredWords,
       progress,
       triggerToast,
       handleLaunchLeechRemediationSession,
@@ -2386,9 +2415,9 @@ export default function App() {
               activeWords={activeWords}
               customDecks={customDecks}
               allUniqueWordsArray={allUniqueWordsArray}
-              unlockedWords={unlockedWords}
-              unlockedWordsCount={unlockedWordsCount}
-              enrichedUnlockedWords={enrichedUnlockedWords}
+              unlockedWords={discoveredWords}
+              unlockedWordsCount={discoveredWordsCount}
+              enrichedUnlockedWords={enrichedDiscoveredWords}
               generativeReadiness={generativeReadiness}
               corpusStats={corpusStats}
               linguisticDataStatus={linguisticDataStatus}
@@ -2425,8 +2454,19 @@ export default function App() {
               }}
               onLaunchLeechRemediation={handleLaunchLeechRemediationSession}
               onLaunchSentenceBuilderDrill={() => {
+                if (discoveredWords.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Sentence Builder Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
-                const queue = activeWords.map((w: any, idx: number) => ({
+                const shuffledStudied = [...discoveredWords]
+                  .sort(() => Math.random() - 0.5)
+                  .slice(0, 8);
+                const queue = shuffledStudied.map((w: any, idx: number) => ({
                   stepId: `sb_${w.id}_${idx}`,
                   word: w,
                   modality: 'sentence_builder',
@@ -2444,13 +2484,20 @@ export default function App() {
                 });
               }}
               onLaunchClassifierDrill={(items: any) => {
-                soundFX.playPop();
                 const safeItems = Array.isArray(items) ? items : [];
-                if (safeItems.length === 0) return;
+                if (safeItems.length === 0 || discoveredWords.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Measure Words Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
+                soundFX.playPop();
                 const shuffled = [...safeItems].sort(() => Math.random() - 0.5).slice(0, 8);
                 const queue = shuffled.map((item: any, idx: number) => ({
                   stepId: `clf_${item.id}_${idx}`,
-                  word: item.sourceWord || activeWords[idx % activeWords.length],
+                  word: item.sourceWord || discoveredWords[idx % discoveredWords.length],
                   modality: 'classifier_drill',
                   classifierItem: item,
                   reason: 'Measure Words • 量词 Trainer'
@@ -2467,13 +2514,20 @@ export default function App() {
                 });
               }}
               onLaunchDialogueQaDrill={(pairs: any) => {
-                soundFX.playPop();
                 const safePairs = Array.isArray(pairs) ? pairs : [];
-                if (safePairs.length === 0) return;
+                if (safePairs.length === 0 || discoveredWords.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Conversational Q&A Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
+                soundFX.playPop();
                 const shuffled = [...safePairs].sort(() => Math.random() - 0.5).slice(0, 8);
                 const queue = shuffled.map((pair: any, idx: number) => ({
                   stepId: `qa_${pair.id}_${idx}`,
-                  word: pair.sourceWord || activeWords[idx % activeWords.length],
+                  word: pair.sourceWord || discoveredWords[idx % discoveredWords.length],
                   modality: 'dialogue_qa',
                   dialoguePair: pair,
                   reason: `Conversational Q&A • ${pair.grammarTag || '问答'}`
@@ -2490,17 +2544,38 @@ export default function App() {
                 });
               }}
               onLaunchNumbersTimeLab={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Numbers & Time Lab Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 setActiveModal({
                   type: 'numbers_time_lab',
-                  words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
+                  words: studiedPool
                 });
               }}
               onLaunchClozeDrill={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Fill-in-the-Blank Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
-                const sourceWords =
-                  Array.isArray(pool) && pool.length > 0 ? pool : activeWords;
-                const queue = sourceWords.slice(0, 8).map((w: any, idx: number) => ({
+                const shuffled = [...studiedPool].sort(() => Math.random() - 0.5).slice(0, 8);
+                const queue = shuffled.map((w: any, idx: number) => ({
                   stepId: `cloze_${w.id}_${idx}`,
                   word: w,
                   modality: 'cloze',
@@ -2518,60 +2593,119 @@ export default function App() {
                 });
               }}
               onLaunchToneSandhiDrill={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Tone & Sandhi Drill Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 setActiveModal({
                   type: 'tone_sandhi_drill',
-                  words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
+                  words: studiedPool
                 });
               }}
               onLaunchTonePairDrill={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'Tone Pair Drill Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 setActiveModal({
                   type: 'tone_pair_drill',
-                  words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
+                  words: studiedPool
                 });
               }}
               onLaunchHskMockExam={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'HSK Mock Test Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 setActiveModal({
                   type: 'hsk_mock_exam',
-                  words: Array.isArray(pool) && pool.length > 0 ? pool : activeWords
+                  words: studiedPool
                 });
               }}
               onLaunchBlitzMatch={(pool: any) => {
+                const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
+                  (w: any) => isWordDiscovered(w, progress)
+                );
+                if (studiedPool.length < 4) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    '60s Blitz Locked',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 setActiveModal({
                   type: 'blitz_match',
-                  words: pool && pool.length > 0 ? pool : activeWords
+                  words: studiedPool
                 });
               }}
               onLaunchActivity={(activityType: string) => {
+                const studiedInActive = activeWords.filter((w: any) =>
+                  isWordDiscovered(w, progress)
+                );
+                const drillWords =
+                  studiedInActive.length > 0
+                    ? studiedInActive
+                    : discoveredWords.slice(0, 10);
+                if (drillWords.length === 0) {
+                  soundFX.playMistake();
+                  triggerToast(
+                    'No Studied Words Yet',
+                    'Complete a lesson node on the Map first.'
+                  );
+                  return;
+                }
                 soundFX.playPop();
                 if (activityType === 'writing') {
                   setActiveModal({
                     type: 'writing',
                     stageId: null,
-                    words: activeWords
+                    words: drillWords
                   });
                 } else if (activityType === 'dictation_only') {
                   setActiveModal({
                     type: 'audio_speech',
                     stageId: null,
-                    words: activeWords,
+                    words: drillWords,
                     focusMode: 'dictation'
                   });
                 } else if (activityType === 'speaking_only') {
                   setActiveModal({
                     type: 'audio_speech',
                     stageId: null,
-                    words: activeWords,
+                    words: drillWords,
                     focusMode: 'speaking'
                   });
                 } else {
                   setActiveModal({
                     type: 'flashcards',
                     stageId: null,
-                    words: activeWords
+                    words: drillWords
                   });
                 }
               }}
@@ -2585,7 +2719,7 @@ export default function App() {
               courses={courses}
               activeCourse={activeCourse}
               customDecks={customDecks}
-              unlockedWords={unlockedWords}
+              unlockedWords={discoveredWords}
               allUniqueWordsArray={allUniqueWordsArray}
               initialLibraryTarget={libraryNavTarget}
               onConsumeLibraryTarget={() => setLibraryNavTarget(null)}
@@ -2808,7 +2942,7 @@ export default function App() {
                   return;
                 }
                 const weakModalities =
-                  unlockedWordsCount >= 12
+                  discoveredWordsCount >= 12
                     ? ['recognition', 'writing', 'listening', 'sentence_builder']
                     : ['recognition', 'writing', 'listening'];
                 const queue = buildDynamicModalityQueue(
@@ -2818,7 +2952,7 @@ export default function App() {
                   activeLessonIndex,
                   [],
                   0,
-                  enrichedUnlockedWords,
+                  enrichedDiscoveredWords,
                   generativeReadiness
                 );
                 setActiveModal({
@@ -2997,8 +3131,8 @@ export default function App() {
           <AdaptiveMixedSessionModal
             sessionConfig={activeModal.sessionConfig}
             courseWords={allUniqueWordsArray}
-            distractorContext={distractorContext}
-            enrichedUnlockedWords={activeModal.scopedUnlockedWords || enrichedUnlockedWords}
+            distractorContext={activeModal.stageId ? distractorContext : reviewDistractorContext}
+            enrichedUnlockedWords={activeModal.scopedUnlockedWords || enrichedDiscoveredWords}
             progress={progress}
             wordNotes={progress.wordNotes}
             onSaveWordNote={handleSaveWordNote}
@@ -3032,7 +3166,7 @@ export default function App() {
 
         {activeModal?.type === 'blitz_match' && (
           <BlitzMatchModal
-            words={activeModal.words || activeWords}
+            words={activeModal.words || discoveredWords}
             speakMandarin={speakMandarin}
             onRecordStudySeconds={handleRecordStudySeconds}
             onClose={() => setActiveModal(null)}
@@ -3050,7 +3184,7 @@ export default function App() {
 
         {activeModal?.type === 'tone_sandhi_drill' && (
           <ToneSandhiDrillModal
-            words={activeModal.words || activeWords}
+            words={activeModal.words || discoveredWords}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
             speakMandarin={speakMandarin}
@@ -3078,7 +3212,7 @@ export default function App() {
 
         {activeModal?.type === 'tone_pair_drill' && (
           <TonePairDrillModal
-            words={activeModal.words || activeWords}
+            words={activeModal.words || discoveredWords}
             tonePairStats={progress.tonePairStats || {}}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
@@ -3126,7 +3260,7 @@ export default function App() {
 
         {activeModal?.type === 'hsk_mock_exam' && (
           <HskMockExamModal
-            words={activeModal.words || activeWords}
+            words={activeModal.words || discoveredWords}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
             speakMandarin={speakMandarin}
@@ -3154,7 +3288,7 @@ export default function App() {
 
         {activeModal?.type === 'numbers_time_lab' && (
           <NumbersTimeLabModal
-            words={activeModal.words || activeWords}
+            words={activeModal.words || discoveredWords}
             courseWords={allUniqueWordsArray}
             progress={progress}
             isSlowMode={progress.isSlowMode}
@@ -3196,7 +3330,7 @@ export default function App() {
         <ShadowingAudioModal
           isOpen={isShadowingOpen}
           onClose={() => setIsShadowingOpen(false)}
-          enrichedUnlockedWords={enrichedUnlockedWords}
+          enrichedUnlockedWords={enrichedDiscoveredWords}
           activeLessonWords={activeWords}
           srsSchedule={progress.srsData || (progress as any).srsSchedule || {}}
           progress={progress}
