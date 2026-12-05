@@ -96,7 +96,8 @@ import {
   isWordDiscovered,
   rankWeakestDiscoveredWords,
   extractPrimaryMeaning,
-  toTraditionalHanzi
+  toTraditionalHanzi,
+  isSpeechRecognitionSupported
 } from '../utils/mandarinHelpers.js';
 import {
   getMasterLexiconMap,
@@ -1029,6 +1030,9 @@ export function SmartReviewArenaView({
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isLockedGrammarOpen, setIsLockedGrammarOpen] = useState(false);
   const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
+  const speechRecSupported = isSpeechRecognitionSupported();
+  const canAutoScheduleSpeaking =
+    speechRecSupported && (typeof navigator === 'undefined' || navigator.onLine !== false);
 
   const isToneDrillUnlocked =
     unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.tone_sandhi_drill;
@@ -1226,7 +1230,7 @@ export function SmartReviewArenaView({
         ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : []),
         ...(isClassifierUnlocked ? ['classifier_drill'] : []),
         ...(isDialogueQaUnlocked ? ['dialogue_qa'] : []),
-        'speaking',
+        ...(canAutoScheduleSpeaking ? ['speaking'] : []),
         'recognition'
       ];
 
@@ -1234,7 +1238,7 @@ export function SmartReviewArenaView({
       const weakestWritingAudioModality = rankModalities([
         'writing',
         'listening',
-        'speaking',
+        ...(canAutoScheduleSpeaking ? ['speaking'] : []),
         ...(isClozeUnlocked ? ['cloze'] : []),
         ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : [])
       ])[0];
@@ -1338,7 +1342,7 @@ export function SmartReviewArenaView({
         ? [
             'writing',
             'listening',
-            'speaking',
+            ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
             ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : [])
           ]
@@ -1346,7 +1350,7 @@ export function SmartReviewArenaView({
             'recognition',
             'writing',
             'listening',
-            'speaking',
+            ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
             ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : []),
             ...(isClassifierUnlocked ? ['classifier_drill'] : []),
@@ -2441,10 +2445,19 @@ export function SmartReviewArenaView({
                 onClick={() => onLaunchActivity('speaking_only')}
                 className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-sky-500/30 text-left"
               >
-                <span className="text-[10px] font-black uppercase text-sky-400 block">
-                  Oral Check
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-black uppercase text-sky-400">
+                    Oral Check
+                  </span>
+                  {!speechRecSupported && (
+                    <span className="px-1.5 py-0.5 rounded-[2px] bg-amber-500/20 border border-amber-400/50 text-[8px] font-black uppercase text-amber-300 shrink-0">
+                      Self-Check
+                    </span>
+                  )}
+                </div>
+                <span className="text-xs font-extrabold text-white block mt-0.5">
+                  Speech Recognition
                 </span>
-                <span className="text-xs font-extrabold text-white">Speech Recognition</span>
               </button>
 
               <button

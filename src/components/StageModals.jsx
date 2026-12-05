@@ -45,7 +45,8 @@ import {
   loadHanziWriterScript,
   CJK_SINGLE_CHAR_REGEX,
   extractWritableCjkChars,
-  toTraditionalHanzi
+  toTraditionalHanzi,
+  isSpeechRecognitionSupported
 } from '../utils/mandarinHelpers.js';
 import {
   ChaoToneVisualizer,
@@ -59,7 +60,7 @@ import {
 } from './SharedHudAndAudio.jsx';
 
 // Shared subtle Framer Motion modal backdrop & sheet entry animation
-function StageModalMotionShell({ children }) {
+function StageModalMotionShell({ children, lockedViewport = false }) {
   const prefersReducedMotion = useReducedMotion();
 
   return (
@@ -77,7 +78,11 @@ function StageModalMotionShell({ children }) {
             ? { duration: 0.14, ease: 'easeOut' }
             : { duration: 0.26, ease: [0.22, 1, 0.36, 1] }
         }
-        className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto"
+        className={
+          lockedViewport
+            ? 'w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden'
+            : 'w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto'
+        }
       >
         {children}
       </motion.div>
@@ -1077,123 +1082,156 @@ export function WritingStageModal({
   const hideHanziScaffolding =
     !isFirstTimeWriting && writingConfig.hideHanzi && !isCharComplete && !showPinyinHint;
 
+  const handleWritingAdvanceNow = () => {
+    clearAllWritingTimers();
+    soundFX.playPop();
+    if (scriptStatus === 'error' || charLoadError) {
+      if (currentWord?.hanzi) failedWordKeysRef.current.add(currentWord.hanzi);
+      if (currentWord?.id) failedWordKeysRef.current.add(currentWord.id);
+      setCharLoadError(false);
+    }
+    if (charIndex < currentWord.chars.length - 1) {
+      setCompletedCharsInWord((prev) =>
+        prev.includes(charIndex) ? prev : [...prev, charIndex]
+      );
+      setCharStage(writingConfig.initialStage);
+      setCharIndex((prev) => prev + 1);
+    } else if (wordIndex < words.length - 1) {
+      const nextWord = words[wordIndex + 1];
+      const nextWordConfig = getAdaptiveWritingConfig(
+        getWordMasteryLevel(progress?.mastery, nextWord),
+        nodeLevel,
+        getSnapshottedWritingCompletions(nextWord)
+      );
+      setCompletedCharsInWord([]);
+      setWordXpAwarded(false);
+      setCharStage(nextWordConfig.initialStage);
+      setCharIndex(0);
+      setWordIndex((prev) => prev + 1);
+    } else {
+      flushSessionTime();
+      onComplete(bonusXp, maxCombo, Array.from(failedWordKeysRef.current));
+    }
+  };
+
   return (
-    <StageModalMotionShell>
-        <div>
-          <SessionGameTopHud
-            title={
-              isMasteryTrial
-                ? 'Calligraphy • Trial 3/3'
-                : isRun2OrHigher
-                ? 'Calligraphy • Run 2/3'
-                : 'Stage 2 • Progressive Calligraphy'
-            }
-            subtitle={`Word ${wordIndex + 1}/${words.length} • Lv.${masteryLevel}/10 (${tierMeta.tier}) • ${stageMeta.shortLabel}`}
-            totalSegments={totalStageSteps}
-            completedSegments={completedStageSteps}
-            combo={combo}
-            sessionSeconds={elapsedSeconds}
-            xpPopupKey={xpPopupKey}
-            xpPopupAmount={xpPopupAmount}
-            onClose={() => {
-              clearAllWritingTimers();
-              flushSessionTime();
-              onClose();
-            }}
-            rightElement={
-              <MandarinAudioControls
-                text={currentWord.hanzi}
-                isSlowMode={isSlowMode}
-                onSetSlowMode={onSetSlowMode}
-                speakMandarin={speakMandarin}
-                speakingState={speakingState}
-                size="sm"
-              />
-            }
-          />
+    <StageModalMotionShell lockedViewport>
+      <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2">
+        <SessionGameTopHud
+          title={
+            isMasteryTrial
+              ? 'Calligraphy • Trial 3/3'
+              : isRun2OrHigher
+              ? 'Calligraphy • Run 2/3'
+              : 'Stage 2 • Progressive Calligraphy'
+          }
+          subtitle={`Word ${wordIndex + 1}/${words.length} • Lv.${masteryLevel}/10 (${tierMeta.tier}) • ${stageMeta.shortLabel}`}
+          totalSegments={totalStageSteps}
+          completedSegments={completedStageSteps}
+          combo={combo}
+          sessionSeconds={elapsedSeconds}
+          xpPopupKey={xpPopupKey}
+          xpPopupAmount={xpPopupAmount}
+          onClose={() => {
+            clearAllWritingTimers();
+            flushSessionTime();
+            onClose();
+          }}
+          rightElement={
+            <MandarinAudioControls
+              text={currentWord.hanzi}
+              isSlowMode={isSlowMode}
+              onSetSlowMode={onSetSlowMode}
+              speakMandarin={speakMandarin}
+              speakingState={speakingState}
+              size="sm"
+            />
+          }
+        />
+      </div>
 
-          <div className="mt-3 bg-slate-800/80 border border-slate-700/70 rounded-2xl p-3 flex items-center justify-between gap-2">
-            <div className="min-w-0 flex-1">
-              <span className="font-clarity text-[15px] font-extrabold text-amber-400 block truncate">
-                {currentWord.meaning || currentWord.english}
-              </span>
-              <div className="flex items-center flex-wrap gap-2 mt-0.5">
-                <h3 className="text-xl font-black text-white font-hanzi">
-                  {hideHanziScaffolding ? '？'.repeat(currentWord.chars?.length || 1) : currentWord.hanzi}
-                </h3>
-                {hidePinyinScaffolding ? (
-                  isMasteryTrial ? (
-                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] font-extrabold text-amber-300">
-                      Trial 3/3 • No Pinyin
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.playPop();
-                        setShowPinyinHint(true);
-                      }}
-                      className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1"
-                    >
-                      <Eye className="w-3 h-3" />
-                      <span>Show Pinyin Hint</span>
-                    </button>
-                  )
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
+        <div className="mt-1 bg-slate-800/80 border border-slate-700/70 rounded-2xl p-3 flex items-center justify-between gap-2">
+          <div className="min-w-0 flex-1">
+            <span className="font-clarity text-[15px] font-extrabold text-amber-400 block truncate">
+              {currentWord.meaning || currentWord.english}
+            </span>
+            <div className="flex items-center flex-wrap gap-2 mt-0.5">
+              <h3 className="text-xl font-black text-white font-hanzi">
+                {hideHanziScaffolding ? '？'.repeat(currentWord.chars?.length || 1) : currentWord.hanzi}
+              </h3>
+              {hidePinyinScaffolding ? (
+                isMasteryTrial ? (
+                  <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] font-extrabold text-amber-300">
+                    Trial 3/3 • No Pinyin
+                  </span>
                 ) : (
-                  <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 mt-0.5 truncate">
-                {isFirstTimeWriting
-                  ? 'First-Time Writing: Complete all 3 guided calligraphy stages to learn stroke order'
-                  : masteryLevel >= 7 || isMasteryTrial
-                  ? isMasteryTrial && masteryLevel < 7
-                    ? 'Trial 3/3 Blind Memory: Write directly in Stage 3 (No Outline or Pinyin)'
-                    : 'Lv.7+ Blind Recall: Write directly from memory (Stage 3)'
-                  : masteryLevel >= 4 || isRun2OrHigher
-                  ? isRun2OrHigher && masteryLevel < 4
-                    ? 'Run 2/3 Adaptive: Starts at Stage 2 Ghost Trace → Stage 3 Memory'
-                    : 'Lv.4–6 Adaptive: Starts at Stage 2 Trace → Stage 3 Memory'
-                  : 'Complete all 3 stages per character to earn word mastery XP'}
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {currentWord.chars.map((ch, idx) => {
-                const isDone = completedCharsInWord.includes(idx);
-                const isActive = idx === charIndex;
-                const isLocked = idx > 0 && !completedCharsInWord.includes(idx - 1) && !isDone && !isActive;
-                const maskChar = writingConfig.hideHanzi && !isDone && !showPinyinHint && !(isActive && isCharComplete);
-                return (
                   <button
-                    key={`${currentWord.id}-char-${idx}`}
                     type="button"
-                    onClick={() => handleSelectCharTab(idx)}
-                    className={`game-btn-3d w-11 h-11 rounded-xl font-black text-lg font-hanzi flex flex-col items-center justify-center border transition-all relative ${
-                      isActive
-                        ? 'bg-amber-500/20 border-amber-400 text-white shadow-md shadow-amber-950/50'
-                        : isDone
-                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                        : isLocked
-                        ? 'bg-slate-950 border-slate-800 text-slate-600 opacity-60'
-                        : 'bg-slate-900 border-slate-700 text-slate-400'
-                    }`}
+                    onClick={() => {
+                      soundFX.playPop();
+                      setShowPinyinHint(true);
+                    }}
+                    className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1"
                   >
-                    <span>{maskChar ? '?' : ch}</span>
-                    {isDone && (
-                      <CheckCircle2 className="w-3 h-3 text-emerald-400 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
-                    )}
-                    {isLocked && (
-                      <Lock className="w-2.5 h-2.5 text-slate-500 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
-                    )}
+                    <Eye className="w-3 h-3" />
+                    <span>Show Pinyin Hint</span>
                   </button>
-                );
-              })}
+                )
+              ) : (
+                <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
+              )}
             </div>
+            <p className="text-[11px] text-slate-400 mt-0.5 break-words">
+              {isFirstTimeWriting
+                ? 'First-Time Writing: Complete all 3 guided calligraphy stages to learn stroke order'
+                : masteryLevel >= 7 || isMasteryTrial
+                ? isMasteryTrial && masteryLevel < 7
+                  ? 'Trial 3/3 Blind Memory: Write directly in Stage 3 (No Outline or Pinyin)'
+                  : 'Lv.7+ Blind Recall: Write directly from memory (Stage 3)'
+                : masteryLevel >= 4 || isRun2OrHigher
+                ? isRun2OrHigher && masteryLevel < 4
+                  ? 'Run 2/3 Adaptive: Starts at Stage 2 Ghost Trace → Stage 3 Memory'
+                  : 'Lv.4–6 Adaptive: Starts at Stage 2 Trace → Stage 3 Memory'
+                : 'Complete all 3 stages per character to earn word mastery XP'}
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {currentWord.chars.map((ch, idx) => {
+              const isDone = completedCharsInWord.includes(idx);
+              const isActive = idx === charIndex;
+              const isLocked = idx > 0 && !completedCharsInWord.includes(idx - 1) && !isDone && !isActive;
+              const maskChar = writingConfig.hideHanzi && !isDone && !showPinyinHint && !(isActive && isCharComplete);
+              return (
+                <button
+                  key={`${currentWord.id}-char-${idx}`}
+                  type="button"
+                  onClick={() => handleSelectCharTab(idx)}
+                  className={`game-btn-3d w-11 h-11 rounded-xl font-black text-lg font-hanzi flex flex-col items-center justify-center border transition-all relative ${
+                    isActive
+                      ? 'bg-amber-500/20 border-amber-400 text-white shadow-md shadow-amber-950/50'
+                      : isDone
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                      : isLocked
+                      ? 'bg-slate-950 border-slate-800 text-slate-600 opacity-60'
+                      : 'bg-slate-900 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  <span>{maskChar ? '?' : ch}</span>
+                  {isDone && (
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
+                  )}
+                  {isLocked && (
+                    <Lock className="w-2.5 h-2.5 text-slate-500 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div className="my-2.5 flex flex-col items-center">
+        <div className="my-auto py-2.5 flex flex-col items-center">
           {/* Adaptive Mastery Badge Above Grid (Lv.7+ Blind Recall / Lv.4-6 Skip Guided) */}
           {writingConfig.badgeLabel && (
             <div className="w-full max-w-[244px] mb-2 flex items-center justify-center">
@@ -1466,21 +1504,21 @@ export function WritingStageModal({
               />
             </div>
 
-            <div className="text-[11px] pt-0.5">
+            <div className="text-[11px] pt-0.5 break-words">
               {modeStatus === 'animating' ? (
                 <span className="text-amber-300 font-bold">
                   Replaying stroke order animation for "{currentChar}"...
                 </span>
               ) : modeStatus === 'stage_transition' ? (
                 <span className="text-emerald-400 font-bold flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     {stageMeta.shortLabel} cleared! Advancing to Stage {charStage + 1}...
                   </span>
                 </span>
               ) : isCharComplete ? (
                 <span className="text-emerald-400 font-bold flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     Completed! Auto-advancing...
                   </span>
@@ -1499,6 +1537,40 @@ export function WritingStageModal({
             </div>
           </div>
         </div>
+      </div>
+
+      {(isCharComplete || scriptStatus === 'error' || charLoadError) && (
+        <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-clarity text-xs font-extrabold text-emerald-300 break-words min-w-0 flex-1">
+              {scriptStatus === 'error' || charLoadError
+                ? `Stroke data unavailable offline for "${currentChar}".`
+                : `✓ "${currentChar}" mastered (${currentWord.hanzi} • ${currentWord.pinyin})`}
+            </p>
+            <MandarinAudioControls
+              text={currentWord.hanzi}
+              isSlowMode={isSlowMode}
+              onSetSlowMode={onSetSlowMode}
+              speakMandarin={speakMandarin}
+              speakingState={speakingState}
+              size="sm"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleWritingAdvanceNow}
+            className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+          >
+            {scriptStatus === 'error' || charLoadError
+              ? 'Skip / Continue (Offline) →'
+              : !isLastCharOfWord
+              ? 'Next Character →'
+              : !isLastWord
+              ? 'Next Word →'
+              : 'Finish Stage →'}
+          </button>
+        </div>
+      )}
     </StageModalMotionShell>
   );
 }
@@ -1536,6 +1608,11 @@ export function AudioSpeechStageModal({
   const [speakingEvaluated, setSpeakingEvaluated] = useState(false);
   const [speakingSkipped, setSpeakingSkipped] = useState(false);
   const [micErrorMsg, setMicErrorMsg] = useState('');
+  const [micFallbackTriggered, setMicFallbackTriggered] = useState(false);
+  const [selfCheckPracticeMarked, setSelfCheckPracticeMarked] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
 
   // Gamified Combo & Floating XP states
   const [combo, setCombo] = useState(0);
@@ -1549,12 +1626,26 @@ export function AudioSpeechStageModal({
   const feedbackTimerRef = useRef(null);
   const pendingAdvancePayloadRef = useRef(null);
   const failedWordKeysRef = useRef(new Set());
+  const selfCheckMistakeLoggedRef = useRef(false);
   const currentWord = words[stepIndex] || words[0];
   const masteryLevel = getWordMasteryLevel(progress?.mastery, currentWord);
   const tierMeta = getMasteryTierMeta(masteryLevel);
 
   const showDictation = initialFocusMode === 'combined' || initialFocusMode === 'dictation';
   const showSpeaking = initialFocusMode === 'combined' || initialFocusMode === 'speaking';
+  const useSelfCheckSpeaking =
+    !isSpeechRecognitionSupported() || !isOnline || micFallbackTriggered;
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const clearFeedbackTimer = useCallback(() => {
     if (feedbackTimerRef.current) {
@@ -1593,6 +1684,8 @@ export function AudioSpeechStageModal({
     setSpeakingEvaluated(false);
     setSpeakingSkipped(false);
     setMicErrorMsg('');
+    setSelfCheckPracticeMarked(false);
+    selfCheckMistakeLoggedRef.current = false;
     speakMandarin(currentWord.hanzi);
 
     return () => {
@@ -1686,10 +1779,8 @@ export function AudioSpeechStageModal({
       typeof window !== 'undefined' &&
       (window.SpeechRecognition || window.webkitSpeechRecognition);
 
-    if (!SpeechRec) {
-      setMicErrorMsg(
-        'SpeechRecognition API is not supported in this browser. Click "Skip / Can\'t speak right now" below to continue.'
-      );
+    if (!SpeechRec || !isOnline) {
+      setMicFallbackTriggered(true);
       return;
     }
 
@@ -1743,8 +1834,20 @@ export function AudioSpeechStageModal({
       recognition.onerror = (event) => {
         setIsRecording(false);
         const errCode = event?.error || 'unknown';
+        if (
+          errCode === 'not-allowed' ||
+          errCode === 'service-not-allowed' ||
+          errCode === 'network' ||
+          errCode === 'audio-capture'
+        ) {
+          setMicFallbackTriggered(true);
+          setMicErrorMsg(
+            `Switched to Offline Self-Check (${errCode}). Listen, speak aloud, and self-assess below.`
+          );
+          return;
+        }
         setMicErrorMsg(
-          `Microphone access unavailable (${errCode}). Use "Skip / Can't speak right now" below to continue.`
+          `Microphone error (${errCode}). Try again or switch to Self-Check below.`
         );
       };
 
@@ -1755,9 +1858,48 @@ export function AudioSpeechStageModal({
       recognition.start();
     } catch (err) {
       setIsRecording(false);
+      setMicFallbackTriggered(true);
       setMicErrorMsg(
-        'Microphone blocked by browser/iframe permissions. Use "Skip / Can\'t speak right now" to proceed.'
+        'Microphone unavailable in this context. Switched to Offline Self-Check below.'
       );
+    }
+  };
+
+  const handleSelfCheckPass = () => {
+    if (speakingEvaluated || speakingSkipped) return;
+    const nextCombo = combo + 1;
+    const nextMax = Math.max(maxCombo, nextCombo);
+    setCombo(nextCombo);
+    setMaxCombo(nextMax);
+    soundFX.playCorrect(nextCombo);
+    const comboBonus = nextCombo >= 2 ? Math.min(3, nextCombo - 1) : 0;
+    const gain = 5 + comboBonus;
+    const nextBonus = bonusXp + gain;
+    setBonusXp(nextBonus);
+    setXpPopupAmount(gain);
+    setXpPopupKey((k) => k + 1);
+    setRecognizedText(currentWord.hanzi);
+    setSimilarityData({
+      score: 100,
+      matchedText: currentWord.hanzi,
+      feedback: 'Self-check passed! Great oral recall.'
+    });
+    setSpeakingEvaluated(true);
+    onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 0, completionsDelta: 1 });
+    const dictationAlreadyDone = !showDictation || dictationSubmitted;
+    scheduleAutoAdvanceIfReady(true, dictationAlreadyDone, true, nextBonus, nextMax);
+  };
+
+  const handleSelfCheckNeedPractice = () => {
+    soundFX.playPop();
+    speakMandarin(currentWord.hanzi);
+    setSelfCheckPracticeMarked(true);
+    setCombo(0);
+    if (!selfCheckMistakeLoggedRef.current) {
+      selfCheckMistakeLoggedRef.current = true;
+      if (currentWord?.hanzi) failedWordKeysRef.current.add(currentWord.hanzi);
+      if (currentWord?.id) failedWordKeysRef.current.add(currentWord.id);
+      onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
     }
   };
 
@@ -1792,9 +1934,15 @@ export function AudioSpeechStageModal({
     !speakingEvaluated &&
     (isMasteryTrial || ((masteryLevel >= 4 || isRun2OrHigher) && !showPinyinHint));
   const hideSpeakingHanzi = masteryLevel >= 7 && !speakingEvaluated && !showPinyinHint;
+  const showAudioStickyFooter =
+    canAdvance || (showSpeaking && selfCheckPracticeMarked && isDictationDone);
+  const audioFeedbackPassed =
+    (!showDictation || dictationResult?.isValid) &&
+    (!showSpeaking || (speakingEvaluated && (!similarityData || similarityData.score >= 50) && !speakingSkipped));
 
   return (
-    <StageModalMotionShell>
+    <StageModalMotionShell lockedViewport>
+      <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2">
         <SessionGameTopHud
           title={
             initialFocusMode === 'dictation'
@@ -1824,13 +1972,15 @@ export function AudioSpeechStageModal({
             onClose();
           }}
         />
+      </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
         <motion.div
           key={`audio-step-${stepIndex}`}
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-          className="my-auto space-y-4 py-3"
+          className="my-auto space-y-4 py-2"
         >
           {showDictation && (
             <div
@@ -2049,35 +2199,79 @@ export function AudioSpeechStageModal({
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleStartSpeechRecognition}
-                disabled={isRecording || speakingEvaluated || speakingSkipped}
-                className={`game-btn-3d w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all border ${
-                  isRecording
-                    ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-lg shadow-rose-950/50'
-                    : similarityData && similarityData.score >= 50
-                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                    : similarityData
-                    ? 'bg-rose-500/20 border-rose-500 text-rose-200'
-                    : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-md'
-                }`}
-              >
-                <Mic className="w-4 h-4" />
-                <span>
-                  {isRecording
-                    ? 'Listening in Mandarin (zh-CN)... Speak now!'
-                    : speakingEvaluated
-                    ? similarityData?.score >= 50
-                      ? '✓ Correct Pronunciation!'
-                      : `✗ Evaluated — Target: ${currentWord.hanzi} (${currentWord.pinyin})`
-                    : hideSpeakingHanzi
-                    ? 'Tap & Speak the Mandarin word'
-                    : hideSpeakingPinyin
-                    ? `Tap & Say "${currentWord.hanzi}"`
-                    : `Tap & Say "${currentWord.hanzi}" (${currentWord.pinyin})`}
-                </span>
-              </button>
+              {useSelfCheckSpeaking ? (
+                <div className="rounded-2xl bg-slate-950/90 border border-amber-500/40 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                      Offline Self-Check Speaking
+                    </span>
+                    <span className="text-[10px] font-bold text-slate-400">
+                      {!isOnline
+                        ? 'Offline'
+                        : !isSpeechRecognitionSupported()
+                        ? 'Browser Fallback'
+                        : 'Mic Fallback'}
+                    </span>
+                  </div>
+                  <p className="font-clarity text-xs text-slate-200 leading-snug break-words">
+                    Play the native audio above, speak{' '}
+                    <strong className="font-hanzi text-white">{currentWord.hanzi}</strong> aloud, then rate your pronunciation:
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={speakingEvaluated || speakingSkipped}
+                      onClick={handleSelfCheckPass}
+                      className="game-btn-3d py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 border-2 border-emerald-300 text-white font-extrabold text-xs text-center"
+                    >
+                      Said it accurately ✓
+                    </button>
+                    <button
+                      type="button"
+                      disabled={speakingEvaluated || speakingSkipped}
+                      onClick={handleSelfCheckNeedPractice}
+                      className="game-btn-3d py-2.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 border-2 border-amber-400/70 text-amber-200 font-extrabold text-xs text-center"
+                    >
+                      Need practice ↻
+                    </button>
+                  </div>
+                  {selfCheckPracticeMarked && !speakingEvaluated && (
+                    <p className="font-clarity text-[11px] font-bold text-amber-300 break-words">
+                      Replaying audio — marked for review. Speak again or tap Continue below.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartSpeechRecognition}
+                  disabled={isRecording || speakingEvaluated || speakingSkipped}
+                  className={`game-btn-3d w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 transition-all border ${
+                    isRecording
+                      ? 'bg-rose-600 text-white border-rose-400 animate-pulse shadow-lg shadow-rose-950/50'
+                      : similarityData && similarityData.score >= 50
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                      : similarityData
+                      ? 'bg-rose-500/20 border-rose-500 text-rose-200'
+                      : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-md'
+                  }`}
+                >
+                  <Mic className="w-4 h-4 shrink-0" />
+                  <span className="break-words">
+                    {isRecording
+                      ? 'Listening in Mandarin (zh-CN)... Speak now!'
+                      : speakingEvaluated
+                      ? similarityData?.score >= 50
+                        ? '✓ Correct Pronunciation!'
+                        : `✗ Evaluated — Target: ${currentWord.hanzi} (${currentWord.pinyin})`
+                      : hideSpeakingHanzi
+                      ? 'Tap & Speak the Mandarin word'
+                      : hideSpeakingPinyin
+                      ? `Tap & Say "${currentWord.hanzi}"`
+                      : `Tap & Say "${currentWord.hanzi}" (${currentWord.pinyin})`}
+                  </span>
+                </button>
+              )}
 
               {similarityData && (
                 <motion.div
@@ -2090,18 +2284,18 @@ export function AudioSpeechStageModal({
                       : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
                   }`}
                 >
-                  <div className="flex items-center justify-between text-xs">
-                    <div>
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <div className="min-w-0">
                       <span className="font-semibold opacity-80">Recognized Speech: </span>
-                      <span className="text-white font-black text-sm font-hanzi">
+                      <span className="text-white font-black text-sm font-hanzi break-words">
                         "{recognizedText || similarityData.matchedText}"
                       </span>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full font-black text-xs bg-black/30">
+                    <span className="px-2.5 py-0.5 rounded-full font-black text-xs bg-black/30 shrink-0">
                       {similarityData.score}% Match
                     </span>
                   </div>
-                  <p className="text-[11px] font-bold">
+                  <p className="text-[11px] font-bold break-words">
                     {similarityData.score >= 50
                       ? `✓ Correct! ${similarityData.feedback}`
                       : `✗ Incorrect — Correct answer: ${currentWord.hanzi} (${currentWord.pinyin})`}
@@ -2122,12 +2316,21 @@ export function AudioSpeechStageModal({
               )}
 
               {micErrorMsg && (
-                <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 p-2.5 text-[11px] text-amber-200">
-                  {micErrorMsg}
+                <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 p-2.5 text-[11px] text-amber-200 break-words flex items-center justify-between gap-2">
+                  <span>{micErrorMsg}</span>
+                  {!useSelfCheckSpeaking && (
+                    <button
+                      type="button"
+                      onClick={() => setMicFallbackTriggered(true)}
+                      className="px-2 py-1 rounded-lg bg-amber-500/25 border border-amber-400/60 text-amber-100 font-black text-[10px] shrink-0"
+                    >
+                      Self-Check
+                    </button>
+                  )}
                 </div>
               )}
 
-              {!speakingEvaluated && !speakingSkipped && (
+              {!useSelfCheckSpeaking && !speakingEvaluated && !speakingSkipped && (
                 <div className="flex items-center justify-between pt-1">
                   <button
                     type="button"
@@ -2142,24 +2345,50 @@ export function AudioSpeechStageModal({
             </div>
           )}
         </motion.div>
+      </div>
 
-        {canAdvance && isInspectingExample && (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                const payload = pendingAdvancePayloadRef.current;
-                advanceAudioSpeechNow(
-                  payload?.updatedBonusXp ?? bonusXp,
-                  payload?.updatedMaxCombo ?? maxCombo
-                );
-              }}
-              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+      {showAudioStickyFooter && (
+        <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p
+              className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                selfCheckPracticeMarked && !speakingEvaluated
+                  ? 'text-amber-300'
+                  : audioFeedbackPassed
+                  ? 'text-emerald-300'
+                  : 'text-rose-300'
+              }`}
             >
-              Continue →
-            </button>
+              {selfCheckPracticeMarked && !speakingEvaluated
+                ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
+                : audioFeedbackPassed
+                ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
+                : `Target: ${currentWord.hanzi} (${currentWord.pinyin})`}
+            </p>
+            <MandarinAudioControls
+              text={currentWord.hanzi}
+              isSlowMode={isSlowMode}
+              onSetSlowMode={onSetSlowMode}
+              speakMandarin={speakMandarin}
+              speakingState={speakingState}
+              size="sm"
+            />
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() => {
+              const payload = pendingAdvancePayloadRef.current;
+              advanceAudioSpeechNow(
+                payload?.updatedBonusXp ?? bonusXp,
+                payload?.updatedMaxCombo ?? maxCombo
+              );
+            }}
+            className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+          >
+            {stepIndex < words.length - 1 ? 'Continue →' : 'Finish →'}
+          </button>
+        </div>
+      )}
     </StageModalMotionShell>
   );
 }
@@ -2195,9 +2424,8 @@ export function BossChallengeModal({
   const isMasteryTrial = nodeLevel >= 2;
   const turnDurationSeconds = bossCfg.turnSeconds;
 
-  const questions = useMemo(
-    () => buildBossQuestionsForWords(words, pastLessonWords, nodeLevel, distractorContext),
-    [words, pastLessonWords, nodeLevel, distractorContext]
+  const [questions, setQuestions] = useState(() =>
+    buildBossQuestionsForWords(words, pastLessonWords, nodeLevel, distractorContext)
   );
   const [questionIndex, setQuestionIndex] = useState(0);
   const [hearts, setHearts] = useState(3);
@@ -2423,9 +2651,16 @@ export function BossChallengeModal({
     pendingNextHeartsRef.current = null;
     setIsInspectingExample(false);
     soundFX.playPop();
+    const freshQuestions = buildBossQuestionsForWords(
+      words,
+      pastLessonWords,
+      nodeLevel,
+      distractorContext
+    );
+    setQuestions(freshQuestions);
     setQuestionIndex(0);
     setHearts(3);
-    setBossHp(questions.length);
+    setBossHp(freshQuestions.length);
     setCombo(0);
     setBonusXp(0);
     setTimeLeft(turnDurationSeconds);
@@ -2459,128 +2694,129 @@ export function BossChallengeModal({
       ((currentQuestionMasteryLv >= 4 || isRun2OrHigher) && !showPinyinHint));
 
   return (
-    <StageModalMotionShell>
-        <div>
-          <SessionGameTopHud
-            title={isPracticeMode ? 'Practice Arena Quiz' : bossCfg.tierLabel}
-            subtitle={`Turn ${questionIndex + 1} of ${questions.length} • ${turnDurationSeconds}s/turn${
-              bossCfg.totalTimeLimitSec !== null ? ` • ${bossCfg.totalTimeLimitSec}s Cap` : ''
-            }`}
-            totalSegments={questions.length}
-            completedSegments={questionIndex + (isAnswered ? 1 : 0)}
-            combo={combo}
-            sessionSeconds={elapsedSeconds}
-            xpPopupKey={xpPopupKey}
-            xpPopupAmount={xpPopupAmount}
-            onClose={() => {
-              clearFeedbackTimer();
-              flushSessionTime();
-              onClose();
-            }}
-          />
+    <StageModalMotionShell lockedViewport>
+      <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2">
+        <SessionGameTopHud
+          title={isPracticeMode ? 'Practice Arena Quiz' : bossCfg.tierLabel}
+          subtitle={`Turn ${questionIndex + 1} of ${questions.length} • ${turnDurationSeconds}s/turn${
+            bossCfg.totalTimeLimitSec !== null ? ` • ${bossCfg.totalTimeLimitSec}s Cap` : ''
+          }`}
+          totalSegments={questions.length}
+          completedSegments={questionIndex + (isAnswered ? 1 : 0)}
+          combo={combo}
+          sessionSeconds={elapsedSeconds}
+          xpPopupKey={xpPopupKey}
+          xpPopupAmount={xpPopupAmount}
+          onClose={() => {
+            clearFeedbackTimer();
+            flushSessionTime();
+            onClose();
+          }}
+        />
 
-          {/* BOSS AVATAR (16x16 PIXEL JADE DRAGON SPRITE) & 12-BLOCK HP BAR VS PLAYER PIXEL HEARTS & 15s TIMER */}
-          <div className="mt-3 rounded-[2px] bg-slate-950 border-2 border-amber-500 p-3 space-y-2.5">
-            {/* Boss Row */}
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <div
-                  className={`w-12 h-12 rounded-[2px] flex items-center justify-center border-2 shrink-0 overflow-hidden transition-transform ${
-                    bossDamageAnim
-                      ? 'border-rose-400 bg-rose-950'
-                      : 'border-emerald-400 bg-emerald-950'
-                  }`}
-                >
-                  <PixelJadeDragonSprite damaged={bossDamageAnim} className="w-11 h-11" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-pixel-header text-[9px] text-amber-300 truncate">
-                      Jade Dragon Boss
-                    </span>
-                    {bossDamageAnim && (
-                      <span className="font-pixel-header text-[9px] text-rose-400 animate-bounce">
-                        -1 HP!
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-1.5 max-w-[165px]">
-                    <PixelBlockGauge
-                      value={bossHp}
-                      max={maxBossHp}
-                      blocks={12}
-                      filledClass={bossDamageAnim ? 'bg-rose-500' : 'bg-emerald-400'}
-                      emptyClass="bg-slate-900"
-                      heightClass="h-2"
-                    />
-                  </div>
-                </div>
+        {/* BOSS AVATAR (16x16 PIXEL JADE DRAGON SPRITE) & 12-BLOCK HP BAR VS PLAYER PIXEL HEARTS & 15s TIMER */}
+        <div className="mt-2.5 rounded-[2px] bg-slate-950 border-2 border-amber-500 p-2.5 space-y-2">
+          {/* Boss Row */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <div
+                className={`w-10 h-10 rounded-[2px] flex items-center justify-center border-2 shrink-0 overflow-hidden transition-transform ${
+                  bossDamageAnim
+                    ? 'border-rose-400 bg-rose-950'
+                    : 'border-emerald-400 bg-emerald-950'
+                }`}
+              >
+                <PixelJadeDragonSprite damaged={bossDamageAnim} className="w-9 h-9" />
               </div>
-
-              <div className="text-right shrink-0">
-                <span className="font-pixel-header text-[8px] uppercase text-emerald-300 block">
-                  Boss HP
-                </span>
-                <span className="font-pixel-header text-[11px] text-white">
-                  {bossHp}/{maxBossHp}
-                </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-pixel-header text-[9px] text-amber-300 truncate">
+                    Jade Dragon Boss
+                  </span>
+                  {bossDamageAnim && (
+                    <span className="font-pixel-header text-[9px] text-rose-400 animate-bounce shrink-0">
+                      -1 HP!
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 max-w-[165px]">
+                  <PixelBlockGauge
+                    value={bossHp}
+                    max={maxBossHp}
+                    blocks={12}
+                    filledClass={bossDamageAnim ? 'bg-rose-500' : 'bg-emerald-400'}
+                    emptyClass="bg-slate-900"
+                    heightClass="h-2"
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Player Pixel Hearts & 15s Turn Timer Bar */}
-            <div className="flex items-center justify-between pt-2 border-t-2 border-slate-800">
-              <div
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] bg-slate-900 border-2 border-rose-500/70 ${
-                  playerDamageAnim ? 'animate-game-shake bg-rose-950 border-rose-400' : ''
-                }`}
-              >
-                <Shield className="w-3.5 h-3.5 text-rose-400 mr-0.5" />
-                {[1, 2, 3].map((heartIdx) => (
-                  <PixelHeartSprite
-                    key={heartIdx}
-                    filled={heartIdx <= hearts}
-                    className="w-4 h-4"
-                  />
-                ))}
-              </div>
+            <div className="text-right shrink-0">
+              <span className="font-pixel-header text-[8px] uppercase text-emerald-300 block">
+                Boss HP
+              </span>
+              <span className="font-pixel-header text-[11px] text-white">
+                {bossHp}/{maxBossHp}
+              </span>
+            </div>
+          </div>
 
-              <div className="flex items-center gap-1.5">
-                {bossCfg.totalTimeLimitSec !== null && totalTimeLeft !== null && (
-                  <div
-                    title="Total Battle Clock"
-                    className={`flex items-center gap-1 px-2.5 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
-                      totalTimeLeft <= 15
-                        ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
-                        : 'bg-slate-900 border-purple-400/70 text-purple-200'
-                    }`}
-                  >
-                    <Flame className="w-3.5 h-3.5 text-rose-400" />
-                    <span>{formatBossClockMmSs(totalTimeLeft)}</span>
-                  </div>
-                )}
+          {/* Player Pixel Hearts & 15s Turn Timer Bar */}
+          <div className="flex items-center justify-between pt-2 border-t-2 border-slate-800">
+            <div
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] bg-slate-900 border-2 border-rose-500/70 ${
+                playerDamageAnim ? 'animate-game-shake bg-rose-950 border-rose-400' : ''
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 text-rose-400 mr-0.5" />
+              {[1, 2, 3].map((heartIdx) => (
+                <PixelHeartSprite
+                  key={heartIdx}
+                  filled={heartIdx <= hearts}
+                  className="w-4 h-4"
+                />
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {bossCfg.totalTimeLimitSec !== null && totalTimeLeft !== null && (
                 <div
-                  title="Per-Turn Clock"
+                  title="Total Battle Clock"
                   className={`flex items-center gap-1 px-2.5 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
-                    timeLeft <= 5
+                    totalTimeLeft <= 15
                       ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
-                      : 'bg-slate-900 border-amber-500/70 text-amber-300'
+                      : 'bg-slate-900 border-purple-400/70 text-purple-200'
                   }`}
                 >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>{timeLeft}s</span>
+                  <Flame className="w-3.5 h-3.5 text-rose-400" />
+                  <span>{formatBossClockMmSs(totalTimeLeft)}</span>
                 </div>
+              )}
+              <div
+                title="Per-Turn Clock"
+                className={`flex items-center gap-1 px-2.5 py-1 rounded-[2px] font-pixel-header text-[10px] border-2 ${
+                  timeLeft <= 5
+                    ? 'bg-rose-950 border-rose-400 text-rose-200 animate-pulse'
+                    : 'bg-slate-900 border-amber-500/70 text-amber-300'
+                }`}
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span>{timeLeft}s</span>
               </div>
             </div>
           </div>
         </div>
+      </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
         {status === 'playing' && (
           <motion.div
             key={`boss-turn-${questionIndex}`}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="my-auto space-y-4 py-3"
+            className="my-auto space-y-4 py-2"
           >
             <div
               className={`rounded-3xl bg-gradient-to-b from-purple-950/60 to-slate-800/90 border border-purple-500/40 p-5 text-center space-y-2 shadow-xl ${
@@ -2837,22 +3073,47 @@ export function BossChallengeModal({
             </div>
           </motion.div>
         )}
+      </div>
 
-        {status === 'playing' && isAnswered && isInspectingExample && (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() =>
-                advanceBossTurnNow(
-                  pendingNextHeartsRef.current !== null ? pendingNextHeartsRef.current : hearts
-                )
-              }
-              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+      {status === 'playing' && isAnswered && (
+        <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p
+              className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                selectedWasCorrect ? 'text-emerald-300' : 'text-rose-300'
+              }`}
             >
-              Next Turn →
-            </button>
+              {selectedOptionId === 'timeout'
+                ? `⏰ Time ran out — Answer: ${correctOptionObj?.text}`
+                : selectedWasCorrect
+                ? '✓ Correct! Direct hit (-1 Boss HP)'
+                : `✗ Answer: ${correctOptionObj?.text}`}
+            </p>
+            <MandarinAudioControls
+              text={currentQuestion.speechText}
+              isSlowMode={isSlowMode}
+              onSetSlowMode={onSetSlowMode}
+              speakMandarin={speakMandarin}
+              speakingState={speakingState}
+              size="sm"
+            />
           </div>
-        )}
+          <button
+            type="button"
+            onClick={() =>
+              advanceBossTurnNow(
+                pendingNextHeartsRef.current !== null ? pendingNextHeartsRef.current : hearts
+              )
+            }
+            className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+          >
+            {questionIndex < questions.length - 1 &&
+            (pendingNextHeartsRef.current !== null ? pendingNextHeartsRef.current : hearts) > 0
+              ? 'Next Turn →'
+              : 'Continue →'}
+          </button>
+        </div>
+      )}
     </StageModalMotionShell>
   );
 }

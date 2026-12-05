@@ -2907,6 +2907,17 @@ export function computeNodeLevelXpMultiplier(currentNodeLevel = 0) {
 }
 
 /**
+ * Pre-flight detection for Web SpeechRecognition support.
+ * @returns {boolean}
+ */
+export function isSpeechRecognitionSupported() {
+  return (
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition)
+  );
+}
+
+/**
  * @param {any[]} [words]
  * @param {string[]} [allowedModalities]
  * @param {string} [badgeText]
@@ -2927,6 +2938,9 @@ export function buildDynamicModalityQueue(
   generativeReadiness
 ) {
   const cleanNodeLevel = Math.max(0, Math.floor(Number(nodeLevel) || 0));
+  const speechRecAvailable =
+    isSpeechRecognitionSupported() &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false);
   const safeWords =
     Array.isArray(words) && words.length > 0 ? words : UNIT_1_WORDS;
   const normalizedSafeWords = safeWords.map((w, idx) => ({
@@ -2940,8 +2954,13 @@ export function buildDynamicModalityQueue(
       ? [...allowedModalities]
       : ['recognition'];
 
+  // Substitute 'speaking' with 'listening' (Audio Dictation) when SpeechRecognition is unavailable or offline
+  const normalizedBaseModes = rawBaseModes.map((m) =>
+    m === 'speaking' && !speechRecAvailable ? 'listening' : m
+  );
+
   // Mix reverse_meaning_mc into meaning_mc nodes on Run 2 (nodeLevel === 1) and alongside cloze on Run 3 (nodeLevel >= 2)
-  const baseModes = [...rawBaseModes];
+  const baseModes = Array.from(new Set(normalizedBaseModes));
   if (baseModes.includes('meaning_mc')) {
     if (cleanNodeLevel === 1 && !baseModes.includes('reverse_meaning_mc')) {
       baseModes.unshift('reverse_meaning_mc');
@@ -3274,8 +3293,18 @@ export function buildDynamicModalityQueue(
         : ['reverse_meaning_mc', 'meaning_mc', 'listening', 'cloze'];
     const fallbackPastModes =
       cleanNodeLevel >= 1
-        ? ['reverse_meaning_mc', 'listening', 'cloze', 'speaking']
-        : ['meaning_mc', 'listening', 'speaking', 'cloze'];
+        ? [
+            'reverse_meaning_mc',
+            'listening',
+            'cloze',
+            ...(speechRecAvailable ? ['speaking'] : [])
+          ]
+        : [
+            'meaning_mc',
+            'listening',
+            ...(speechRecAvailable ? ['speaking'] : []),
+            'cloze'
+          ];
 
     // ~20% of the node's question queue (1 to 2 review items) + 1 extra item on Run 2/3 (nodeLevel >= 1)
     const baseReviewCount = coreQueue.length >= 6 ? 2 : 1;

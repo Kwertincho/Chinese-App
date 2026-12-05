@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Download, X, WifiOff } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, X, WifiOff, RefreshCw } from 'lucide-react';
 
 // Module-level PWA install prompt store so beforeinstallprompt survives Title Screen -> App transitions
 const pwaInstallStore = {
@@ -180,6 +180,143 @@ export function OfflineIndicator() {
     <div className="fixed top-32 left-1/2 -translate-x-1/2 z-40 flex items-center gap-1.5 rounded-full bg-amber-500/95 border border-amber-200 px-3 py-1 text-[11px] font-black text-slate-950 shadow-lg">
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>Offline Mode — Study data cached locally</span>
+    </div>
+  );
+}
+
+const UPDATE_CHECK_THROTTLE_MS = 30 * 60 * 1000;
+
+export function PWAUpdateBanner() {
+  const [waitingWorker, setWaitingWorker] = useState(null);
+  const [dismissed, setDismissed] = useState(false);
+  const hasReloadedRef = useRef(false);
+  const lastUpdateCheckRef = useRef(0);
+  const regRef = useRef(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    let isMounted = true;
+    let activeReg = null;
+    let installingWorkerRef = null;
+
+    const attachInstallingListener = (worker) => {
+      if (!worker) return;
+      installingWorkerRef = worker;
+      const handleStateChange = () => {
+        if (!isMounted) return;
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+          setWaitingWorker(worker);
+          setDismissed(false);
+        }
+      };
+      worker.addEventListener('statechange', handleStateChange);
+      if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+        setWaitingWorker(worker);
+        setDismissed(false);
+      }
+    };
+
+    const handleUpdateFound = () => {
+      if (!activeReg || !isMounted) return;
+      attachInstallingListener(activeReg.installing);
+    };
+
+    const handleControllerChange = () => {
+      if (hasReloadedRef.current) return;
+      hasReloadedRef.current = true;
+      window.location.reload();
+    };
+
+    navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange);
+
+    navigator.serviceWorker
+      .getRegistration()
+      .then((reg) => {
+        if (!reg || !isMounted) return;
+        activeReg = reg;
+        regRef.current = reg;
+        lastUpdateCheckRef.current = Date.now();
+
+        if (reg.waiting) {
+          setWaitingWorker(reg.waiting);
+          setDismissed(false);
+        }
+        if (reg.installing) {
+          attachInstallingListener(reg.installing);
+        }
+        reg.addEventListener('updatefound', handleUpdateFound);
+      })
+      .catch(() => {
+        // Ignore service worker lookup failures in restricted contexts
+      });
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const reg = regRef.current;
+      if (!reg) return;
+      const now = Date.now();
+      if (now - lastUpdateCheckRef.current < UPDATE_CHECK_THROTTLE_MS) return;
+      lastUpdateCheckRef.current = now;
+      reg.update().catch(() => {});
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      isMounted = false;
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange);
+      if (activeReg) {
+        activeReg.removeEventListener('updatefound', handleUpdateFound);
+      }
+      installingWorkerRef = null;
+    };
+  }, []);
+
+  if (!waitingWorker || dismissed) return null;
+
+  const handleReload = () => {
+    try {
+      waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+    } catch {
+      if (!hasReloadedRef.current) {
+        hasReloadedRef.current = true;
+        window.location.reload();
+      }
+    }
+  };
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 w-[calc(100%-1.5rem)] max-w-sm rounded-[2px] bg-slate-950/95 border-2 border-amber-400 shadow-[0_4px_0_#020617] px-3 py-2.5 flex items-center justify-between gap-2.5"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <RefreshCw className="w-4 h-4 text-amber-400 shrink-0" />
+        <span className="font-clarity text-xs font-extrabold text-amber-100 truncate">
+          New version available
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          onClick={handleReload}
+          className="game-btn-3d px-2.5 py-1 rounded-[2px] bg-emerald-500 hover:bg-emerald-400 border-2 border-emerald-200 text-slate-950 font-pixel-header text-[8px] uppercase tracking-wider"
+        >
+          Reload
+        </button>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label="Dismiss update notification"
+          className="p-1 rounded-[2px] bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 hover:text-white"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
     </div>
   );
 }

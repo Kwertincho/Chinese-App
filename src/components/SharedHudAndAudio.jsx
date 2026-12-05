@@ -575,18 +575,33 @@ export function SessionGameTopHud({
   );
 
   return (
-    <div className="space-y-2.5 border-b-2 border-slate-700 pb-3 relative">
+    <div className="space-y-2 border-b-2 border-slate-700 pb-2.5 relative">
+      {/* Row 1: Utility controls (Back button left; compact Timer + Streak + optional action right) */}
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onClose}
           className="game-btn-3d px-2.5 py-1.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-slate-200 flex items-center gap-1 text-xs font-bold shrink-0"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-4 h-4 shrink-0" />
           <span>Map</span>
         </button>
 
-        <div className="text-center min-w-0 flex-1 px-1">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <SessionTimerBadge seconds={sessionSeconds} />
+          {combo >= 2 && (
+            <div className="px-2 py-1 rounded-[2px] bg-amber-500/20 border-2 border-amber-400 text-amber-300 text-[10px] font-black flex items-center gap-1 animate-bounce shrink-0">
+              <PixelFlameSprite active={true} className="w-3.5 h-3.5 shrink-0" />
+              <span>{combo}x</span>
+            </div>
+          )}
+          {rightElement && <div className="shrink-0">{rightElement}</div>}
+        </div>
+      </div>
+
+      {/* Row 2: Full-width Mode & Step Header + Non-Overlapping Floating +XP Toast */}
+      <div className="w-full min-w-0 relative flex items-center justify-between gap-2">
+        <div className="w-full min-w-0">
           <ScrollingText
             text={title}
             className="font-pixel-header text-[9px] uppercase text-amber-400"
@@ -597,16 +612,15 @@ export function SessionGameTopHud({
           />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          <SessionTimerBadge seconds={sessionSeconds} />
-          {combo >= 2 && (
-            <div className="px-2 py-1 rounded-[2px] bg-amber-500/20 border-2 border-amber-400 text-amber-300 text-[10px] font-black flex items-center gap-1 animate-bounce">
-              <PixelFlameSprite active={true} className="w-3.5 h-3.5" />
-              <span>{combo}x</span>
-            </div>
-          )}
-          {rightElement}
-        </div>
+        {xpPopupKey > 0 && (
+          <div
+            key={xpPopupKey}
+            className="animate-xp-float pointer-events-none absolute right-0 -bottom-0.5 z-30 px-2 py-0.5 rounded-[2px] bg-emerald-500 text-slate-950 font-pixel-header text-[9px] border-2 border-emerald-200 flex items-center gap-1 shadow-md"
+          >
+            <PixelCoinSprite className="w-3 h-3 shrink-0" />
+            <span>+{xpPopupAmount} XP</span>
+          </div>
+        )}
       </div>
 
       {/* Segmented Rectangular Pixel-Block Session Progress Bar */}
@@ -628,17 +642,6 @@ export function SessionGameTopHud({
           );
         })}
       </div>
-
-      {/* Floating "+XP" Pixel Popup on Correct Answers */}
-      {xpPopupKey > 0 && (
-        <div
-          key={xpPopupKey}
-          className="animate-xp-float pointer-events-none absolute right-2 top-9 z-30 px-2.5 py-1 rounded-[2px] bg-emerald-500 text-slate-950 font-pixel-header text-[10px] border-2 border-emerald-200 flex items-center gap-1"
-        >
-          <PixelCoinSprite className="w-3.5 h-3.5" />
-          <span>+{xpPopupAmount} XP</span>
-        </div>
-      )}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hanzi-app-cache-v7';
+const CACHE_NAME = 'hanzi-app-cache-v8';
 
 const CORE_ASSETS = [
   '/',
@@ -22,7 +22,6 @@ const PREWARM_HANZI_DATA = Array.from(
 ).map((ch) => `https://cdn.jsdelivr.net/npm/hanzi-writer-data@2.0/${encodeURIComponent(ch)}.json`);
 
 self.addEventListener('install', (event) => {
-  self.skipWaiting();
   event.waitUntil(
     caches.open(CACHE_NAME).then(async (cache) => {
       await Promise.allSettled(
@@ -38,6 +37,12 @@ self.addEventListener('install', (event) => {
       );
     })
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

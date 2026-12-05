@@ -60,7 +60,8 @@ import {
   buildConfusableDrillItems,
   CJK_SINGLE_CHAR_REGEX,
   extractWritableCjkChars,
-  isWordDiscovered
+  isWordDiscovered,
+  isSpeechRecognitionSupported
 } from '../utils/mandarinHelpers.js';
 import {
   ChaoToneVisualizer,
@@ -101,6 +102,7 @@ export function ClozeExerciseCard({
   lessonPool = UNIT_1_WORDS,
   seed = 0,
   nodeLevel = 0,
+  precomputedData = null,
   selectedOptionId,
   isCompleted,
   cardAnim = 'idle',
@@ -111,10 +113,28 @@ export function ClozeExerciseCard({
   onSelectOption,
   onInspectOpenChange = null
 }) {
-  const clozeData = useMemo(
-    () => buildClozeExerciseData(word, lessonPool, seed, nodeLevel, distractorContext),
-    [word, lessonPool, seed, nodeLevel, distractorContext]
+  const latestLessonPoolRef = useRef(lessonPool);
+  latestLessonPoolRef.current = lessonPool;
+  const latestDistractorContextRef = useRef(distractorContext);
+  latestDistractorContextRef.current = distractorContext;
+  const latestWordRef = useRef(word);
+  latestWordRef.current = word;
+  const clozeMemoKey = `${word?.id || word?.hanzi || ''}::${seed}::${nodeLevel}`;
+
+  const fallbackClozeData = useMemo(
+    () =>
+      precomputedData
+        ? null
+        : buildClozeExerciseData(
+            latestWordRef.current,
+            latestLessonPoolRef.current,
+            seed,
+            nodeLevel,
+            latestDistractorContextRef.current
+          ),
+    [precomputedData, clozeMemoKey]
   );
+  const clozeData = precomputedData || fallbackClozeData;
 
   // Anti-Spoiler Rule: Cloze tests contextual reading deduction.
   // Never expose audio or Pinyin hints before the learner selects an option.
@@ -256,6 +276,7 @@ export function ClassifierExerciseCard({
   lessonPool = UNIT_1_WORDS,
   unlockedClassifiers = [],
   seed = 0,
+  precomputedData = null,
   selectedOptionId,
   isCompleted,
   cardAnim = 'idle',
@@ -266,10 +287,24 @@ export function ClassifierExerciseCard({
   onSelectOption,
   onInspectOpenChange = null
 }) {
-  const classifierData = useMemo(
-    () => buildClassifierExerciseData(item, seed, unlockedClassifiers),
-    [item, seed, unlockedClassifiers]
+  const latestItemRef = useRef(item);
+  latestItemRef.current = item;
+  const latestUnlockedClassifiersRef = useRef(unlockedClassifiers);
+  latestUnlockedClassifiersRef.current = unlockedClassifiers;
+  const classifierMemoKey = `${item?.id || item?.noun || item?.classifier || ''}::${seed}`;
+
+  const fallbackClassifierData = useMemo(
+    () =>
+      precomputedData
+        ? null
+        : buildClassifierExerciseData(
+            latestItemRef.current,
+            seed,
+            latestUnlockedClassifiersRef.current
+          ),
+    [precomputedData, classifierMemoKey]
   );
+  const classifierData = precomputedData || fallbackClassifierData;
 
   // Strict Anti-Spoiler Rule: Measure Words tests grammar/classifier recall.
   // Never expose audio or Pinyin hints before the learner selects a classifier.
@@ -426,6 +461,7 @@ export function DialogueQaExerciseCard({
   lessonPool = UNIT_1_WORDS,
   nodeLevel = 0,
   seed = 0,
+  precomputedData = null,
   selectedOptionId,
   isCompleted,
   cardAnim = 'idle',
@@ -436,10 +472,24 @@ export function DialogueQaExerciseCard({
   onSelectOption,
   onInspectOpenChange = null
 }) {
-  const dialogueData = useMemo(
-    () => buildDialogueQaExerciseData(pair, seed, unlockedPairs),
-    [pair, seed, unlockedPairs]
+  const latestPairRef = useRef(pair);
+  latestPairRef.current = pair;
+  const latestUnlockedPairsRef = useRef(unlockedPairs);
+  latestUnlockedPairsRef.current = unlockedPairs;
+  const dialogueMemoKey = `${pair?.id || pair?.questionHanzi || ''}::${seed}`;
+
+  const fallbackDialogueData = useMemo(
+    () =>
+      precomputedData
+        ? null
+        : buildDialogueQaExerciseData(
+            latestPairRef.current,
+            seed,
+            latestUnlockedPairsRef.current
+          ),
+    [precomputedData, dialogueMemoKey]
   );
+  const dialogueData = precomputedData || fallbackDialogueData;
 
   // Anti-Spoiler Rule: Never auto-play audio or expose audio controls before answering.
   // Hide Pinyin hints before answering when word mastery is Lv. 4+ or on Run 2+/Trial 3.
@@ -893,7 +943,7 @@ export function ToneSandhiDrillModal({
   onComplete
 }) {
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
-  const drillQueue = useMemo(() => {
+  const [drillQueue] = useState(() => {
     const rawList = Array.isArray(words) && words.length > 0 ? words : UNIT_1_WORDS;
     const seenHanzi = new Set();
     const uniqueWords = [];
@@ -933,7 +983,7 @@ export function ToneSandhiDrillModal({
       ordered.length > 0 ? ordered : UNIT_1_WORDS.map((w, idx) => normalizeWordEntry(w, idx));
     const cap = Math.min(10, safeOrdered.length);
     return safeOrdered.slice(0, cap);
-  }, [words]);
+  });
 
   const [stepIdx, setStepIdx] = useState(0);
   const [selectedChoiceId, setSelectedChoiceId] = useState(null);
@@ -951,8 +1001,8 @@ export function ToneSandhiDrillModal({
   const failedWordKeysRef = useRef(new Set());
   const currentWord = drillQueue[stepIdx] || drillQueue[0];
   const drillData = useMemo(
-    () => buildToneSandhiOptions(currentWord, stepIdx),
-    [currentWord, stepIdx]
+    () => buildToneSandhiOptions(drillQueue[stepIdx] || drillQueue[0], stepIdx),
+    [drillQueue, stepIdx]
   );
 
   const clearFeedbackTimer = useCallback(() => {
@@ -1041,135 +1091,186 @@ export function ToneSandhiDrillModal({
     }, delayMs);
   };
 
+  const handleAdvanceToneSandhiNow = () => {
+    clearFeedbackTimer();
+    soundFX.playPop();
+    if (stepIdx < drillQueue.length - 1) {
+      setStepIdx((prev) => prev + 1);
+    } else {
+      flushSessionTime();
+      onComplete(
+        Array.from(passedWordsRef.current.values()),
+        25 + bonusXp,
+        maxCombo,
+        Array.from(failedWordKeysRef.current)
+      );
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
-      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
-        <SessionGameTopHud
-          title="Tone & Sandhi Ear Drill • 声调辨析"
-          subtitle={`Item ${stepIdx + 1} of ${drillQueue.length} • Listen & Identify Tones`}
-          totalSegments={drillQueue.length}
-          completedSegments={stepIdx + (isAnswered ? 1 : 0)}
-          combo={combo}
-          sessionSeconds={elapsedSeconds}
-          xpPopupKey={xpPopupKey}
-          xpPopupAmount={xpPopupAmount}
-          onClose={handleCloseModal}
-        />
+      <div className="w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden">
+        <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2">
+          <SessionGameTopHud
+            title="Tone & Sandhi Ear Drill • 声调辨析"
+            subtitle={`Item ${stepIdx + 1} of ${drillQueue.length} • Listen & Identify Tones`}
+            totalSegments={drillQueue.length}
+            completedSegments={stepIdx + (isAnswered ? 1 : 0)}
+            combo={combo}
+            sessionSeconds={elapsedSeconds}
+            xpPopupKey={xpPopupKey}
+            xpPopupAmount={xpPopupAmount}
+            onClose={handleCloseModal}
+          />
+        </div>
 
-        <div className="my-auto space-y-4 py-3">
-          <div
-            className={`rounded-3xl bg-slate-800/90 border p-5 text-center space-y-3 shadow-xl transition-all ${
-              cardAnim === 'wrong'
-                ? 'border-rose-500 animate-game-shake'
-                : cardAnim === 'correct'
-                ? 'border-emerald-400 animate-game-green-pulse'
-                : 'border-amber-500/40'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center gap-1">
-                <Headphones className="w-3 h-3" />
-                <span>Pinyin Hidden • Ear Check</span>
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
+          <div className="my-auto space-y-4 py-2">
+            <div
+              className={`rounded-3xl bg-slate-800/90 border p-5 text-center space-y-3 shadow-xl transition-all ${
+                cardAnim === 'wrong'
+                  ? 'border-rose-500 animate-game-shake'
+                  : cardAnim === 'correct'
+                  ? 'border-emerald-400 animate-game-green-pulse'
+                  : 'border-amber-500/40'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 flex items-center gap-1">
+                  <Headphones className="w-3 h-3" />
+                  <span>Pinyin Hidden • Ear Check</span>
+                </span>
+                <MandarinAudioControls
+                  text={currentWord.hanzi}
+                  isSlowMode={isSlowMode}
+                  onSetSlowMode={onSetSlowMode}
+                  speakMandarin={speakMandarin}
+                  speakingState={speakingState}
+                />
+              </div>
+
+              <div className="py-2 space-y-1.5">
+                <div className="font-hanzi text-5xl font-black text-white tracking-wider">
+                  {currentWord.hanzi}
+                </div>
+                <div className="font-clarity text-[15px] font-bold text-slate-300">
+                  Meaning: <span className="text-emerald-300">{currentWord.meaning || currentWord.english}</span>
+                </div>
+
+                {isAnswered ? (
+                  <div className="pt-2 space-y-1.5">
+                    <div className="font-pinyin text-rose-400">
+                      {currentWord.pinyin}{' '}
+                      <span className="text-sm text-slate-400">({currentWord.pinyinNum})</span>
+                    </div>
+                    <ChaoToneVisualizer
+                      pinyin={currentWord.pinyin}
+                      hanzi={currentWord.hanzi}
+                      compact
+                    />
+                  </div>
+                ) : (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950 border border-slate-800 font-clarity text-sm font-bold text-amber-300 mt-1">
+                    <span>🔊 Listen carefully and choose the spoken tone pattern</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 4 Tone Pattern Choices derived from pinyinNum & Sandhi Rules */}
+            <div className="space-y-2">
+              <span className="font-clarity text-sm font-bold text-slate-300 block">
+                Select the correct Tone & Sandhi pattern:
               </span>
+              {drillData.choices.map((choice) => {
+                const isSelected = selectedChoiceId === choice.id;
+                let btnStyle =
+                  'bg-slate-800/90 hover:bg-slate-800 border-slate-700 text-slate-100';
+                if (isAnswered && choice.isCorrect) {
+                  btnStyle =
+                    'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-black';
+                } else if (isAnswered && isSelected && !choice.isCorrect) {
+                  btnStyle = 'bg-rose-500/20 border-rose-500 text-rose-200 font-bold';
+                } else if (isAnswered) {
+                  btnStyle = 'bg-slate-900 border-slate-800 text-slate-500 opacity-60';
+                }
+
+                return (
+                  <button
+                    key={choice.id}
+                    type="button"
+                    disabled={isAnswered}
+                    onClick={() => handleSelectToneChoice(choice)}
+                    className={`game-btn-3d font-clarity w-full p-3.5 rounded-2xl border text-left text-[15px] font-bold flex items-center justify-between transition-all ${btnStyle}`}
+                  >
+                    <span className="font-clarity">{choice.label}</span>
+                    {isAnswered && choice.isCorrect && (
+                      <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                    )}
+                    {isAnswered && isSelected && !choice.isCorrect && (
+                      <X className="w-4 h-4 text-rose-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {isAnswered && (
+              <div
+                className={`rounded-2xl p-3 text-xs space-y-1 border ${
+                  wasCorrect
+                    ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
+                    : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="font-black break-words">
+                    {wasCorrect
+                      ? `✓ Correct! ${drillData.correctPattern.label}`
+                      : `✗ Incorrect — Correct answer: ${drillData.correctPattern.label}`}
+                  </span>
+                  {drillData.correctPattern.isSandhi && (
+                    <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 shrink-0">
+                      ⚡ Sandhi Active
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] opacity-90 break-words">{drillData.correctPattern.detailNote}</p>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {isAnswered && (
+          <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p
+                className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                  wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {wasCorrect
+                  ? `✓ ${drillData.correctPattern.label}`
+                  : `✗ Answer: ${drillData.correctPattern.label}`}
+              </p>
               <MandarinAudioControls
                 text={currentWord.hanzi}
                 isSlowMode={isSlowMode}
                 onSetSlowMode={onSetSlowMode}
                 speakMandarin={speakMandarin}
                 speakingState={speakingState}
+                size="sm"
               />
             </div>
-
-            <div className="py-2 space-y-1.5">
-              <div className="font-hanzi text-5xl font-black text-white tracking-wider">
-                {currentWord.hanzi}
-              </div>
-              <div className="font-clarity text-[15px] font-bold text-slate-300">
-                Meaning: <span className="text-emerald-300">{currentWord.meaning || currentWord.english}</span>
-              </div>
-
-              {isAnswered ? (
-                <div className="pt-2 space-y-1.5">
-                  <div className="font-pinyin text-rose-400">
-                    {currentWord.pinyin}{' '}
-                    <span className="text-sm text-slate-400">({currentWord.pinyinNum})</span>
-                  </div>
-                  <ChaoToneVisualizer
-                    pinyin={currentWord.pinyin}
-                    hanzi={currentWord.hanzi}
-                    compact
-                  />
-                </div>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950 border border-slate-800 font-clarity text-sm font-bold text-amber-300 mt-1">
-                  <span>🔊 Listen carefully and choose the spoken tone pattern</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* 4 Tone Pattern Choices derived from pinyinNum & Sandhi Rules */}
-          <div className="space-y-2">
-            <span className="font-clarity text-sm font-bold text-slate-300 block">
-              Select the correct Tone & Sandhi pattern:
-            </span>
-            {drillData.choices.map((choice) => {
-              const isSelected = selectedChoiceId === choice.id;
-              let btnStyle =
-                'bg-slate-800/90 hover:bg-slate-800 border-slate-700 text-slate-100';
-              if (isAnswered && choice.isCorrect) {
-                btnStyle =
-                  'bg-emerald-500/20 border-emerald-400 text-emerald-200 font-black';
-              } else if (isAnswered && isSelected && !choice.isCorrect) {
-                btnStyle = 'bg-rose-500/20 border-rose-500 text-rose-200 font-bold';
-              } else if (isAnswered) {
-                btnStyle = 'bg-slate-900 border-slate-800 text-slate-500 opacity-60';
-              }
-
-              return (
-                <button
-                  key={choice.id}
-                  type="button"
-                  disabled={isAnswered}
-                  onClick={() => handleSelectToneChoice(choice)}
-                  className={`game-btn-3d font-clarity w-full p-3.5 rounded-2xl border text-left text-[15px] font-bold flex items-center justify-between transition-all ${btnStyle}`}
-                >
-                  <span className="font-clarity">{choice.label}</span>
-                  {isAnswered && choice.isCorrect && (
-                    <Check className="w-4 h-4 text-emerald-400 shrink-0" />
-                  )}
-                  {isAnswered && isSelected && !choice.isCorrect && (
-                    <X className="w-4 h-4 text-rose-400 shrink-0" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {isAnswered && (
-            <div
-              className={`rounded-2xl p-3 text-xs space-y-1 border ${
-                wasCorrect
-                  ? 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200'
-                  : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
-              }`}
+            <button
+              type="button"
+              onClick={handleAdvanceToneSandhiNow}
+              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
             >
-              <div className="flex items-center justify-between">
-                <span className="font-black">
-                  {wasCorrect
-                    ? `✓ Correct! ${drillData.correctPattern.label}`
-                    : `✗ Incorrect — Correct answer: ${drillData.correctPattern.label}`}
-                </span>
-                {drillData.correctPattern.isSandhi && (
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40">
-                    ⚡ Sandhi Active
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] opacity-90">{drillData.correctPattern.detailNote}</p>
-            </div>
-          )}
-        </div>
+              {stepIdx < drillQueue.length - 1 ? 'Continue →' : 'Finish →'}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -1194,7 +1295,7 @@ export function HskMockExamModal({
     !submitted,
     onRecordStudySeconds
   );
-  const questions = useMemo(() => buildHskMockExamQuestions(words), [words]);
+  const [questions] = useState(() => buildHskMockExamQuestions(words));
   const [currentIdx, setCurrentIdx] = useState(0);
   const [answersMap, setAnswersMap] = useState({});
   const [timeLeftSec, setTimeLeftSec] = useState(15 * 60);
@@ -1346,9 +1447,9 @@ export function HskMockExamModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
-      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
+      <div className="w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden">
         {/* Top Exam Header */}
-        <div className="space-y-2.5 border-b border-slate-800 pb-3">
+        <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2.5 space-y-2 border-b border-slate-800">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
@@ -1357,37 +1458,37 @@ export function HskMockExamModal({
                 flushSessionTime();
                 onClose();
               }}
-              className="game-btn-3d p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 flex items-center gap-1 text-xs font-bold shrink-0"
+              className="game-btn-3d px-2.5 py-1.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-slate-600 text-slate-200 flex items-center gap-1 text-xs font-bold shrink-0"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <ArrowLeft className="w-4 h-4 shrink-0" />
               <span>Exit</span>
             </button>
-
-            <div className="text-center min-w-0 flex-1 px-1">
-              <span className="text-[11px] font-black uppercase tracking-wider text-amber-400 block truncate">
-                HSK Mock Exam • <span className="font-hanzi">模拟测试</span>
-              </span>
-              <span className="text-[10px] text-slate-400 block truncate">
-                {submitted
-                  ? 'Official Score Report'
-                  : `Answered ${answeredCount} / ${examReport.totalQuestions} • No Instant Feedback`}
-              </span>
-            </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <SessionTimerBadge seconds={elapsedSeconds} />
               <div
                 title="Exam Countdown Timer"
-                className={`px-2 py-1 rounded-xl border text-[10px] font-black font-mono flex items-center gap-1 ${
+                className={`px-2 py-1 rounded-[2px] border-2 text-[10px] font-black font-pixel-ui flex items-center gap-1 shrink-0 ${
                   !submitted && timeLeftSec <= 120
                     ? 'bg-rose-600/30 border-rose-400 text-rose-200 animate-pulse'
-                    : 'bg-slate-950 border-slate-800 text-amber-300'
+                    : 'bg-slate-950 border-amber-500/70 text-amber-300'
                 }`}
               >
-                <Clock className="w-3 h-3" />
+                <Clock className="w-3 h-3 shrink-0" />
                 <span>{formatTimer(timeLeftSec)}</span>
               </div>
             </div>
+          </div>
+
+          <div className="w-full min-w-0">
+            <span className="font-pixel-header text-[9px] uppercase text-amber-400 block truncate">
+              HSK Mock Exam • <span className="font-hanzi">模拟测试</span>
+            </span>
+            <span className="font-clarity text-xs font-semibold text-slate-300 block truncate mt-0.5">
+              {submitted
+                ? 'Official Score Report'
+                : `Answered ${answeredCount} / ${examReport.totalQuestions} • No Instant Feedback`}
+            </span>
           </div>
 
           {/* 20-Question Navigator Strip */}
@@ -1420,9 +1521,10 @@ export function HskMockExamModal({
           )}
         </div>
 
-        {/* EXAM IN-PROGRESS VIEW */}
+        {/* EXAM SCROLLABLE BODY */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
         {!submitted ? (
-          <div className="my-auto space-y-4 py-3">
+          <div className="my-auto space-y-4 py-2">
             <div className="rounded-3xl bg-slate-800/90 border border-slate-700 p-4 space-y-3.5 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <span
@@ -1636,56 +1738,59 @@ export function HskMockExamModal({
             </div>
           </div>
         )}
+        </div>
 
-        {/* Bottom Navigation / Submit Controls */}
-        {!submitted ? (
-          <div className="flex items-center gap-2 pt-2">
+        {/* Sticky Bottom Navigation / Submit Controls */}
+        <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          {!submitted ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={currentIdx === 0}
+                onClick={() => {
+                  clearFeedbackTimer();
+                  soundFX.playPop();
+                  setCurrentIdx((i) => Math.max(0, i - 1));
+                }}
+                className="game-btn-3d px-3.5 py-3 rounded-xl bg-slate-800 disabled:opacity-40 text-xs font-bold text-slate-200 border-b-4 border-slate-950 shrink-0"
+              >
+                Prev
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  clearFeedbackTimer();
+                  if (answeredCount < examReport.totalQuestions && !confirmEarlySubmit) {
+                    setConfirmEarlySubmit(true);
+                  } else {
+                    handleFinalizeExam();
+                  }
+                }}
+                className="game-btn-3d flex-1 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-black text-xs shadow-lg border-b-4 border-emerald-700"
+              >
+                Submit Exam ({answeredCount}/{examReport.totalQuestions} Answered)
+              </button>
+            </div>
+          ) : (
             <button
               type="button"
-              disabled={currentIdx === 0}
               onClick={() => {
-                clearFeedbackTimer();
-                soundFX.playPop();
-                setCurrentIdx((i) => Math.max(0, i - 1));
+                flushSessionTime();
+                onComplete(
+                  examReport.passedWords,
+                  examReport.xpReward,
+                  examReport.totalCorrect,
+                  examReport.failedWordKeys
+                );
               }}
-              className="game-btn-3d px-3.5 py-3.5 rounded-xl bg-slate-800 disabled:opacity-40 text-xs font-bold text-slate-200 border-b-4 border-slate-950"
+              className="game-btn-3d w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 via-rose-500 to-emerald-500 text-slate-950 font-black text-xs shadow-lg border-b-4 border-emerald-700 flex items-center justify-center gap-2"
             >
-              Prev
+              <Trophy className="w-4 h-4" />
+              <span>Claim HSK Exam Reward (+{examReport.xpReward} XP)</span>
             </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                clearFeedbackTimer();
-                if (answeredCount < examReport.totalQuestions && !confirmEarlySubmit) {
-                  setConfirmEarlySubmit(true);
-                } else {
-                  handleFinalizeExam();
-                }
-              }}
-              className="game-btn-3d flex-1 py-3.5 rounded-xl bg-gradient-to-r from-amber-500 to-emerald-500 text-slate-950 font-black text-xs shadow-lg border-b-4 border-emerald-700"
-            >
-              Submit Exam ({answeredCount}/{examReport.totalQuestions} Answered)
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              flushSessionTime();
-              onComplete(
-                examReport.passedWords,
-                examReport.xpReward,
-                examReport.totalCorrect,
-                examReport.failedWordKeys
-              );
-            }}
-            className="game-btn-3d w-full py-3.5 rounded-xl bg-gradient-to-r from-amber-500 via-rose-500 to-emerald-500 text-slate-950 font-black text-xs shadow-lg border-b-4 border-emerald-700 flex items-center justify-center gap-2"
-          >
-            <Trophy className="w-4 h-4" />
-            <span>Claim HSK Exam Reward (+{examReport.xpReward} XP)</span>
-          </button>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1800,7 +1905,26 @@ export function AdaptiveMixedSessionModal({
   const [similarityData, setSimilarityData] = useState(null);
   const [speakingSkipped, setSpeakingSkipped] = useState(false);
   const [micErrorMsg, setMicErrorMsg] = useState('');
+  const [micFallbackTriggered, setMicFallbackTriggered] = useState(false);
+  const [selfCheckPracticeMarked, setSelfCheckPracticeMarked] = useState(false);
+  const [isOnline, setIsOnline] = useState(
+    typeof navigator !== 'undefined' ? navigator.onLine !== false : true
+  );
   const recognitionRef = useRef(null);
+  const selfCheckMistakeLoggedRef = useRef(false);
+  const useSelfCheckSpeaking =
+    !isSpeechRecognitionSupported() || !isOnline || micFallbackTriggered;
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Sub-state for 'sentence_builder' modality
   const [selectedSentenceTiles, setSelectedSentenceTiles] = useState([]);
@@ -1879,30 +2003,43 @@ export function AdaptiveMixedSessionModal({
     return Array.from(map.values());
   }, [queue]);
 
-  // Keep refs to latest pool & progress so Sentence Builder uses fresh discovered words on each new step
-  // without re-shuffling tiles mid-step when answering updates progress.
-  const latestEnrichedUnlockedRef = useRef(enrichedUnlockedWords);
-  latestEnrichedUnlockedRef.current = enrichedUnlockedWords;
-  const latestLessonPoolRef = useRef(lessonWordPool);
-  latestLessonPoolRef.current = lessonWordPool;
-  const latestProgressRef = useRef(progress);
-  latestProgressRef.current = progress;
+  // Store volatile parent props in refs updated on render so answering a step (which updates
+  // progress/discoveredWords/distractorContext) NEVER reshuffles options or regenerates prompts mid-step.
+  const distractorContextRef = useRef(distractorContext);
+  distractorContextRef.current = distractorContext;
+  const courseWordsRef = useRef(courseWords);
+  courseWordsRef.current = courseWords;
+  const enrichedUnlockedWordsRef = useRef(enrichedUnlockedWords);
+  enrichedUnlockedWordsRef.current = enrichedUnlockedWords;
+  const activeWordsRef = useRef(lessonWordPool);
+  activeWordsRef.current = lessonWordPool;
+  const progressRef = useRef(progress);
+  progressRef.current = progress;
+  const currentItemRef = useRef(currentItem);
+  currentItemRef.current = currentItem;
+  const currentWordRef = useRef(currentWord);
+  currentWordRef.current = currentWord;
+
+  const baseStepMemoKey = `${stepIdx}::${currentItem?.stepId || ''}::${currentWord?.id || currentWord?.hanzi || ''}::${currentModality}::${nodeLevel}`;
 
   const sentencePuzzle = useMemo(() => {
-    if (currentModality !== 'sentence_builder') return null;
+    const item = currentItemRef.current;
+    const word = currentWordRef.current;
+    const modality = item?.modality || 'recognition';
+    if (modality !== 'sentence_builder') return null;
 
     const rawPool =
-      Array.isArray(latestEnrichedUnlockedRef.current) &&
-      latestEnrichedUnlockedRef.current.length > 0
-        ? latestEnrichedUnlockedRef.current
-        : latestLessonPoolRef.current;
+      Array.isArray(enrichedUnlockedWordsRef.current) &&
+      enrichedUnlockedWordsRef.current.length > 0
+        ? enrichedUnlockedWordsRef.current
+        : activeWordsRef.current;
 
     const isSmartReview =
       sessionConfig?.stageId === null || sessionConfig?.stageId === undefined;
     let sentenceBuilderPool = rawPool;
     if (isSmartReview) {
       const discoveredPool = rawPool.filter((w) =>
-        isWordDiscovered(w, latestProgressRef.current)
+        isWordDiscovered(w, progressRef.current)
       );
       if (discoveredPool.length >= 4) {
         sentenceBuilderPool = discoveredPool;
@@ -1911,16 +2048,16 @@ export function AdaptiveMixedSessionModal({
 
     let genSentence = null;
     try {
-      genSentence = generateSentenceForWord(currentWord, sentenceBuilderPool);
+      genSentence = generateSentenceForWord(word, sentenceBuilderPool);
     } catch (err) {
       console.warn('[AdaptiveMixedSessionModal] Sentence Builder generative fallback:', err);
     }
 
     try {
-      return buildSentenceBuilderPuzzle(currentWord, sentenceBuilderPool, genSentence);
+      return buildSentenceBuilderPuzzle(word, sentenceBuilderPool, genSentence);
     } catch (err) {
       console.warn('[AdaptiveMixedSessionModal] buildSentenceBuilderPuzzle fallback triggered:', err);
-      const norm = normalizeWordEntry(currentWord);
+      const norm = normalizeWordEntry(word);
       const fallbackTokens = ['我', '学习', norm.hanzi];
       const baseTiles = [
         { tileId: 'tile_0_我', text: '我', pinyin: 'wǒ', correctIndex: 0 },
@@ -1942,28 +2079,7 @@ export function AdaptiveMixedSessionModal({
         isFallbackSimple: true
       };
     }
-  }, [currentModality, currentWord?.hanzi, currentWord?.id, sessionConfig?.stageId, stepIdx]);
-
-  const fallbackClassifierItems = useMemo(() => {
-    const sourcePool =
-      Array.isArray(enrichedUnlockedWords) && enrichedUnlockedWords.length > 0
-        ? enrichedUnlockedWords
-        : lessonWordPool;
-    return getUnlockedClassifierItems(sourcePool);
-  }, [enrichedUnlockedWords, lessonWordPool]);
-
-  const unlockedClassifierSymbols = useMemo(
-    () => Array.from(new Set(fallbackClassifierItems.map((it) => it.classifier))),
-    [fallbackClassifierItems]
-  );
-
-  const fallbackDialoguePairs = useMemo(() => {
-    const sourcePool =
-      Array.isArray(enrichedUnlockedWords) && enrichedUnlockedWords.length > 0
-        ? enrichedUnlockedWords
-        : lessonWordPool;
-    return getUnlockedDialoguePairs(sourcePool);
-  }, [enrichedUnlockedWords, lessonWordPool]);
+  }, [baseStepMemoKey]);
 
   const isGenerativeModality =
     currentModality === 'translation_prod' ||
@@ -1975,103 +2091,143 @@ export function AdaptiveMixedSessionModal({
     currentModality === 'micro_reading';
 
   const activeGenerativeItem = useMemo(() => {
-    if (!isGenerativeModality) return null;
-    if (currentItem?.generativeItem) {
-      if (currentModality === 'contextual_writing') {
-        return adaptContextualWritingItem(currentItem.generativeItem);
+    const item = currentItemRef.current;
+    const word = currentWordRef.current;
+    const modality = item?.modality || 'recognition';
+    const isGen =
+      modality === 'translation_prod' ||
+      modality === 'open_cloze' ||
+      modality === 'syntax_transform' ||
+      modality === 'error_spotter' ||
+      modality === 'contextual_writing' ||
+      modality === 'grammar_lab' ||
+      modality === 'micro_reading';
+    if (!isGen) return null;
+    if (item?.generativeItem) {
+      if (modality === 'contextual_writing') {
+        return adaptContextualWritingItem(item.generativeItem);
       }
-      if (currentModality === 'grammar_lab') {
-        return normalizeGrammarLabItem(currentItem.generativeItem);
+      if (modality === 'grammar_lab') {
+        return normalizeGrammarLabItem(item.generativeItem);
       }
-      return currentItem.generativeItem;
+      return item.generativeItem;
     }
     const pool =
-      Array.isArray(enrichedUnlockedWords) && enrichedUnlockedWords.length > 0
-        ? enrichedUnlockedWords
-        : lessonWordPool;
+      Array.isArray(enrichedUnlockedWordsRef.current) &&
+      enrichedUnlockedWordsRef.current.length > 0
+        ? enrichedUnlockedWordsRef.current
+        : activeWordsRef.current;
     try {
-      if (currentModality === 'translation_prod' || currentModality === 'open_cloze') {
+      if (modality === 'translation_prod' || modality === 'open_cloze') {
         return (
-          generateSentenceForWord(currentWord, pool) ||
+          generateSentenceForWord(word, pool) ||
           generateSentenceForWord(null, pool)
         );
       }
-      if (currentModality === 'syntax_transform') {
+      if (modality === 'syntax_transform') {
         return (
-          generateSyntaxTransformItem(pool, currentWord) ||
+          generateSyntaxTransformItem(pool, word) ||
           generateSyntaxTransformItem(pool, null)
         );
       }
-      if (currentModality === 'error_spotter') {
+      if (modality === 'error_spotter') {
         return (
-          generateErrorSpotterItem(pool, currentWord) ||
+          generateErrorSpotterItem(pool, word) ||
           generateErrorSpotterItem(pool, null)
         );
       }
-      if (currentModality === 'contextual_writing') {
-        const directSentence = generateSentenceForWord(currentWord, pool);
+      if (modality === 'contextual_writing') {
+        const directSentence = generateSentenceForWord(word, pool);
         const adaptedDirect = adaptContextualWritingItem(directSentence);
         if (adaptedDirect) return adaptedDirect;
         const fallbackSentence = generateSentenceForWord(null, pool);
         return adaptContextualWritingItem(fallbackSentence);
       }
-      if (currentModality === 'grammar_lab') {
+      if (modality === 'grammar_lab') {
         const sepItem = generateSeparableVerbLabItem(pool);
         const normalizedSep = normalizeGrammarLabItem(sepItem);
         if (normalizedSep) return normalizedSep;
         for (let attempt = 0; attempt < 6; attempt++) {
-          const sent = generateSentenceForWord(attempt === 0 ? currentWord : null, pool);
+          const sent = generateSentenceForWord(attempt === 0 ? word : null, pool);
           const particleItem = buildParticleContrastLabItem(sent, pool);
           if (particleItem) return particleItem;
         }
         return null;
       }
-      if (currentModality === 'micro_reading') {
+      if (modality === 'micro_reading') {
         return generateMicroReadingPassage(pool);
       }
       return null;
     } catch (err) {
-      console.warn('[AdaptiveMixedSessionModal] Generative item fallback triggered:', currentModality, err);
+      console.warn('[AdaptiveMixedSessionModal] Generative item fallback triggered:', modality, err);
       return null;
     }
-  }, [isGenerativeModality, currentItem, currentModality, currentWord, enrichedUnlockedWords, lessonWordPool, stepIdx]);
+  }, [baseStepMemoKey]);
 
-  const activeClassifierItem = useMemo(() => {
-    if (currentModality !== 'classifier_drill') return null;
-    return (
-      currentItem?.classifierItem ||
-      fallbackClassifierItems[stepIdx % Math.max(1, fallbackClassifierItems.length)] ||
-      null
-    );
-  }, [currentModality, currentItem, fallbackClassifierItems, stepIdx]);
+  const { activeClassifierItem, unlockedClassifierSymbols } = useMemo(() => {
+    const item = currentItemRef.current;
+    const modality = item?.modality || 'recognition';
+    if (modality !== 'classifier_drill') {
+      return { activeClassifierItem: null, unlockedClassifierSymbols: [] };
+    }
+    const sourcePool =
+      Array.isArray(enrichedUnlockedWordsRef.current) &&
+      enrichedUnlockedWordsRef.current.length > 0
+        ? enrichedUnlockedWordsRef.current
+        : activeWordsRef.current;
+    const fallbackItems = getUnlockedClassifierItems(sourcePool);
+    const symbols = Array.from(new Set(fallbackItems.map((it) => it.classifier)));
+    const resolvedItem =
+      item?.classifierItem ||
+      fallbackItems[stepIdx % Math.max(1, fallbackItems.length)] ||
+      null;
+    return { activeClassifierItem: resolvedItem, unlockedClassifierSymbols: symbols };
+  }, [baseStepMemoKey]);
 
-  const activeDialoguePair = useMemo(() => {
-    if (currentModality !== 'dialogue_qa') return null;
-    return (
-      currentItem?.dialoguePair ||
-      fallbackDialoguePairs[stepIdx % Math.max(1, fallbackDialoguePairs.length)] ||
-      null
-    );
-  }, [currentModality, currentItem, fallbackDialoguePairs, stepIdx]);
+  const { activeDialoguePair, fallbackDialoguePairs } = useMemo(() => {
+    const item = currentItemRef.current;
+    const modality = item?.modality || 'recognition';
+    if (modality !== 'dialogue_qa') {
+      return { activeDialoguePair: null, fallbackDialoguePairs: [] };
+    }
+    const sourcePool =
+      Array.isArray(enrichedUnlockedWordsRef.current) &&
+      enrichedUnlockedWordsRef.current.length > 0
+        ? enrichedUnlockedWordsRef.current
+        : activeWordsRef.current;
+    const pairs = getUnlockedDialoguePairs(sourcePool);
+    const resolvedPair =
+      item?.dialoguePair ||
+      pairs[stepIdx % Math.max(1, pairs.length)] ||
+      null;
+    return { activeDialoguePair: resolvedPair, fallbackDialoguePairs: pairs };
+  }, [baseStepMemoKey]);
 
   const activeConfusableItem = useMemo(() => {
-    if (currentModality !== 'confusable_chars') return null;
+    const item = currentItemRef.current;
+    const modality = item?.modality || 'recognition';
+    if (modality !== 'confusable_chars') return null;
     return (
-      currentItem?.confusableItem ||
-      buildConfusableDrillItems(lessonWordPool, {}, 1)[0] ||
+      item?.confusableItem ||
+      buildConfusableDrillItems(activeWordsRef.current, {}, 1)[0] ||
       null
     );
-  }, [currentModality, currentItem, lessonWordPool]);
+  }, [baseStepMemoKey]);
+
+  const normalizedCurrentModality =
+    currentModality === 'dictation' ? 'listening' : currentModality;
 
   const effectiveModality =
     (isGenerativeModality && !activeGenerativeItem) ||
-    (currentModality === 'writing' && currentWordChars.length === 0) ||
-    (currentModality === 'sentence_builder' && !sentencePuzzle) ||
-    (currentModality === 'classifier_drill' && !activeClassifierItem) ||
-    (currentModality === 'dialogue_qa' && !activeDialoguePair) ||
-    (currentModality === 'confusable_chars' && !activeConfusableItem)
+    (normalizedCurrentModality === 'writing' && currentWordChars.length === 0) ||
+    (normalizedCurrentModality === 'sentence_builder' && !sentencePuzzle) ||
+    (normalizedCurrentModality === 'classifier_drill' && !activeClassifierItem) ||
+    (normalizedCurrentModality === 'dialogue_qa' && !activeDialoguePair) ||
+    (normalizedCurrentModality === 'confusable_chars' && !activeConfusableItem)
       ? 'meaning_mc'
-      : currentModality;
+      : normalizedCurrentModality;
+
+  const stepMemoKey = `${stepIdx}::${currentItem?.stepId || ''}::${currentWord?.id || currentWord?.hanzi || ''}::${effectiveModality}::${nodeLevel}`;
 
   const isPinyinMeaningComboStep =
     effectiveModality === 'meaning_mc' && stepIdx % 2 === 1;
@@ -2223,30 +2379,37 @@ export function AdaptiveMixedSessionModal({
   }, []);
 
   const recognitionOptions = useMemo(() => {
-    const uniqueDistractors = selectPedagogicalDistractors(currentWord, 3, {
-      discoveredWords: distractorContext?.discoveredWords || [],
+    const word = currentWordRef.current;
+    const dCtx = distractorContextRef.current;
+    const unlocked = enrichedUnlockedWordsRef.current;
+    const activePool = activeWordsRef.current;
+    const isPinyinCombo = effectiveModality === 'meaning_mc' && stepIdx % 2 === 1;
+    const isReverse = effectiveModality === 'reverse_meaning_mc';
+
+    const uniqueDistractors = selectPedagogicalDistractors(word, 3, {
+      discoveredWords: dCtx?.discoveredWords || [],
       lessonWords: [
-        ...lessonWordPool,
-        ...(Array.isArray(distractorContext?.lessonWords) ? distractorContext.lessonWords : [])
+        ...activePool,
+        ...(Array.isArray(dCtx?.lessonWords) ? dCtx.lessonWords : [])
       ],
-      sameCourseWords: distractorContext?.sameCourseWords || [],
-      sameHskBandWords: distractorContext?.sameHskBandWords || [],
-      unlockedWords: distractorContext?.unlockedWords || enrichedUnlockedWords || [],
+      sameCourseWords: dCtx?.sameCourseWords || [],
+      sameHskBandWords: dCtx?.sameHskBandWords || [],
+      unlockedWords: dCtx?.unlockedWords || unlocked || [],
       seed: stepIdx,
       randomize: nodeLevel >= 1
     });
-    const safeUnit1Distractors = UNIT_1_WORDS.filter((w) => w.hanzi !== currentWord.hanzi);
+    const safeUnit1Distractors = UNIT_1_WORDS.filter((w) => w.hanzi !== word.hanzi);
     while (uniqueDistractors.length < 3 && safeUnit1Distractors.length > 0) {
       uniqueDistractors.push(
         safeUnit1Distractors[uniqueDistractors.length % safeUnit1Distractors.length]
       );
     }
     const formatOptionLabel = (w) => {
-      if (isReverseMeaningStep) {
+      if (isReverse) {
         return w.hanzi;
       }
       const meaningStr = w.meaning || w.english;
-      if (isPinyinMeaningComboStep) {
+      if (isPinyinCombo) {
         return `${w.pinyin} • ${meaningStr}`;
       }
       return meaningStr;
@@ -2254,10 +2417,10 @@ export function AdaptiveMixedSessionModal({
     const rawOpts = [
       {
         id: 'correct',
-        text: formatOptionLabel(currentWord),
-        hanzi: currentWord.hanzi,
-        pinyin: currentWord.pinyin,
-        meaning: currentWord.meaning || currentWord.english,
+        text: formatOptionLabel(word),
+        hanzi: word.hanzi,
+        pinyin: word.pinyin,
+        meaning: word.meaning || word.english,
         isCorrect: true
       },
       {
@@ -2295,18 +2458,30 @@ export function AdaptiveMixedSessionModal({
       }
       return shuffledOpts;
     }
-    const shift = (stepIdx + (isReverseMeaningStep ? 1 : 0)) % rawOpts.length;
+    const shift = (stepIdx + (isReverse ? 1 : 0)) % rawOpts.length;
     return rawOpts.map((_, idx) => rawOpts[(idx + shift) % rawOpts.length]);
-  }, [
-    currentWord,
-    distractorContext,
-    enrichedUnlockedWords,
-    isPinyinMeaningComboStep,
-    isReverseMeaningStep,
-    lessonWordPool,
-    nodeLevel,
-    stepIdx
-  ]);
+  }, [stepMemoKey]);
+
+  const clozeData = useMemo(() => {
+    if (effectiveModality !== 'cloze') return null;
+    return buildClozeExerciseData(
+      currentWordRef.current,
+      activeWordsRef.current,
+      stepIdx,
+      nodeLevel,
+      distractorContextRef.current
+    );
+  }, [stepMemoKey]);
+
+  const classifierData = useMemo(() => {
+    if (effectiveModality !== 'classifier_drill' || !activeClassifierItem) return null;
+    return buildClassifierExerciseData(activeClassifierItem, stepIdx, unlockedClassifierSymbols);
+  }, [stepMemoKey]);
+
+  const dialogueData = useMemo(() => {
+    if (effectiveModality !== 'dialogue_qa' || !activeDialoguePair) return null;
+    return buildDialogueQaExerciseData(activeDialoguePair, stepIdx, fallbackDialoguePairs);
+  }, [stepMemoKey]);
 
   // Reset step state ONLY when advancing to a new stepIdx
   useEffect(() => {
@@ -2353,6 +2528,8 @@ export function AdaptiveMixedSessionModal({
     setSimilarityData(null);
     setSpeakingSkipped(false);
     setMicErrorMsg('');
+    setSelfCheckPracticeMarked(false);
+    selfCheckMistakeLoggedRef.current = false;
 
     setSelectedSentenceTiles([]);
     setSentenceCheckStatus(null);
@@ -2823,10 +3000,8 @@ export function AdaptiveMixedSessionModal({
       typeof window !== 'undefined' &&
       (window.SpeechRecognition || window.webkitSpeechRecognition);
 
-    if (!SpeechRec) {
-      setMicErrorMsg(
-        'SpeechRecognition API is not supported in this browser. Tap "Skip / Can\'t speak right now" below.'
-      );
+    if (!SpeechRec || !isOnline) {
+      setMicFallbackTriggered(true);
       return;
     }
 
@@ -2862,15 +3037,58 @@ export function AdaptiveMixedSessionModal({
       };
       recognition.onerror = (event) => {
         setIsRecording(false);
+        const errCode = event?.error || 'blocked';
+        if (
+          errCode === 'not-allowed' ||
+          errCode === 'service-not-allowed' ||
+          errCode === 'network' ||
+          errCode === 'audio-capture'
+        ) {
+          setMicFallbackTriggered(true);
+          setMicErrorMsg(
+            `Switched to Offline Self-Check (${errCode}). Listen, speak aloud, and self-assess below.`
+          );
+          return;
+        }
         setMicErrorMsg(
-          `Microphone unavailable (${event?.error || 'blocked'}). Tap "Skip / Can't speak right now" below.`
+          `Microphone error (${errCode}). Try again or switch to Self-Check below.`
         );
       };
       recognition.onend = () => setIsRecording(false);
       recognition.start();
     } catch (e) {
       setIsRecording(false);
-      setMicErrorMsg('Microphone blocked in iframe. Tap "Skip / Can\'t speak right now" below.');
+      setMicFallbackTriggered(true);
+      setMicErrorMsg('Microphone unavailable. Switched to Offline Self-Check below.');
+    }
+  };
+
+  const handleMixedSelfCheckPass = () => {
+    if (stepCompleted) return;
+    setRecognizedText(currentWord.hanzi);
+    setSimilarityData({
+      score: 100,
+      matchedText: currentWord.hanzi,
+      feedback: 'Self-check passed! Great oral recall.'
+    });
+    setStepCompleted(true);
+    setCardAnim('correct');
+    setTimeout(() => setCardAnim('idle'), 500);
+    onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 0, completionsDelta: 1 });
+    recordStepOutcome(currentWord, true);
+    const { nextBonus, nextMax } = awardComboXp(5);
+    scheduleNextQueueItem(1400, nextBonus, nextMax);
+  };
+
+  const handleMixedSelfCheckNeedPractice = () => {
+    soundFX.playPop();
+    speakMandarin(currentWord.hanzi);
+    setSelfCheckPracticeMarked(true);
+    setCombo(0);
+    if (!selfCheckMistakeLoggedRef.current) {
+      selfCheckMistakeLoggedRef.current = true;
+      onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
+      recordStepOutcome(currentWord, false);
     }
   };
 
@@ -2978,10 +3196,56 @@ export function AdaptiveMixedSessionModal({
   const showSentenceBuilderPinyin =
     stepCompleted || (!isMasteryTrial && ((masteryLv <= 3 && !isRun2OrHigher) || showPinyinHint));
 
+  const showMixedStickyFooter =
+    stepCompleted || (effectiveModality === 'speaking' && selfCheckPracticeMarked);
+
+  const mixedStickyFeedbackTone =
+    effectiveModality === 'speaking' && selfCheckPracticeMarked && !stepCompleted
+      ? 'amber'
+      : (effectiveModality === 'recognition' ||
+          effectiveModality === 'meaning_mc' ||
+          effectiveModality === 'reverse_meaning_mc')
+      ? recogSelectedOption === 'correct'
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'listening'
+      ? dictationResult?.isValid
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'speaking'
+      ? speakingSkipped
+        ? 'amber'
+        : similarityData?.score >= 50
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'sentence_builder'
+      ? sentenceCheckStatus === 'correct'
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'cloze'
+      ? clozeData?.options?.find((o) => o.id === clozeSelectedId)?.isCorrect
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'classifier_drill'
+      ? classifierData?.options?.find((o) => o.id === classifierSelectedId)?.isCorrect
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'dialogue_qa'
+      ? dialogueData?.options?.find((o) => o.id === dialogueSelectedId)?.isCorrect
+        ? 'emerald'
+        : 'rose'
+      : effectiveModality === 'confusable_chars'
+      ? activeConfusableItem?.options?.find((o) => o.hanzi === confusableSelectedHanzi)?.isCorrect
+        ? 'emerald'
+        : 'rose'
+      : cardAnim === 'wrong'
+      ? 'rose'
+      : 'emerald';
+
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
-      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
-        <div>
+      <div className="w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden">
+        <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2">
           <SessionGameTopHud
             title={
               isMasteryTrial
@@ -3031,6 +3295,8 @@ export function AdaptiveMixedSessionModal({
             </span>
           </div>
         </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
 
         {/* MODALITY 1: RECOGNITION, MEANING MC & REVERSE MEANING MC (4 OPTIONS) */}
         {(effectiveModality === 'recognition' ||
@@ -3766,33 +4032,77 @@ export function AdaptiveMixedSessionModal({
               <p className="font-clarity text-[15px] text-slate-300">{currentWord.meaning || currentWord.english}</p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleStartSpeakingCheck}
-              disabled={isRecording || stepCompleted}
-              className={`game-btn-3d w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 border ${
-                isRecording
-                  ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
-                  : similarityData && similarityData.score >= 50
-                  ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
-                  : similarityData
-                  ? 'bg-rose-500/20 border-rose-500 text-rose-200'
-                  : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400'
-              }`}
-            >
-              <Mic className="w-4 h-4" />
-              <span>
-                {isRecording
-                  ? 'Listening (zh-CN)... Speak now!'
-                  : stepCompleted
-                  ? similarityData?.score >= 50 || speakingSkipped
-                    ? '✓ Completed!'
-                    : `✗ Evaluated — Target: ${currentWord.hanzi} (${currentWord.pinyin})`
-                  : hideSpeakingHanzi
-                  ? 'Tap & Speak the Mandarin word'
-                  : `Tap & Speak "${currentWord.hanzi}"`}
-              </span>
-            </button>
+            {useSelfCheckSpeaking ? (
+              <div className="rounded-2xl bg-slate-950/90 border border-amber-500/40 p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                    Offline Self-Check Speaking
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-400">
+                    {!isOnline
+                      ? 'Offline'
+                      : !isSpeechRecognitionSupported()
+                      ? 'Browser Fallback'
+                      : 'Mic Fallback'}
+                  </span>
+                </div>
+                <p className="font-clarity text-xs text-slate-200 leading-snug break-words">
+                  Play the native audio above, speak{' '}
+                  <strong className="font-hanzi text-white">{currentWord.hanzi}</strong> aloud, then rate your pronunciation:
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={stepCompleted}
+                    onClick={handleMixedSelfCheckPass}
+                    className="game-btn-3d py-2.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 border-2 border-emerald-300 text-white font-extrabold text-xs text-center"
+                  >
+                    Said it accurately ✓
+                  </button>
+                  <button
+                    type="button"
+                    disabled={stepCompleted}
+                    onClick={handleMixedSelfCheckNeedPractice}
+                    className="game-btn-3d py-2.5 px-2.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 border-2 border-amber-400/70 text-amber-200 font-extrabold text-xs text-center"
+                  >
+                    Need practice ↻
+                  </button>
+                </div>
+                {selfCheckPracticeMarked && !stepCompleted && (
+                  <p className="font-clarity text-[11px] font-bold text-amber-300 break-words">
+                    Replaying audio — marked for review. Speak again or tap Continue below.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleStartSpeakingCheck}
+                disabled={isRecording || stepCompleted}
+                className={`game-btn-3d w-full py-3 rounded-2xl font-extrabold text-xs flex items-center justify-center gap-2 border ${
+                  isRecording
+                    ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+                    : similarityData && similarityData.score >= 50
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : similarityData
+                    ? 'bg-rose-500/20 border-rose-500 text-rose-200'
+                    : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400'
+                }`}
+              >
+                <Mic className="w-4 h-4 shrink-0" />
+                <span className="break-words">
+                  {isRecording
+                    ? 'Listening (zh-CN)... Speak now!'
+                    : stepCompleted
+                    ? similarityData?.score >= 50 || speakingSkipped
+                      ? '✓ Completed!'
+                      : `✗ Evaluated — Target: ${currentWord.hanzi} (${currentWord.pinyin})`
+                    : hideSpeakingHanzi
+                    ? 'Tap & Speak the Mandarin word'
+                    : `Tap & Speak "${currentWord.hanzi}"`}
+                </span>
+              </button>
+            )}
 
             {similarityData && (
               <div
@@ -3802,13 +4112,13 @@ export function AdaptiveMixedSessionModal({
                     : 'bg-rose-500/15 border-rose-400/50 text-rose-200'
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 break-words">
                     Heard: <strong className="text-white font-hanzi">"{recognizedText || similarityData.matchedText}"</strong>
                   </span>
-                  <span className="font-black">{similarityData.score}% Match</span>
+                  <span className="font-black shrink-0">{similarityData.score}% Match</span>
                 </div>
-                <p className="text-[11px] font-bold">
+                <p className="text-[11px] font-bold break-words">
                   {similarityData.score >= 50
                     ? `✓ Correct! ${similarityData.feedback}`
                     : `✗ Incorrect — Correct answer: ${currentWord.hanzi} (${currentWord.pinyin})`}
@@ -3829,12 +4139,21 @@ export function AdaptiveMixedSessionModal({
             )}
 
             {micErrorMsg && (
-              <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 p-2.5 text-[11px] text-amber-200">
-                {micErrorMsg}
+              <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 p-2.5 text-[11px] text-amber-200 break-words flex items-center justify-between gap-2">
+                <span>{micErrorMsg}</span>
+                {!useSelfCheckSpeaking && (
+                  <button
+                    type="button"
+                    onClick={() => setMicFallbackTriggered(true)}
+                    className="px-2 py-1 rounded-lg bg-amber-500/25 border border-amber-400/60 text-amber-100 font-black text-[10px] shrink-0"
+                  >
+                    Self-Check
+                  </button>
+                )}
               </div>
             )}
 
-            {!speakingSkipped && !stepCompleted && (
+            {!useSelfCheckSpeaking && !speakingSkipped && !stepCompleted && (
               <button
                 type="button"
                 onClick={() => {
@@ -4036,7 +4355,7 @@ export function AdaptiveMixedSessionModal({
         )}
 
         {/* MODALITY 6: FILL-IN-THE-BLANK (选词填空 CLOZE EXERCISE) */}
-        {effectiveModality === 'cloze' && (
+        {effectiveModality === 'cloze' && clozeData && (
           <ClozeExerciseCard
             word={currentWord}
             masteryLv={masteryLv}
@@ -4046,6 +4365,7 @@ export function AdaptiveMixedSessionModal({
             lessonPool={lessonWordPool}
             seed={stepIdx}
             nodeLevel={nodeLevel}
+            precomputedData={clozeData}
             selectedOptionId={clozeSelectedId}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
@@ -4054,7 +4374,7 @@ export function AdaptiveMixedSessionModal({
             speakMandarin={speakMandarin}
             speakingState={speakingState}
             onInspectOpenChange={setIsInspectingExample}
-            onSelectOption={(opt, clozeData) => {
+            onSelectOption={(opt, selectedClozeData) => {
               if (stepCompleted) return;
               setClozeSelectedId(opt.id);
               setStepCompleted(true);
@@ -4067,7 +4387,7 @@ export function AdaptiveMixedSessionModal({
                 });
                 recordStepOutcome(currentWord, true);
                 const { nextBonus, nextMax } = awardComboXp(5);
-                speakMandarin(clozeData.mandarinSentence);
+                speakMandarin(selectedClozeData.mandarinSentence);
                 scheduleNextQueueItem(1400, nextBonus, nextMax);
               } else {
                 registerMistakeFeedback();
@@ -4083,7 +4403,7 @@ export function AdaptiveMixedSessionModal({
         )}
 
         {/* MODALITY 7: MEASURE WORDS / CLASSIFIERS TRAINER (量词) */}
-        {effectiveModality === 'classifier_drill' && activeClassifierItem && (
+        {effectiveModality === 'classifier_drill' && activeClassifierItem && classifierData && (
           <ClassifierExerciseCard
             item={activeClassifierItem}
             masteryMap={progress?.mastery}
@@ -4095,6 +4415,7 @@ export function AdaptiveMixedSessionModal({
             lessonPool={lessonWordPool}
             unlockedClassifiers={unlockedClassifierSymbols}
             seed={stepIdx}
+            precomputedData={classifierData}
             selectedOptionId={classifierSelectedId}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
@@ -4103,7 +4424,7 @@ export function AdaptiveMixedSessionModal({
             speakMandarin={speakMandarin}
             speakingState={speakingState}
             onInspectOpenChange={setIsInspectingExample}
-            onSelectOption={(opt, classifierData) => {
+            onSelectOption={(opt, selectedClassifierData) => {
               if (stepCompleted) return;
               setClassifierSelectedId(opt.id);
               setStepCompleted(true);
@@ -4116,7 +4437,7 @@ export function AdaptiveMixedSessionModal({
                 });
                 recordStepOutcome(currentWord, true);
                 const { nextBonus, nextMax } = awardComboXp(5);
-                speakMandarin(classifierData.fullPhraseHanzi);
+                speakMandarin(selectedClassifierData.fullPhraseHanzi);
                 scheduleNextQueueItem(1600, nextBonus, nextMax);
               } else {
                 registerMistakeFeedback();
@@ -4132,7 +4453,7 @@ export function AdaptiveMixedSessionModal({
         )}
 
         {/* MODALITY 8: CONVERSATIONAL Q&A MINI-DIALOGUES (问答) */}
-        {effectiveModality === 'dialogue_qa' && activeDialoguePair && (
+        {effectiveModality === 'dialogue_qa' && activeDialoguePair && dialogueData && (
           <DialogueQaExerciseCard
             pair={activeDialoguePair}
             unlockedPairs={fallbackDialoguePairs}
@@ -4146,6 +4467,7 @@ export function AdaptiveMixedSessionModal({
             lessonPool={lessonWordPool}
             nodeLevel={nodeLevel}
             seed={stepIdx}
+            precomputedData={dialogueData}
             selectedOptionId={dialogueSelectedId}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
@@ -4154,7 +4476,7 @@ export function AdaptiveMixedSessionModal({
             speakMandarin={speakMandarin}
             speakingState={speakingState}
             onInspectOpenChange={setIsInspectingExample}
-            onSelectOption={(opt, dialogueData) => {
+            onSelectOption={(opt, selectedDialogueData) => {
               if (stepCompleted) return;
               setDialogueSelectedId(opt.id);
               setStepCompleted(true);
@@ -4167,7 +4489,7 @@ export function AdaptiveMixedSessionModal({
                 });
                 recordStepOutcome(currentWord, true);
                 const { nextBonus, nextMax } = awardComboXp(5);
-                speakMandarin(dialogueData.correctReply.hanzi);
+                speakMandarin(selectedDialogueData.correctReply.hanzi);
                 scheduleNextQueueItem(1700, nextBonus, nextMax);
               } else {
                 registerMistakeFeedback();
@@ -4396,14 +4718,41 @@ export function AdaptiveMixedSessionModal({
           />
         )}
 
-        {stepCompleted && (isInspectingExample || pauseAutoAdvance) && (
-          <div className="pt-1">
+        </div>
+
+        {showMixedStickyFooter && (
+          <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p
+                className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                  mixedStickyFeedbackTone === 'emerald'
+                    ? 'text-emerald-300'
+                    : mixedStickyFeedbackTone === 'amber'
+                    ? 'text-amber-300'
+                    : 'text-rose-300'
+                }`}
+              >
+                {effectiveModality === 'speaking' && selfCheckPracticeMarked && !stepCompleted
+                  ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
+                  : mixedStickyFeedbackTone === 'emerald'
+                  ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
+                  : `${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`}
+              </p>
+              <MandarinAudioControls
+                text={currentWord.hanzi}
+                isSlowMode={isSlowMode}
+                onSetSlowMode={onSetSlowMode}
+                speakMandarin={speakMandarin}
+                speakingState={speakingState}
+                size="sm"
+              />
+            </div>
             <button
               type="button"
               onClick={advanceMixedStepNow}
               className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
             >
-              Continue →
+              {stepIdx < queue.length - 1 ? 'Continue →' : 'Finish →'}
             </button>
           </div>
         )}
@@ -5713,8 +6062,8 @@ export function NumbersTimeLabModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
-      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
-        <div className="space-y-2.5">
+      <div className="w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden">
+        <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2 space-y-2.5">
           <SessionGameTopHud
             title="Numbers, Time & Prices • 数字与时间"
             subtitle={
@@ -5763,6 +6112,7 @@ export function NumbersTimeLabModal({
         </div>
 
         {/* MAIN CHALLENGE BODY OR MILESTONE SUMMARY */}
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
         {showBatchSummary ? (
           <div className="my-auto py-4 space-y-4">
             <div className="rounded-3xl bg-gradient-to-b from-slate-800 to-slate-950 border-2 border-amber-400/60 p-5 text-center space-y-3 shadow-2xl">
@@ -6053,27 +6403,51 @@ export function NumbersTimeLabModal({
             </div>
           </div>
         )}
+        </div>
 
-        {/* FOOTER CONTROLS (ACTIONABLE BUTTONS ONLY) */}
-        {!showBatchSummary && ((isAnswered && isInspectingExample) || answeredCount >= 3) && (
-          <div className="pt-1 flex items-center justify-end gap-2">
-            {isAnswered && isInspectingExample ? (
-              <button
-                type="button"
-                onClick={advanceToNextRound}
-                className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
-              >
-                Next Round →
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleClaimAndFinish}
-                className="game-btn-3d px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-amber-400/50 text-amber-300 text-[10px] font-black shrink-0"
-              >
-                Finish &amp; Claim XP
-              </button>
+        {/* STICKY BOTTOM FEEDBACK & ACTION FOOTER */}
+        {!showBatchSummary && (isAnswered || answeredCount >= 3) && (
+          <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+            {isAnswered && (
+              <div className="flex items-center justify-between gap-2">
+                <p
+                  className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                    wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {wasCorrect
+                    ? `✓ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`
+                    : `✗ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`}
+                </p>
+                <MandarinAudioControls
+                  text={challenge.hanzi}
+                  isSlowMode={isSlowMode}
+                  onSetSlowMode={onSetSlowMode}
+                  speakMandarin={speakMandarin}
+                  speakingState={speakingState}
+                  size="sm"
+                />
+              </div>
             )}
+            <div className="flex items-center justify-end gap-2">
+              {isAnswered ? (
+                <button
+                  type="button"
+                  onClick={advanceToNextRound}
+                  className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+                >
+                  Next Round →
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleClaimAndFinish}
+                  className="game-btn-3d px-3 py-2 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-amber-400/50 text-amber-300 text-[10px] font-black shrink-0"
+                >
+                  Finish &amp; Claim XP
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -6166,11 +6540,14 @@ export function TonePairDrillModal({
   const [focusedPairKey, setFocusedPairKey] = useState(null);
   const [sessionSeed, setSessionSeed] = useState(0);
 
-  const disyllabicEntries = useMemo(() => {
+  const tonePairStatsRef = useRef(tonePairStats);
+  tonePairStatsRef.current = tonePairStats;
+
+  const [disyllabicEntries] = useState(() => {
     const extracted = extractDisyllabicTonePairWords(words);
     if (extracted.length > 0) return extracted;
     return extractDisyllabicTonePairWords(UNIT_1_WORDS);
-  }, [words]);
+  });
 
   const entriesByPair = useMemo(() => {
     const grouped = {};
@@ -6190,9 +6567,10 @@ export function TonePairDrillModal({
 
     if (sourceEntries.length === 0) return [];
 
-    // Prioritize weaker or untested tone pairs, with light randomization
+    // Prioritize weaker or untested tone pairs using ref snapshot (never reshuffles mid-round on stat update)
+    const latestStats = tonePairStatsRef.current || {};
     const scored = sourceEntries.map((entry, idx) => {
-      const st = tonePairStats?.[entry.citationPair];
+      const st = latestStats?.[entry.citationPair];
       const total = Number(st?.total || 0);
       const acc = total > 0 ? Number(st?.correct || 0) / total : -0.15;
       const jitter = ((idx * 17 + sessionSeed * 31) % 13) * 0.03;
@@ -6376,8 +6754,8 @@ export function TonePairDrillModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 backdrop-blur-md flex justify-center">
-      <div className="w-full max-w-md bg-slate-900 min-h-dvh flex flex-col justify-between px-4 pt-[max(16px,env(safe-area-inset-top))] pb-[max(18px,env(safe-area-inset-bottom))] overflow-y-auto">
-        <div className="space-y-2.5">
+      <div className="w-full max-w-md bg-slate-900 flex flex-col h-[100dvh] max-h-[100dvh] overflow-hidden">
+        <div className="shrink-0 px-4 pt-[max(16px,env(safe-area-inset-top))] pb-2 space-y-2.5">
           <SessionGameTopHud
             title="Tone Pair Drill • 声调组合"
             subtitle={
@@ -6443,9 +6821,10 @@ export function TonePairDrillModal({
           </div>
         </div>
 
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
         {/* VIEW A: ACTIVE 2-TAP EAR DRILL */}
         {viewMode === 'drill' && currentEntry && (
-          <div className="my-auto space-y-4 py-3">
+          <div className="my-auto space-y-4 py-2">
             <div
               className={`rounded-3xl bg-slate-800/90 border p-5 text-center space-y-3 shadow-xl transition-all ${
                 cardAnim === 'wrong'
@@ -6573,7 +6952,7 @@ export function TonePairDrillModal({
             </div>
 
             {/* Fast 2-Tap Tone Picker */}
-            {!isAnswered ? (
+            {!isAnswered && (
               <div className="space-y-3">
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
@@ -6639,16 +7018,6 @@ export function TonePairDrillModal({
                   </div>
                 </div>
               </div>
-            ) : (
-              <button
-                type="button"
-                onClick={handleAdvanceNext}
-                className="game-btn-3d w-full py-3 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[10px] uppercase tracking-wider flex items-center justify-center gap-2"
-              >
-                <span>
-                  {stepIdx < drillQueue.length - 1 ? 'Next Tone Pair →' : 'Finish & Claim XP'}
-                </span>
-              </button>
             )}
           </div>
         )}
@@ -6763,21 +7132,56 @@ export function TonePairDrillModal({
                 </span>
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.playPop();
-                setViewMode('drill');
-              }}
-              className="game-btn-3d w-full py-2.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-amber-400/60 text-amber-200 font-pixel-header text-[9px] uppercase tracking-wider"
-            >
-              Back to Active Drill
-            </button>
           </div>
         )}
+        </div>
 
-        <div className="h-1" />
+        {/* STICKY BOTTOM FOOTER FOR TONE PAIR DRILL & MATRIX */}
+        {((viewMode === 'drill' && isAnswered && currentEntry) || viewMode === 'matrix') && (
+          <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
+            {viewMode === 'drill' && isAnswered && currentEntry ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <p
+                    className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
+                      wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                  >
+                    {wasCorrect
+                      ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) • ${formatPairBadge(currentEntry.citationPair)}`
+                      : `✗ ${currentWord.hanzi} (${currentWord.pinyin}) • Expected ${formatPairBadge(currentEntry.citationPair)}`}
+                  </p>
+                  <MandarinAudioControls
+                    text={currentWord.hanzi}
+                    isSlowMode={isSlowMode}
+                    onSetSlowMode={onSetSlowMode}
+                    speakMandarin={speakMandarin}
+                    speakingState={speakingState}
+                    size="sm"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAdvanceNext}
+                  className="game-btn-3d w-full py-2.5 rounded-[2px] bg-emerald-600 hover:bg-emerald-500 border-2 border-emerald-300 text-white font-pixel-header text-[9px] uppercase tracking-wider"
+                >
+                  {stepIdx < drillQueue.length - 1 ? 'Next Tone Pair →' : 'Finish & Claim XP →'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setViewMode('drill');
+                }}
+                className="game-btn-3d w-full py-2.5 rounded-[2px] bg-slate-800 hover:bg-slate-700 border-2 border-amber-400/60 text-amber-200 font-pixel-header text-[9px] uppercase tracking-wider"
+              >
+                Back to Active Drill
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

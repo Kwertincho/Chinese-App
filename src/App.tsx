@@ -87,7 +87,7 @@ import {
 } from './components/TabViews.jsx';
 import { ShadowingAudioModal } from './components/ShadowingAudioModal.jsx';
 import { StudyModesHub } from './components/StudyModesHub.jsx';
-import { PWAInstallButton, OfflineIndicator } from './components/PWAInstallPrompt.jsx';
+import { PWAInstallButton, OfflineIndicator, PWAUpdateBanner } from './components/PWAInstallPrompt.jsx';
 import {
   loadStaticLinguisticData,
   getPreloadedCurriculum,
@@ -1560,6 +1560,14 @@ export default function App() {
     [discoveredWords]
   );
 
+  const mixedSessionDistractorContext = useMemo(
+    () => (activeModal?.stageId ? distractorContext : reviewDistractorContext),
+    [activeModal?.stageId, distractorContext, reviewDistractorContext]
+  );
+
+  const stableEmptyArray = useMemo<any[]>(() => [], []);
+  const stableEmptyRecord = useMemo<Record<string, any>>(() => ({}), []);
+
   const srsDueCount = useMemo(() => {
     const nowMs = Date.now();
     return discoveredWords.filter((w: any) =>
@@ -2087,6 +2095,7 @@ export default function App() {
       <div className="min-h-dvh bg-slate-900 text-slate-100 flex justify-center font-sans select-none">
         <div className="w-full max-w-md min-h-dvh bg-slate-900 border-x border-slate-800/80 flex flex-col justify-between px-5 pt-[max(24px,env(safe-area-inset-top))] pb-[max(24px,env(safe-area-inset-bottom))] relative overflow-hidden">
           <OfflineIndicator />
+          <PWAUpdateBanner />
 
           {/* Ambient Pixel Dojo Glow */}
           <div className="w-56 h-56 rounded-full bg-red-600/10 blur-3xl absolute -top-10 left-1/2 -translate-x-1/2 pointer-events-none" />
@@ -2269,6 +2278,7 @@ export default function App() {
       <div className="min-h-dvh bg-slate-900 text-slate-100 flex justify-center font-sans select-none">
       <div className="w-full max-w-md min-h-dvh bg-slate-900 border-x border-slate-800/80 flex flex-col justify-between pb-28 relative">
         <OfflineIndicator />
+        <PWAUpdateBanner />
 
         {/* STICKY GAMIFIED 16-BIT PIXEL RPG TOP BAR (SINGLE COMPACT ROW) */}
         <header className="sticky top-0 z-30 bg-slate-900 border-b-2 border-slate-700 px-3.5 pt-[max(16px,env(safe-area-inset-top))] pb-2.5 shadow-[0_4px_0_#020617]">
@@ -3095,7 +3105,7 @@ export default function App() {
             courseWords={allUniqueWordsArray}
             distractorContext={distractorContext}
             progress={progress}
-            pastLessonWords={activeModal.pastLessonWords || []}
+            pastLessonWords={activeModal.pastLessonWords || stableEmptyArray}
             nodeLevel={activeModal.nodeLevel || 0}
             isPracticeMode={Boolean(activeModal.isPractice)}
             isSlowMode={progress.isSlowMode}
@@ -3131,7 +3141,7 @@ export default function App() {
           <AdaptiveMixedSessionModal
             sessionConfig={activeModal.sessionConfig}
             courseWords={allUniqueWordsArray}
-            distractorContext={activeModal.stageId ? distractorContext : reviewDistractorContext}
+            distractorContext={mixedSessionDistractorContext}
             enrichedUnlockedWords={activeModal.scopedUnlockedWords || enrichedDiscoveredWords}
             progress={progress}
             wordNotes={progress.wordNotes}
@@ -3213,7 +3223,7 @@ export default function App() {
         {activeModal?.type === 'tone_pair_drill' && (
           <TonePairDrillModal
             words={activeModal.words || discoveredWords}
-            tonePairStats={progress.tonePairStats || {}}
+            tonePairStats={progress.tonePairStats || stableEmptyRecord}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
             speakMandarin={speakMandarin}
