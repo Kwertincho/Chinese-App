@@ -35,6 +35,7 @@ import {
   STORAGE_KEY_PROGRESS,
   STORAGE_KEY_COURSES,
   STORAGE_KEY_DECKS,
+  CURRENT_SCHEMA_VERSION,
   INITIAL_PROGRESS_STATE,
   MODALITY_META,
   getPlayerTitle,
@@ -48,10 +49,14 @@ import {
   collectPastLessonWords,
   getWordMasteryLevel,
   getNodeCompletionLevel,
-  migrateLessonProgressNodeLevels,
+  migrateProgressState,
+  normalizeReviewSessionSize,
   computeNodeLevelXpMultiplier,
   getWordSrsEntry,
   writeWordSrsEntry,
+  getSrsTrackForModality,
+  computeDualSrsBreakdown,
+  diagnoseWeakestStudyTarget,
   sampleWeightedWordsWithoutReplacement,
   SRS_ACTIVATION_MIN_WORDS,
   isWordSrsDue,
@@ -104,7 +109,8 @@ import {
   generateSyntaxTransformItem,
   generateErrorSpotterItem,
   generateSeparableVerbLabItem,
-  generateMicroReadingPassage
+  generateMicroReadingPassage,
+  generateParagraphClozeItem
 } from './engine/grammarEngine.js';
 import {
   adaptContextualWritingItem,
@@ -148,65 +154,15 @@ export default function App() {
       const saved = localStorage.getItem(STORAGE_KEY_PROGRESS);
       if (saved) {
         const parsed = JSON.parse(saved);
-        const slow = Boolean(
-          parsed.isSlowMode ||
-            parsed.preferredSpeed === SLOW_SPEECH_RATE ||
-            parsed.preferredSpeed === 0.5
-        );
-        setGlobalIsSlowMode(slow);
-        soundFX.setMuted(Boolean(parsed.soundMuted));
-        const migratedLessonProgress = migrateLessonProgressNodeLevels(
-          parsed.lessonProgress || {},
-          parsed.completedStages || []
-        );
-        const {
-          dailyQuests: _legacyDailyQuests,
-          achievements: _legacyAchievements,
-          unlockedAchievements: _legacyUnlockedAchievements,
-          ...cleanParsed
-        } = parsed && typeof parsed === 'object' ? parsed : {};
-        return {
-          ...INITIAL_PROGRESS_STATE,
-          ...cleanParsed,
-          isSlowMode: slow,
-          preferredSpeed: slow ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE,
-          showTraditional: Boolean(parsed.showTraditional),
-          dailyGoalXp: Number(parsed.dailyGoalXp) > 0 ? Number(parsed.dailyGoalXp) : 30,
-          totalStudySeconds: Math.max(0, Number(parsed.totalStudySeconds) || 0),
-          dailyStudySeconds:
-            parsed.dailyStudySeconds && typeof parsed.dailyStudySeconds === 'object'
-              ? {
-                  date: parsed.dailyStudySeconds.date || null,
-                  seconds: Math.max(0, Number(parsed.dailyStudySeconds.seconds) || 0)
-                }
-              : { date: null, seconds: 0 },
-          lessonProgress: migratedLessonProgress,
-          wordNotes: { ...(parsed.wordNotes || {}) },
-          wordLinguisticOverrides:
-            parsed.wordLinguisticOverrides && typeof parsed.wordLinguisticOverrides === 'object'
-              ? { ...parsed.wordLinguisticOverrides }
-              : {},
-          wordPriorityOverrides:
-            parsed.wordPriorityOverrides && typeof parsed.wordPriorityOverrides === 'object'
-              ? { ...parsed.wordPriorityOverrides }
-              : {},
-          mastery: { ...INITIAL_PROGRESS_STATE.mastery, ...(parsed.mastery || {}) },
-          srsData:
-            parsed.srsData && typeof parsed.srsData === 'object'
-              ? { ...parsed.srsData }
-              : {},
-          skillTelemetry: { ...(parsed.skillTelemetry || {}) },
-          tonePairStats:
-            parsed.tonePairStats && typeof parsed.tonePairStats === 'object'
-              ? { ...parsed.tonePairStats }
-              : {},
-          stats: { ...INITIAL_PROGRESS_STATE.stats, ...(parsed.stats || {}) }
-        };
+        const migrated = migrateProgressState(parsed);
+        setGlobalIsSlowMode(Boolean(migrated.isSlowMode));
+        soundFX.setMuted(Boolean(migrated.soundMuted));
+        return migrated;
       }
     } catch (e) {
       // Ignore storage errors
     }
-    return INITIAL_PROGRESS_STATE;
+    return migrateProgressState(null);
   });
 
   // Courses State (always canonically ordered with strictly numeric lesson order)
@@ -774,7 +730,8 @@ export default function App() {
             srsMasteryLv,
             Date.now(),
             enrichedForSrs.srsMultiplier,
-            outcome
+            outcome,
+            modalityKey
           );
         }
 
@@ -854,6 +811,20 @@ export default function App() {
             .map((k: any) => String(k || '').trim())
             .filter(Boolean)
         );
+        const modeKeysArr = Array.isArray(completedModeKeys) ? completedModeKeys : [];
+        const hasProductiveMode = modeKeysArr.some(
+          (mk: any) => getSrsTrackForModality(String(mk || '')) === 'productive'
+        );
+        const hasReceptiveMode = modeKeysArr.some(
+          (mk: any) => getSrsTrackForModality(String(mk || '')) === 'receptive'
+        );
+        const sessionSrsTrack =
+          hasProductiveMode && hasReceptiveMode
+            ? 'both'
+            : hasProductiveMode
+            ? 'productive'
+            : 'receptive';
+
         const seenWordKeys = new Set<string>();
         (Array.isArray(wordsPracticed) ? wordsPracticed : []).forEach((w: any) => {
           if (!w) return;
@@ -869,7 +840,7 @@ export default function App() {
             (wordHanzi && failedKeySet.has(wordHanzi)) || (wordId && failedKeySet.has(wordId));
           const failedInCurrentSession =
             Boolean(existingSrs) &&
-            existingSrs.consecutiveCorrect === 0 &&
+            existingSrs?.consecutiveCorrect === 0 &&
             existingLastReviewedAt > 0 &&
             existingLastReviewedAt >= failWindowStart;
 
@@ -883,9 +854,15 @@ export default function App() {
           if (w.id) nextMastery[w.id] = nextLv;
           if (w.hanzi) nextMastery[w.hanzi] = nextLv;
 
-          // Avoid double-boosting easeFactor/consecutiveCorrect when per-step telemetry already wrote SRS in this session
+          // Avoid double-boosting easeFactor/consecutiveCorrect when per-step telemetry already wrote this SRS track in this session
+          const trackLastReviewedAt =
+            sessionSrsTrack === 'productive'
+              ? Number(existingSrs?.productive?.lastReviewedAt || 0)
+              : sessionSrsTrack === 'receptive'
+              ? Number(existingSrs?.receptive?.lastReviewedAt || 0)
+              : existingLastReviewedAt;
           const srsAlreadyWrittenThisSession =
-            existingLastReviewedAt > 0 && existingLastReviewedAt >= sessionWindowStart;
+            trackLastReviewedAt > 0 && trackLastReviewedAt >= sessionWindowStart;
           if (!srsAlreadyWrittenThisSession) {
             const enrichedForSrs =
               typeof w.srsMultiplier === 'number'
@@ -897,7 +874,8 @@ export default function App() {
               nextLv,
               reviewTimestamp,
               enrichedForSrs.srsMultiplier,
-              'pass'
+              'pass',
+              sessionSrsTrack
             );
           }
         });
@@ -1091,15 +1069,115 @@ export default function App() {
     });
   }, []);
 
+  const handleSetReviewSessionSize = useCallback((size: number) => {
+    const clamped = normalizeReviewSessionSize(size);
+    setProgress((prev: any) => ({
+      ...prev,
+      reviewSessionSize: clamped
+    }));
+  }, []);
+
+  const handleToggleMarkWordKnown = useCallback(
+    (word: any) => {
+      if (!word) return;
+      const norm = normalizeWordEntry(word, 0);
+      const hanzi = norm.hanzi;
+      if (!hanzi) return;
+
+      const nowMs = Date.now();
+      const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+      const alreadyKnown = Boolean(progress?.knownWords?.[hanzi]);
+
+      setProgress((prev: any) => {
+        const prevKnown =
+          prev.knownWords && typeof prev.knownWords === 'object' ? { ...prev.knownWords } : {};
+        const existingKnown = prevKnown[hanzi];
+        const nextMastery = { ...(prev.mastery || {}) };
+        const nextSrsData = { ...(prev.srsData || {}) };
+
+        if (existingKnown) {
+          const restoredMastery = Math.max(
+            0,
+            Math.min(10, Math.floor(Number(existingKnown.prevMastery ?? 0) || 0))
+          );
+          delete prevKnown[hanzi];
+
+          if (restoredMastery === 0) {
+            delete nextMastery[hanzi];
+            if (word?.id) delete nextMastery[word.id];
+            if (norm.id) delete nextMastery[norm.id];
+
+            delete nextSrsData[hanzi];
+            if (word?.id) delete nextSrsData[word.id];
+            if (norm.id) delete nextSrsData[norm.id];
+          } else {
+            nextMastery[hanzi] = restoredMastery;
+            if (word?.id) nextMastery[word.id] = restoredMastery;
+            if (norm.id) nextMastery[norm.id] = restoredMastery;
+          }
+        } else {
+          const prevMastery = getWordMasteryLevel(prev.mastery, word);
+          prevKnown[hanzi] = {
+            markedAt: nowMs,
+            prevMastery
+          };
+          nextMastery[hanzi] = 10;
+          if (word?.id) nextMastery[word.id] = 10;
+          if (norm.id) nextMastery[norm.id] = 10;
+
+          const trackSnapshot = {
+            lastReviewedAt: nowMs,
+            nextReviewAt: nowMs + THIRTY_DAYS_MS,
+            nextDueAt: nowMs + THIRTY_DAYS_MS,
+            intervalDays: 30,
+            intervalMs: THIRTY_DAYS_MS,
+            easeFactor: 2.5,
+            lapseCount: 0,
+            consecutiveCorrect: 5,
+            isLeech: false
+          };
+          const consolidatedSrs = {
+            ...trackSnapshot,
+            receptive: { ...trackSnapshot },
+            productive: { ...trackSnapshot }
+          };
+          nextSrsData[hanzi] = consolidatedSrs;
+          if (word?.id) nextSrsData[word.id] = consolidatedSrs;
+          if (norm.id) nextSrsData[norm.id] = consolidatedSrs;
+        }
+
+        return {
+          ...prev,
+          knownWords: prevKnown,
+          mastery: nextMastery,
+          srsData: nextSrsData
+        };
+      });
+
+      soundFX.playPop();
+      if (alreadyKnown) {
+        triggerToast('Unmarked Known', `${hanzi} returned to normal learning flow.`);
+      } else {
+        triggerToast('Marked as Known ✓', `${hanzi} set to Lv.10 (next SRS review in 30d).`);
+      }
+    },
+    [progress?.knownWords, triggerToast]
+  );
+
   const handleExportAllData = useCallback(() => {
+    const exportNowMs = Date.now();
     const payload = {
-      exportedAt: new Date().toISOString(),
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      exportedAt: new Date(exportNowMs).toISOString(),
       progress: {
         ...progress,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        lastBackupAt: exportNowMs,
         srsData: progress.srsData || {},
         tonePairStats: progress.tonePairStats || {},
         wordLinguisticOverrides: progress.wordLinguisticOverrides || {},
-        wordPriorityOverrides: progress.wordPriorityOverrides || {}
+        wordPriorityOverrides: progress.wordPriorityOverrides || {},
+        knownWords: progress.knownWords || {}
       },
       courses,
       customDecks
@@ -1113,6 +1191,10 @@ export default function App() {
     a.download = `hanziapp-backup-${getLocalIsoDate()}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setProgress((prev: any) => ({
+      ...prev,
+      lastBackupAt: exportNowMs
+    }));
     triggerToast('Backup Exported!', 'Saved JSON snapshot of courses, decks & mastery.');
   }, [progress, courses, customDecks, triggerToast]);
 
@@ -1128,64 +1210,15 @@ export default function App() {
         return;
       }
 
-      if (parsedBackup.progress && typeof parsedBackup.progress === 'object') {
-        const {
-          dailyQuests: _legacyDq,
-          achievements: _legacyAch,
-          unlockedAchievements: _legacyUnlockedAch,
-          ...cleanBackupProgress
-        } = parsedBackup.progress;
-        const migratedLessonProgress = migrateLessonProgressNodeLevels(
-          cleanBackupProgress.lessonProgress || {},
-          cleanBackupProgress.completedStages || []
-        );
-        const restoredSlow = Boolean(
-          cleanBackupProgress.isSlowMode ||
-            cleanBackupProgress.preferredSpeed === SLOW_SPEECH_RATE ||
-            cleanBackupProgress.preferredSpeed === 0.5
-        );
-        const restoredMuted = Boolean(cleanBackupProgress.soundMuted);
-        setGlobalIsSlowMode(restoredSlow);
-        soundFX.setMuted(restoredMuted);
-
-        setProgress((prev: any) => ({
-          ...prev,
-          ...cleanBackupProgress,
-          isSlowMode: restoredSlow,
-          preferredSpeed: restoredSlow ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE,
-          soundMuted: restoredMuted,
-          lessonProgress: migratedLessonProgress,
-          wordLinguisticOverrides:
-            cleanBackupProgress.wordLinguisticOverrides &&
-            typeof cleanBackupProgress.wordLinguisticOverrides === 'object'
-              ? { ...cleanBackupProgress.wordLinguisticOverrides }
-              : prev.wordLinguisticOverrides || {},
-          wordPriorityOverrides:
-            cleanBackupProgress.wordPriorityOverrides &&
-            typeof cleanBackupProgress.wordPriorityOverrides === 'object'
-              ? { ...cleanBackupProgress.wordPriorityOverrides }
-              : prev.wordPriorityOverrides || {},
-          srsData:
-            cleanBackupProgress.srsData && typeof cleanBackupProgress.srsData === 'object'
-              ? { ...cleanBackupProgress.srsData }
-              : prev.srsData || {},
-          tonePairStats:
-            cleanBackupProgress.tonePairStats && typeof cleanBackupProgress.tonePairStats === 'object'
-              ? { ...cleanBackupProgress.tonePairStats }
-              : prev.tonePairStats || {},
-          totalStudySeconds: Math.max(
-            0,
-            Number(cleanBackupProgress.totalStudySeconds ?? prev.totalStudySeconds) || 0
-          ),
-          dailyStudySeconds:
-            cleanBackupProgress.dailyStudySeconds &&
-            typeof cleanBackupProgress.dailyStudySeconds === 'object'
-              ? {
-                  date: cleanBackupProgress.dailyStudySeconds.date || null,
-                  seconds: Math.max(0, Number(cleanBackupProgress.dailyStudySeconds.seconds) || 0)
-                }
-              : prev.dailyStudySeconds || { date: null, seconds: 0 }
-        }));
+      if (
+        parsedBackup.progress &&
+        typeof parsedBackup.progress === 'object' &&
+        !Array.isArray(parsedBackup.progress)
+      ) {
+        const migrated = migrateProgressState(parsedBackup.progress);
+        setGlobalIsSlowMode(Boolean(migrated.isSlowMode));
+        soundFX.setMuted(Boolean(migrated.soundMuted));
+        setProgress(migrated);
       }
 
       if (Array.isArray(parsedBackup.courses) && parsedBackup.courses.length > 0) {
@@ -1580,6 +1613,31 @@ export default function App() {
     [discoveredWords, progress.srsData]
   );
 
+  const dualSrsBreakdown = useMemo(
+    () => computeDualSrsBreakdown(discoveredWords, progress.srsData),
+    [discoveredWords, progress.srsData]
+  );
+
+  const weakestStudyDiagnosis = useMemo(
+    () =>
+      diagnoseWeakestStudyTarget({
+        discoveredWords,
+        srsMap: progress.srsData,
+        skillTelemetry: progress.skillTelemetry,
+        tonePairStats: progress.tonePairStats,
+        leechWords: leechWordsList,
+        generativeReadiness
+      }),
+    [
+      discoveredWords,
+      progress.srsData,
+      progress.skillTelemetry,
+      progress.tonePairStats,
+      leechWordsList,
+      generativeReadiness
+    ]
+  );
+
   const confusableReadyCount = useMemo(
     () => buildConfusableDrillItems(discoveredWords, getMasterLexiconMap(), 8).length,
     [discoveredWords, linguisticDataStatus.lexiconCount]
@@ -1840,6 +1898,28 @@ export default function App() {
               });
             }
           }
+        } else if (modeKey === 'paragraph_cloze') {
+          const seenClozePassages = new Set<string>();
+          for (let attempt = 0; attempt < 12 && queue.length < 3; attempt++) {
+            const clozeItem = generateParagraphClozeItem(pool, { seed: attempt });
+            const key = Array.isArray(clozeItem?.sentences)
+              ? clozeItem.sentences.map((s: any) => s?.hanzi || '').join('')
+              : '';
+            if (clozeItem && key && !seenClozePassages.has(key)) {
+              seenClozePassages.add(key);
+              const firstBlankHanzi = clozeItem.blanks?.[0]?.answerHanzi;
+              const matchedWord =
+                pool.find((w: any) => w?.hanzi === firstBlankHanzi) ||
+                pool[queue.length % pool.length];
+              queue.push({
+                stepId: `pcloze_${clozeItem.id || queue.length}_${attempt}`,
+                word: matchedWord,
+                modality: 'paragraph_cloze',
+                generativeItem: clozeItem,
+                reason: `Paragraph Cloze • ${clozeItem.tierLabel || '短文填空'}`
+              });
+            }
+          }
         } else if (modeKey === 'confusable_chars') {
           const confusableItems = buildConfusableDrillItems(
             discoveredWords,
@@ -1920,10 +2000,13 @@ export default function App() {
         ...(openClozeUnlocked ? ['open_cloze'] : [])
       ];
 
+      const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+      const targetLeeches = safeLeeches.slice(0, sessionCap);
+
       const openClozeByHanzi: Record<string, any> = {};
       if (openClozeUnlocked && enrichedDiscoveredWords.length > 0) {
         try {
-          const enrichedLeeches = safeLeeches.map((w: any) =>
+          const enrichedLeeches = targetLeeches.map((w: any) =>
             enrichWordEntry(
               w,
               progress.wordLinguisticOverrides,
@@ -1931,7 +2014,7 @@ export default function App() {
             )
           );
           const batch = generateGenerativeBatch(enrichedDiscoveredWords, {
-            count: Math.min(8, Math.max(4, safeLeeches.length * 2)),
+            count: Math.min(sessionCap, targetLeeches.length),
             focusWords: enrichedLeeches,
             mode: 'open_cloze'
           });
@@ -1954,10 +2037,10 @@ export default function App() {
         }
       }
 
-      const targetSteps = Math.min(10, Math.max(safeLeeches.length * 2, 4));
+      const targetSteps = Math.min(sessionCap, targetLeeches.length);
       const queue: any[] = [];
       for (let i = 0; i < targetSteps; i++) {
-        const targetWord = safeLeeches[i % safeLeeches.length];
+        const targetWord = targetLeeches[i];
         const preferredMode = activeModes[i % activeModes.length];
         const genItem =
           preferredMode === 'open_cloze' ? openClozeByHanzi[targetWord.hanzi] || null : null;
@@ -1980,8 +2063,8 @@ export default function App() {
         stageId: null,
         sessionConfig: {
           title: 'Leech Remediation • 难点攻坚',
-          badgeText: `${safeLeeches.length} Stubborn Word${
-            safeLeeches.length === 1 ? '' : 's'
+          badgeText: `${targetLeeches.length} Stubborn Word${
+            targetLeeches.length === 1 ? '' : 's'
           }`,
           xpReward: 35,
           queue
@@ -1993,6 +2076,282 @@ export default function App() {
       enrichedDiscoveredWords,
       progress,
       triggerToast
+    ]
+  );
+
+  const handleLaunchTodayPlanReview = useCallback(() => {
+    const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+    const prodDue = Array.isArray(dualSrsBreakdown?.productiveWords)
+      ? dualSrsBreakdown.productiveWords.filter((w: any) => w && isWordDiscovered(w, progress))
+      : [];
+    const recDue = Array.isArray(dualSrsBreakdown?.receptiveWords)
+      ? dualSrsBreakdown.receptiveWords.filter((w: any) => w && isWordDiscovered(w, progress))
+      : [];
+
+    const queue: any[] = [];
+    const seen = new Set<string>();
+    const prodModes = [
+      'writing',
+      'reverse_meaning_mc',
+      'listening',
+      ...(discoveredWordsCount >= 12 ? ['sentence_builder'] : [])
+    ];
+    const recModes = [
+      'recognition',
+      'listening',
+      ...(discoveredWordsCount >= 6 ? ['cloze'] : [])
+    ];
+
+    prodDue.forEach((w: any, idx: number) => {
+      if (queue.length >= sessionCap) return;
+      const key = String(w.hanzi || w.id || '');
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const modality = prodModes[idx % prodModes.length];
+      queue.push({
+        stepId: `today_prod_${key}_${modality}_${idx}`,
+        word: w,
+        modality,
+        reason: `Today's Plan • Active Recall`
+      });
+    });
+
+    recDue.forEach((w: any, idx: number) => {
+      if (queue.length >= sessionCap) return;
+      const key = String(w.hanzi || w.id || '');
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      const modality = recModes[idx % recModes.length];
+      queue.push({
+        stepId: `today_rec_${key}_${modality}_${idx}`,
+        word: w,
+        modality,
+        reason: `Today's Plan • Recognition`
+      });
+    });
+
+    if (queue.length === 0) {
+      soundFX.playMistake();
+      triggerToast('All Caught Up!', 'No due reviews right now.');
+      return;
+    }
+
+    soundFX.playPop();
+    setActiveModal({
+      type: 'mixed_session',
+      stageId: null,
+      sessionConfig: {
+        title: "Today's Plan Review",
+        badgeText: `${queue.length} Due Review${queue.length === 1 ? '' : 's'}`,
+        xpReward: 25,
+        queue
+      }
+    });
+  }, [progress, dualSrsBreakdown, discoveredWordsCount, triggerToast]);
+
+  const handleLaunchWeakestTarget = useCallback(
+    (diagnosis: any) => {
+      const target = diagnosis || weakestStudyDiagnosis;
+      if (!target) return;
+      const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+
+      if (target.actionKey === 'start_map') {
+        soundFX.playPop();
+        setActiveTab('map');
+        return;
+      }
+
+      if (target.actionKey === 'leech_remediation') {
+        handleLaunchLeechRemediationSession(
+          Array.isArray(target.words) && target.words.length > 0 ? target.words : leechWordsList
+        );
+        return;
+      }
+
+      if (target.actionKey === 'tone_pair_drill') {
+        if (discoveredWords.length === 0) {
+          soundFX.playMistake();
+          triggerToast('Tone Pair Drill Locked', 'Complete a lesson node on the Map first.');
+          return;
+        }
+        soundFX.playPop();
+        setActiveModal({
+          type: 'tone_pair_drill',
+          words: discoveredWords,
+          initialPairFilter: target.pairKey || null
+        });
+        return;
+      }
+
+      if (target.actionKey === 'productive_review') {
+        const pool = (
+          Array.isArray(target.words) && target.words.length > 0 ? target.words : discoveredWords
+        )
+          .filter((w: any) => w && isWordDiscovered(w, progress))
+          .slice(0, sessionCap);
+        if (pool.length === 0) {
+          setActiveTab('map');
+          return;
+        }
+        const rawModes =
+          Array.isArray(target.modalities) && target.modalities.length > 0
+            ? target.modalities
+            : ['writing', 'reverse_meaning_mc', 'listening'];
+        // Map 'dictation' to AdaptiveMixedSessionModal's audio dictation modality ('listening')
+        const safeModes = rawModes
+          .map((m: string) => (m === 'dictation' ? 'listening' : m))
+          .filter((m: string) => m !== 'open_cloze' && m !== 'contextual_writing');
+        const effectiveModes = safeModes.length > 0 ? safeModes : ['writing', 'reverse_meaning_mc', 'listening'];
+        const queue = pool.map((w: any, idx: number) => {
+          const modality = effectiveModes[idx % effectiveModes.length];
+          return {
+            stepId: `prod_weak_${w.hanzi || w.id}_${modality}_${idx}`,
+            word: w,
+            modality,
+            reason: 'Active Recall & Production'
+          };
+        });
+        soundFX.playPop();
+        setActiveModal({
+          type: 'mixed_session',
+          stageId: null,
+          sessionConfig: {
+            title: 'Active Recall & Production',
+            badgeText: `${queue.length} Productive Review${queue.length === 1 ? '' : 's'}`,
+            xpReward: 30,
+            queue
+          }
+        });
+        return;
+      }
+
+      if (target.actionKey === 'receptive_review') {
+        const pool = (
+          Array.isArray(target.words) && target.words.length > 0 ? target.words : discoveredWords
+        )
+          .filter((w: any) => w && isWordDiscovered(w, progress))
+          .slice(0, sessionCap);
+        if (pool.length === 0) {
+          setActiveTab('map');
+          return;
+        }
+        const safeModes =
+          Array.isArray(target.modalities) && target.modalities.length > 0
+            ? target.modalities
+            : ['recognition', 'listening'];
+        const queue = pool.map((w: any, idx: number) => {
+          const modality = safeModes[idx % safeModes.length];
+          return {
+            stepId: `rec_weak_${w.hanzi || w.id}_${modality}_${idx}`,
+            word: w,
+            modality,
+            reason: 'Due Recognition Review'
+          };
+        });
+        soundFX.playPop();
+        setActiveModal({
+          type: 'mixed_session',
+          stageId: null,
+          sessionConfig: {
+            title: 'Due Recognition Review',
+            badgeText: `${queue.length} Receptive Review${queue.length === 1 ? '' : 's'}`,
+            xpReward: 25,
+            queue
+          }
+        });
+        return;
+      }
+
+      if (target.actionKey === 'weak_modality' && target.modalityKey) {
+        const modKey = String(target.modalityKey);
+        const generativeKeys = new Set([
+          'translation_prod',
+          'open_cloze',
+          'syntax_transform',
+          'error_spotter',
+          'contextual_writing',
+          'grammar_lab',
+          'micro_reading',
+          'paragraph_cloze',
+          'confusable_chars'
+        ]);
+        if (generativeKeys.has(modKey)) {
+          handleLaunchGenerativeDrill(modKey);
+          return;
+        }
+        const rankedPool = rankWeakestDiscoveredWords(enrichedDiscoveredWords, progress).slice(
+          0,
+          sessionCap
+        );
+        if (rankedPool.length === 0) {
+          setActiveTab('map');
+          return;
+        }
+        const mappedModality = modKey === 'dictation' ? 'listening' : modKey;
+        const queue = rankedPool.map((w: any, idx: number) => ({
+          stepId: `weak_mod_${w.hanzi || w.id}_${mappedModality}_${idx}`,
+          word: w,
+          modality: mappedModality,
+          reason: target.title || 'Targeted Skill Drill'
+        }));
+        soundFX.playPop();
+        setActiveModal({
+          type: 'mixed_session',
+          stageId: null,
+          sessionConfig: {
+            title: target.title || 'Targeted Skill Drill',
+            badgeText: `${queue.length} Word${queue.length === 1 ? '' : 's'}`,
+            xpReward: 25,
+            queue
+          }
+        });
+        return;
+      }
+
+      // Fallback: Weakest Words mixed review
+      const discoveredPool = rankWeakestDiscoveredWords(enrichedDiscoveredWords, progress);
+      if (discoveredPool.length < 1) {
+        soundFX.playMistake();
+        triggerToast(
+          'Weakest Word Review Locked',
+          'Complete a lesson on the Map to unlock Weakest Word Review'
+        );
+        return;
+      }
+      const queue = buildDynamicModalityQueue(
+        discoveredPool.slice(0, sessionCap),
+        ['recognition', 'writing', 'listening', 'speaking'],
+        'Weakest Word Review',
+        activeLessonIndex,
+        [],
+        0,
+        enrichedDiscoveredWords,
+        generativeReadiness
+      );
+      soundFX.playPop();
+      setActiveModal({
+        type: 'mixed_session',
+        stageId: null,
+        sessionConfig: {
+          title: 'Weakest Word Review',
+          badgeText: srsDueCount > 0 ? `${srsDueCount} SRS Due` : 'Discovered Weakest',
+          xpReward: 25,
+          queue
+        }
+      });
+    },
+    [
+      weakestStudyDiagnosis,
+      progress,
+      handleLaunchLeechRemediationSession,
+      leechWordsList,
+      discoveredWords,
+      triggerToast,
+      handleLaunchGenerativeDrill,
+      enrichedDiscoveredWords,
+      activeLessonIndex,
+      generativeReadiness,
+      srsDueCount
     ]
   );
 
@@ -2017,8 +2376,9 @@ export default function App() {
           setActiveTab('practice');
           return;
         }
+        const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
         const queue = buildDynamicModalityQueue(
-          discoveredPool.slice(0, 8),
+          discoveredPool.slice(0, sessionCap),
           ['recognition', 'writing', 'listening', 'speaking'],
           'Weakest Word Review',
           activeLessonIndex,
@@ -2413,6 +2773,8 @@ export default function App() {
                 soundFX.playPop();
                 setActiveModal({ type: 'lesson_dialogue' });
               }}
+              dualSrsBreakdown={dualSrsBreakdown}
+              onLaunchTodayPlanReview={handleLaunchTodayPlanReview}
             />
           )}
 
@@ -2431,6 +2793,9 @@ export default function App() {
               generativeReadiness={generativeReadiness}
               corpusStats={corpusStats}
               linguisticDataStatus={linguisticDataStatus}
+              dualSrsBreakdown={dualSrsBreakdown}
+              weakestStudyDiagnosis={weakestStudyDiagnosis}
+              onLaunchWeakestTarget={handleLaunchWeakestTarget}
               speakMandarin={speakMandarin}
               speakingState={speakingState}
               onOpenShadowing={() => {
@@ -2438,9 +2803,13 @@ export default function App() {
                 setIsShadowingOpen(true);
               }}
               onLaunchGenerativeDrill={handleLaunchGenerativeDrill}
+              onSetReviewSessionSize={handleSetReviewSessionSize}
               onLaunchSmartReviewSession={(queue: any, filterLabel: string) => {
+                const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
                 const safeQueue = Array.isArray(queue)
-                  ? queue.filter((step: any) => step?.word && isWordDiscovered(step.word, progress))
+                  ? queue
+                      .filter((step: any) => step?.word && isWordDiscovered(step.word, progress))
+                      .slice(0, sessionCap)
                   : [];
                 if (safeQueue.length < 1) {
                   soundFX.playMistake();
@@ -2824,6 +3193,7 @@ export default function App() {
                   words: targetPool
                 });
               }}
+              onToggleMarkWordKnown={handleToggleMarkWordKnown}
               onExportAllData={handleExportAllData}
               onImportBackupData={handleImportBackupData}
               onCompleteStrokeRuleDojo={(completedRule: any) => {
@@ -2889,6 +3259,7 @@ export default function App() {
               showTraditional={Boolean(progress.showTraditional)}
               onToggleShowTraditional={handleToggleShowTraditional}
               speakMandarin={speakMandarin}
+              discoveredWordsCount={discoveredWordsCount}
               onExportAllData={handleExportAllData}
               onImportBackupData={handleImportBackupData}
               triggerToast={triggerToast}
@@ -2898,6 +3269,9 @@ export default function App() {
                 const todayDate = getLocalIsoDate();
                 const freshZeroState = {
                   ...INITIAL_PROGRESS_STATE,
+                  schemaVersion: CURRENT_SCHEMA_VERSION,
+                  reviewSessionSize: 10,
+                  lastBackupAt: null,
                   totalStudySeconds: 0,
                   dailyStudySeconds: {
                     date: todayDate,
@@ -2906,6 +3280,7 @@ export default function App() {
                   wordNotes: {},
                   wordLinguisticOverrides: {},
                   wordPriorityOverrides: {},
+                  knownWords: {},
                   completedStrokeRules: [],
                   lessonProgress: {},
                   mastery: {},
@@ -2951,12 +3326,13 @@ export default function App() {
                   );
                   return;
                 }
+                const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
                 const weakModalities =
                   discoveredWordsCount >= 12
                     ? ['recognition', 'writing', 'listening', 'sentence_builder']
                     : ['recognition', 'writing', 'listening'];
                 const queue = buildDynamicModalityQueue(
-                  discoveredWeakWords.slice(0, 10),
+                  discoveredWeakWords.slice(0, sessionCap),
                   weakModalities,
                   'Weakest Words Booster',
                   activeLessonIndex,
@@ -2970,7 +3346,7 @@ export default function App() {
                   stageId: null,
                   sessionConfig: {
                     title: 'Weakest Words Booster',
-                    badgeText: `Discovered Weakest (${discoveredWeakWords.length})`,
+                    badgeText: `Discovered Weakest (${Math.min(sessionCap, discoveredWeakWords.length)})`,
                     xpReward: 25,
                     queue
                   }
@@ -3224,6 +3600,7 @@ export default function App() {
           <TonePairDrillModal
             words={activeModal.words || discoveredWords}
             tonePairStats={progress.tonePairStats || stableEmptyRecord}
+            initialPairFilter={activeModal.initialPairFilter || null}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
             speakMandarin={speakMandarin}

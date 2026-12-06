@@ -3801,5 +3801,685 @@ export const GRAMMAR_SCHEMAS = [
         ])
       });
     }
+  },
+
+  // --------------------------------------------------------------------------
+  // GROUP 6: HSK 3–4+ DISCOURSE CONNECTORS & COMPLEMENTS (10 FORWARD-GATED SCHEMAS)
+  // --------------------------------------------------------------------------
+  {
+    id: 'yue_a_yue_b',
+    hskLevel: 3,
+    title: 'Correlative Change (Topic + 越 + V/Adj1 + 越 + Adj2)',
+    ruleSummary:
+      'Use 越 (yuè) + Action/Quality A + 越 + Quality B to express "the more A, the more B".',
+    requiredParticles: ['越'],
+    slots: [
+      {
+        role: 'topic',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'pron' &&
+              hasFeature(w, 'human') &&
+              !hasAnyFeature(w, ['interrogative', 'demonstrative']))) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'pred1',
+        filter: (w, chosen) => {
+          if (w.hanzi === chosen.topic?.hanzi) return false;
+          const pos = getWordPos(w);
+          if (pos === 'verb' && !(w.isSeparable || w.linguistics?.isSeparable)) {
+            if (hasFeature(chosen.topic, 'language') || hasFeature(chosen.topic, 'learnable')) {
+              return ['学', '学习', '说', '听', '读', '写', '看'].includes(w.hanzi);
+            }
+            if (hasFeature(chosen.topic, 'human')) {
+              return ['学', '学习', '跑', '走', '工作', '说', '看', '吃', '喝', '写', '读'].includes(w.hanzi);
+            }
+            if (chosen.topic?.hanzi === '雨') return w.hanzi === '下';
+            return doesVerbMatchObject(w, chosen.topic);
+          }
+          if (pos === 'adj') {
+            return doesAdjMatchSubject(w, chosen.topic);
+          }
+          return false;
+        }
+      },
+      {
+        role: 'adj2',
+        filter: (w, chosen) =>
+          getWordPos(w) === 'adj' &&
+          w.hanzi !== chosen.pred1?.hanzi &&
+          doesAdjMatchSubject(w, chosen.topic)
+      }
+    ],
+    realize(slots, poolMap) {
+      const yue = getParticleEntry('越', poolMap);
+      if (!yue || !slots?.topic || !slots?.pred1 || !slots?.adj2) return null;
+
+      const topicSubj = realizeSubjectEnglish(slots.topic);
+      const pred1Pos = getWordPos(slots.pred1);
+      const adj2Comp = realizeComparativeAdjEnglish(slots.adj2);
+      const pred1En =
+        pred1Pos === 'adj'
+          ? `the ${realizeComparativeAdjEnglish(slots.pred1)} ${topicSubj.text} ${getBeForm(topicSubj.subjectType)}`
+          : hasFeature(slots.topic, 'human')
+          ? `the more ${topicSubj.text} ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: topicSubj.subjectType })}`
+          : `the more you ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: '2sg' })} ${topicSubj.text}`;
+      const resultClause = hasFeature(slots.topic, 'human')
+        ? `the ${adj2Comp} ${topicSubj.text} ${getBeForm(topicSubj.subjectType)}`
+        : `the ${adj2Comp} it becomes`;
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.topic, 'topic', 0),
+          tokenFromWord(yue, 'adverb', 1),
+          tokenFromWord(slots.pred1, pred1Pos === 'adj' ? 'adj_1' : 'verb_1', 2),
+          tokenFromWord(yue, 'adverb', 3),
+          tokenFromWord(slots.adj2, 'adj_2', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${pred1En}, ${resultClause}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '很', pinyin: 'hěn', reason: 'Correlative "the more... the more..." uses 越…越…, not 很' },
+          { hanzi: '更', pinyin: 'gèng', reason: 'Use paired 越…越… rather than 更 for two linked changes' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'zhiyou_cai',
+    hskLevel: 4,
+    title: 'Necessary Condition (只有…才…)',
+    ruleSummary:
+      'Use 只有 (zhǐyǒu, "only if") in the condition clause and pair it with 才 (cái) in the result clause—never 就.',
+    requiredParticles: ['只有', '才'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      TRANSITIVE_VERB_SLOT,
+      OBJECT_FOR_VERB_SLOT,
+      {
+        role: 'verb2',
+        filter: (w, chosen) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          w.hanzi !== chosen.verb?.hanzi
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+      }
+    ],
+    realize(slots, poolMap) {
+      const zhiyou = getParticleEntry('只有', poolMap);
+      const cai = getParticleEntry('才', poolMap);
+      if (!zhiyou || !cai || !slots?.subject || !slots?.verb || !slots?.object || !slots?.verb2 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const condVo = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+      const resVo = realizeVerbObjectEnglish(
+        slots.verb2,
+        slots.obj2,
+        { subjectType: '1sg', tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(zhiyou, 'conjunction', 0),
+          tokenFromWord(slots.subject, 'subject', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.object, 'object', 3),
+          tokenFromWord(cai, 'adverb', 4),
+          tokenFromWord(slots.verb2, 'verb_2', 5),
+          tokenFromWord(slots.obj2, 'object_2', 6)
+        ],
+        clauseBreakAfterIndex: 3,
+        punctuation: '。',
+        english: capitalizeSentence(`Only if ${subj.text} ${condVo}, will ${subj.text} ${resVo}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '就', pinyin: 'jiù', reason: '只有 ("only if") must pair with 才, never 就' },
+          { hanzi: '只要', pinyin: 'zhǐyào', reason: '只要 ("as long as") pairs with 就; 只有 pairs with 才' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'zhiyao_jiu',
+    hskLevel: 3,
+    title: 'Sufficient Condition (只要…就…)',
+    ruleSummary:
+      'Use 只要 (zhǐyào, "as long as") in the condition clause and pair it with 就 (jiù) in the result clause.',
+    requiredParticles: ['只要', '就'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      TRANSITIVE_VERB_SLOT,
+      OBJECT_FOR_VERB_SLOT,
+      {
+        role: 'verb2',
+        filter: (w, chosen) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          w.hanzi !== chosen.verb?.hanzi
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+      }
+    ],
+    realize(slots, poolMap) {
+      const zhiyao = getParticleEntry('只要', poolMap);
+      const jiu = getParticleEntry('就', poolMap);
+      if (!zhiyao || !jiu || !slots?.subject || !slots?.verb || !slots?.object || !slots?.verb2 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const condVo = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+      const resVo = realizeVerbObjectEnglish(
+        slots.verb2,
+        slots.obj2,
+        { subjectType: '1sg', tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(zhiyao, 'conjunction', 0),
+          tokenFromWord(slots.subject, 'subject', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.object, 'object', 3),
+          tokenFromWord(jiu, 'adverb', 4),
+          tokenFromWord(slots.verb2, 'verb_2', 5),
+          tokenFromWord(slots.obj2, 'object_2', 6)
+        ],
+        clauseBreakAfterIndex: 3,
+        punctuation: '。',
+        english: capitalizeSentence(`As long as ${subj.text} ${condVo}, ${subj.text} will ${resVo}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '才', pinyin: 'cái', reason: '只要 ("as long as") pairs with 就, not 才' },
+          { hanzi: '只有', pinyin: 'zhǐyǒu', reason: '只有 ("only if") pairs with 才, not 就' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'ji_you_parallel',
+    hskLevel: 4,
+    title: 'Parallel Qualities (Topic + 既 + Adj1 + 又 + Adj2)',
+    ruleSummary:
+      'Use 既 (jì) + Quality 1 + 又 (yòu) + Quality 2 to highlight two simultaneous qualities ("both ... and ...").',
+    requiredParticles: ['既', '又'],
+    slots: [
+      {
+        role: 'topic',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'pron' &&
+              hasFeature(w, 'human') &&
+              !hasAnyFeature(w, ['interrogative', 'demonstrative']))) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'adj1',
+        filter: (w, chosen) => doesAdjMatchSubject(w, chosen.topic)
+      },
+      {
+        role: 'adj2',
+        filter: (w, chosen) => {
+          if (!chosen.adj1 || w.hanzi === chosen.adj1.hanzi) return false;
+          if (!doesAdjMatchSubject(w, chosen.topic)) return false;
+          const pairKey = `${chosen.adj1.hanzi}|${w.hanzi}`;
+          const oppositePairs = new Set([
+            '大|小', '小|大', '高|矮', '矮|高', '冷|热', '热|冷',
+            '多|少', '少|多', '早|晚', '晚|早', '远|近', '近|远',
+            '快|慢', '慢|快', '贵|便宜', '便宜|贵', '简单|难', '难|简单',
+            '新|旧', '旧|新', '长|短', '短|长'
+          ]);
+          return !oppositePairs.has(pairKey);
+        }
+      }
+    ],
+    realize(slots, poolMap) {
+      const ji = getParticleEntry('既', poolMap);
+      const you = getParticleEntry('又', poolMap);
+      if (!ji || !you || !slots?.topic || !slots?.adj1 || !slots?.adj2) return null;
+
+      const subj = realizeSubjectEnglish(slots.topic);
+      const beForm = getBeForm(subj.subjectType, 'present');
+      const adj1En = realizeAdjEnglish(slots.adj1);
+      const adj2En = realizeAdjEnglish(slots.adj2);
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.topic, 'topic', 0),
+          tokenFromWord(ji, 'conjunction', 1),
+          tokenFromWord(slots.adj1, 'adj_1', 2),
+          tokenFromWord(you, 'adverb', 3),
+          tokenFromWord(slots.adj2, 'adj_2', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${beForm} both ${adj1En} and ${adj2En}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '和', pinyin: 'hé', reason: '和 joins nouns; use 既…又… to link two parallel adjectives' },
+          { hanzi: '也', pinyin: 'yě', reason: '既 classically pairs with 又 (既…又…)' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'jiran_jiu',
+    hskLevel: 4,
+    title: 'Premise & Conclusion (既然…就…)',
+    ruleSummary:
+      'Use 既然 (jìrán, "since / now that") to state an accepted premise, followed by 就 (jiù) for the logical conclusion.',
+    requiredParticles: ['既然', '就'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      TRANSITIVE_VERB_SLOT,
+      OBJECT_FOR_VERB_SLOT,
+      {
+        role: 'verb2',
+        filter: (w, chosen) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          w.hanzi !== chosen.verb?.hanzi
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+      }
+    ],
+    realize(slots, poolMap) {
+      const jiran = getParticleEntry('既然', poolMap);
+      const jiu = getParticleEntry('就', poolMap);
+      if (!jiran || !jiu || !slots?.subject || !slots?.verb || !slots?.object || !slots?.verb2 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const premVo = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+      const concVo = realizeVerbObjectEnglish(
+        slots.verb2,
+        slots.obj2,
+        { subjectType: '1sg', tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(jiran, 'conjunction', 0),
+          tokenFromWord(slots.subject, 'subject', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.object, 'object', 3),
+          tokenFromWord(jiu, 'adverb', 4),
+          tokenFromWord(slots.verb2, 'verb_2', 5),
+          tokenFromWord(slots.obj2, 'object_2', 6)
+        ],
+        clauseBreakAfterIndex: 3,
+        punctuation: '。',
+        english: capitalizeSentence(`Since ${subj.text} ${premVo}, then ${subj.text} should ${concVo}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '才', pinyin: 'cái', reason: '既然 ("since") pairs with 就, not 才' },
+          { hanzi: '但是', pinyin: 'dànshì', reason: '既然…就… states a logical conclusion, not a contrast' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'bujin_hai',
+    hskLevel: 3,
+    title: 'Progressive Addition (不仅…而且/还…)',
+    ruleSummary:
+      'Use 不仅 (bùjǐn, "not only") in the first clause paired with 而且 (érqiě) or 还 (hái, "but also") in the second clause.',
+    requiredParticles: ['不仅'],
+    slots: [
+      {
+        role: 'connector2',
+        filter: (w) => w.hanzi === '而且' || w.hanzi === '还'
+      },
+      STANDARD_SUBJECT_SLOT,
+      TRANSITIVE_VERB_SLOT,
+      OBJECT_FOR_VERB_SLOT,
+      {
+        role: 'verb2',
+        filter: (w, chosen) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          w.hanzi !== chosen.verb?.hanzi
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+      }
+    ],
+    realize(slots, poolMap) {
+      const bujin = getParticleEntry('不仅', poolMap);
+      if (!bujin || !slots?.connector2 || !slots?.subject || !slots?.verb || !slots?.object || !slots?.verb2 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const pred1Vo = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+      const pred2Vo = realizeVerbObjectEnglish(
+        slots.verb2,
+        slots.obj2,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.subject, 'subject', 0),
+          tokenFromWord(bujin, 'conjunction', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.object, 'object', 3),
+          tokenFromWord(slots.connector2, 'conjunction_2', 4),
+          tokenFromWord(slots.verb2, 'verb_2', 5),
+          tokenFromWord(slots.obj2, 'object_2', 6)
+        ],
+        clauseBreakAfterIndex: 3,
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} not only ${pred1Vo}, but also ${pred2Vo}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '但是', pinyin: 'dànshì', reason: '不仅…而且/还… adds a second point; 但是 marks contrast' },
+          { hanzi: '所以', pinyin: 'suǒyǐ', reason: '所以 marks a cause-effect result, not "not only... but also"' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'jinguan_danshi',
+    hskLevel: 4,
+    title: 'Concession (尽管…但是…)',
+    ruleSummary:
+      'Use 尽管 (jǐnguǎn, "even though / despite") paired with 但是 (dànshì, "but / still") to express concession.',
+    requiredParticles: ['尽管', '但是'],
+    slots: [
+      STANDARD_SUBJECT_SLOT,
+      TRANSITIVE_VERB_SLOT,
+      OBJECT_FOR_VERB_SLOT,
+      {
+        role: 'verb2',
+        filter: (w, chosen) =>
+          TRANSITIVE_VERB_SLOT.filter(w) &&
+          w.hanzi !== chosen.verb?.hanzi
+      },
+      {
+        role: 'obj2',
+        filter: (w, chosen) =>
+          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+      }
+    ],
+    realize(slots, poolMap) {
+      const jinguan = getParticleEntry('尽管', poolMap);
+      const danshi = getParticleEntry('但是', poolMap);
+      if (!jinguan || !danshi || !slots?.subject || !slots?.verb || !slots?.object || !slots?.verb2 || !slots?.obj2) {
+        return null;
+      }
+
+      const subj = realizeSubjectEnglish(slots.subject);
+      const clause1Vo = realizeVerbObjectEnglish(
+        slots.verb,
+        slots.object,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+      const clause2Vo = realizeVerbObjectEnglish(
+        slots.verb2,
+        slots.obj2,
+        { subjectType: subj.subjectType, tense: 'present' },
+        { count: 1, indefinite: true }
+      );
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(jinguan, 'conjunction', 0),
+          tokenFromWord(slots.subject, 'subject', 1),
+          tokenFromWord(slots.verb, 'verb', 2),
+          tokenFromWord(slots.object, 'object', 3),
+          tokenFromWord(danshi, 'conjunction_2', 4),
+          tokenFromWord(slots.subject, 'subject_2', 5),
+          tokenFromWord(slots.verb2, 'verb_2', 6),
+          tokenFromWord(slots.obj2, 'object_2', 7)
+        ],
+        clauseBreakAfterIndex: 3,
+        punctuation: '。',
+        english: capitalizeSentence(`Even though ${subj.text} ${clause1Vo}, ${subj.text} still ${clause2Vo}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '因为', pinyin: 'yīnwèi', reason: '因为…所以… expresses cause; 尽管…但是… expresses concession ("even though")' },
+          { hanzi: '所以', pinyin: 'suǒyǐ', reason: '尽管 pairs with 但是, never 所以' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'bu_a_bu_b',
+    hskLevel: 3,
+    title: 'Neither A Nor B (Topic + 不 + AdjA + 不 + AdjB)',
+    ruleSummary:
+      'Combine 不 (bù) with an antonym pair (e.g. 不大不小, 不冷不热) to express a balanced middle ground ("neither ... nor ...").',
+    requiredParticles: ['不'],
+    slots: [
+      {
+        role: 'adjA',
+        filter: (w) =>
+          getWordPos(w) === 'adj' &&
+          ['大', '高', '冷', '多', '早', '远', '长', '快'].includes(w.hanzi)
+      },
+      {
+        role: 'adjB',
+        filter: (w, chosen) => {
+          const pairs = {
+            大: '小',
+            高: '矮',
+            冷: '热',
+            多: '少',
+            早: '晚',
+            远: '近',
+            长: '短',
+            快: '慢'
+          };
+          return getWordPos(w) === 'adj' && w.hanzi === pairs[chosen.adjA?.hanzi];
+        }
+      },
+      {
+        role: 'topic',
+        filter: (w, chosen) =>
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location']) &&
+          doesAdjMatchSubject(chosen.adjA, w) &&
+          doesAdjMatchSubject(chosen.adjB, w)
+      }
+    ],
+    realize(slots, poolMap) {
+      const bu = getParticleEntry('不', poolMap);
+      if (!bu || !slots?.topic || !slots?.adjA || !slots?.adjB) return null;
+
+      const subj = realizeSubjectEnglish(slots.topic);
+      const beForm = getBeForm(subj.subjectType, 'present');
+      const adjAEn = realizeAdjEnglish(slots.adjA);
+      const adjBEn = realizeAdjEnglish(slots.adjB);
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.topic, 'topic', 0),
+          tokenFromWord(bu, 'negation', 1),
+          tokenFromWord(slots.adjA, 'adj_1', 2),
+          tokenFromWord(bu, 'negation_2', 3),
+          tokenFromWord(slots.adjB, 'adj_2', 4)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${beForm} neither ${adjAEn} nor ${adjBEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '没', pinyin: 'méi', reason: 'Use 不…不… (not 没) with antonym adjectives' },
+          { hanzi: '很', pinyin: 'hěn', reason: 'Do not add 很 before 不A不B' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'degree_complement_extreme',
+    hskLevel: 3,
+    title: 'Extreme Degree Complement (Topic + Adj + 极了 / 得很 / 坏了)',
+    ruleSummary:
+      'Place 极了 (jíle), 得很 (de hěn), or 坏了 (huàile) directly AFTER an adjective to express an extreme degree ("extremely ...").',
+    requiredParticles: [],
+    slots: [
+      {
+        role: 'degreeComp',
+        filter: (w) => ['极了', '得很', '坏了'].includes(w.hanzi)
+      },
+      {
+        role: 'topic',
+        filter: (w) =>
+          (getWordPos(w) === 'noun' ||
+            getWordPos(w) === 'place' ||
+            (getWordPos(w) === 'pron' &&
+              hasFeature(w, 'human') &&
+              !hasAnyFeature(w, ['interrogative', 'demonstrative']))) &&
+          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+      },
+      {
+        role: 'adj',
+        filter: (w, chosen) => {
+          if (!doesAdjMatchSubject(w, chosen.topic)) return false;
+          if (chosen.degreeComp?.hanzi === '坏了') {
+            return ['忙', '累', '冷', '热', '高兴', '开心', '饿', '渴', '急', '怕', '气'].includes(w.hanzi);
+          }
+          return true;
+        }
+      }
+    ],
+    realize(slots) {
+      if (!slots?.degreeComp || !slots?.topic || !slots?.adj) return null;
+
+      const subj = realizeSubjectEnglish(slots.topic);
+      const beForm = getBeForm(subj.subjectType, 'present');
+      const adjEn = realizeAdjEnglish(slots.adj);
+
+      return buildResult({
+        schema: this,
+        tokens: [
+          tokenFromWord(slots.topic, 'topic', 0),
+          tokenFromWord(slots.adj, 'adj', 1),
+          tokenFromWord(slots.degreeComp, 'degree_comp', 2)
+        ],
+        punctuation: '。',
+        english: capitalizeSentence(`${subj.text} ${beForm} extremely ${adjEn}`, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '很', pinyin: 'hěn', reason: 'Post-adjective complements (极了/得很/坏了) go AFTER the adjective without 很 before it' },
+          { hanzi: '的', pinyin: 'de', reason: 'Degree complement is 得很, not 的很' }
+        ])
+      });
+    }
+  },
+  {
+    id: 'directional_complement',
+    hskLevel: 3,
+    title: 'Directional / Aspectual Complement (S + V + 起来 / 下去 / 下来)',
+    ruleSummary:
+      'Attach 起来 (start doing), 下去 (keep going), or 下来 (settle down / stop) right after a compatible verb.',
+    requiredParticles: [],
+    slots: [
+      {
+        role: 'dirComp',
+        filter: (w) => ['起来', '下去', '下来'].includes(w.hanzi)
+      },
+      STANDARD_SUBJECT_SLOT,
+      {
+        role: 'verb',
+        filter: (w, chosen) => {
+          if (getWordPos(w) !== 'verb' || w.isSeparable || w.linguistics?.isSeparable) return false;
+          const comp = chosen.dirComp?.hanzi;
+          if (comp === '起来') {
+            return ['笑', '唱', '跑', '学', '学习', '写', '说', '看', '读', '站'].includes(w.hanzi);
+          }
+          if (comp === '下去') {
+            return ['学', '学习', '写', '说', '看', '读', '跑', '唱', '工作', '住'].includes(w.hanzi);
+          }
+          if (comp === '下来') {
+            return ['坐', '停', '写', '留', '慢', '住'].includes(w.hanzi);
+          }
+          return false;
+        }
+      }
+    ],
+    realize(slots, poolMap) {
+      if (!slots?.dirComp || !slots?.subject || !slots?.verb) return null;
+      const le = getParticleEntry('了', poolMap);
+      const subj = realizeSubjectEnglish(slots.subject);
+      const comp = slots.dirComp.hanzi;
+      const verbBase = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, {
+        subjectType: '1sg',
+        tense: 'present'
+      });
+      const verbGerund = realizeVerbGerundEnglish(slots.verb);
+
+      let englishText = '';
+      if (comp === '起来') {
+        englishText = `${subj.text} started to ${verbBase}`;
+      } else if (comp === '下去') {
+        englishText = `${subj.text} ${subj.subjectType === '3sg' ? 'keeps' : 'keep'} ${verbGerund}`;
+      } else {
+        englishText =
+          slots.verb.hanzi === '坐'
+            ? `${subj.text} sat down`
+            : slots.verb.hanzi === '停'
+            ? `${subj.text} stopped`
+            : `${subj.text} ${realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, { subjectType: subj.subjectType, tense: 'past' })} down`;
+      }
+
+      const tokens = [
+        tokenFromWord(slots.subject, 'subject', 0),
+        tokenFromWord(slots.verb, 'verb', 1),
+        tokenFromWord(slots.dirComp, 'dir_comp', 2)
+      ];
+      const useLe = Boolean(le && comp !== '下去');
+      if (useLe) {
+        tokens.push(tokenFromWord(le, 'aspect', 3));
+      }
+
+      return buildResult({
+        schema: this,
+        tokens,
+        punctuation: '。',
+        english: capitalizeSentence(englishText, '.'),
+        distractorTokens: buildDistractors([
+          { hanzi: '过来', pinyin: 'guòlái', reason: 'Match the directional complement meaning: 起来 (start), 下去 (continue), 下来 (down/stop)' },
+          { hanzi: '着', pinyin: 'zhe', reason: 'Directional complements follow the verb directly without 着' }
+        ])
+      });
+    }
   }
 ];

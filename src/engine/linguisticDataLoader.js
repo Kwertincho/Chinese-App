@@ -12,6 +12,7 @@ import {
 const LEXICON_FILENAME = 'hsk_lexicon.json';
 const CURRICULUM_FILENAME = 'hsk_curriculum.json';
 const CORPUS_FILENAME = 'corpus_hsk.json';
+const DIALOGUES_FILENAME = 'hsk_dialogues.json';
 
 export const DEFAULT_REMOTE_DATA_BASE_URL =
   'https://cdn.jsdelivr.net/gh/Kwertincho/hanziapp-data@main';
@@ -21,6 +22,7 @@ const LAST_SYNC_SOURCE_STORAGE_KEY = 'hanziapp_data_last_source';
 
 let masterLexiconMap = {};
 let preloadedCurriculum = { version: null, courses: [] };
+let lessonDialoguesMap = {};
 let isLoaded = false;
 let inFlightLoadPromise = null;
 let corpusSource = 'starter';
@@ -593,6 +595,61 @@ function normalizeCurriculumPayload(payload) {
   };
 }
 
+const DIALOGUES_META_KEYS = new Set([
+  'version',
+  'generatedAt',
+  'meta',
+  'source',
+  'license',
+  'description'
+]);
+
+/**
+ * Normalizes standalone `hsk_dialogues.json` in either wrapped format
+ * `{ version, dialoguesByLesson: { [lessonId]: [...] } }` OR flat map format
+ * `{ [lessonId]: [...] }` into `{ version, dialoguesByLesson }`.
+ */
+export function normalizeDialoguesPayload(payload) {
+  const empty = { version: null, dialoguesByLesson: {} };
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return empty;
+  }
+
+  const version = payload.version != null ? String(payload.version) : null;
+  const sourceMap =
+    payload.dialoguesByLesson &&
+    typeof payload.dialoguesByLesson === 'object' &&
+    !Array.isArray(payload.dialoguesByLesson)
+      ? payload.dialoguesByLesson
+      : payload;
+
+  const normalized = {};
+  const keys = Object.keys(sourceMap);
+  for (let i = 0; i < keys.length; i++) {
+    const lessonId = String(keys[i] || '').trim();
+    if (!lessonId || (sourceMap === payload && DIALOGUES_META_KEYS.has(lessonId))) {
+      continue;
+    }
+    const rawVal = sourceMap[keys[i]];
+    const items = Array.isArray(rawVal)
+      ? rawVal.filter((entry) => entry && typeof entry === 'object')
+      : rawVal &&
+        typeof rawVal === 'object' &&
+        (Array.isArray(rawVal.lines) ||
+          Array.isArray(rawVal.turns) ||
+          Array.isArray(rawVal.paragraphs) ||
+          Array.isArray(rawVal.sentences))
+      ? [rawVal]
+      : [];
+
+    if (items.length > 0) {
+      normalized[lessonId] = items;
+    }
+  }
+
+  return { version, dialoguesByLesson: normalized };
+}
+
 /**
  * Safely fetches a static JSON file without ever throwing or failing on SPA
  * HTML fallbacks (e.g., Vercel rewrite returning index.html with 200 OK).
@@ -664,11 +721,13 @@ export async function loadStaticLinguisticData(options = {}) {
 
   inFlightLoadPromise = (async () => {
     try {
-      const [lexiconResult, curriculumResult, corpusResult] = await Promise.allSettled([
-        fetchDatasetWithFallback(LEXICON_FILENAME, { activeBaseUrl, forceRefresh: shouldForce }),
-        fetchDatasetWithFallback(CURRICULUM_FILENAME, { activeBaseUrl, forceRefresh: shouldForce }),
-        fetchDatasetWithFallback(CORPUS_FILENAME, { activeBaseUrl, forceRefresh: shouldForce })
-      ]);
+      const [lexiconResult, curriculumResult, corpusResult, dialoguesResult] =
+        await Promise.allSettled([
+          fetchDatasetWithFallback(LEXICON_FILENAME, { activeBaseUrl, forceRefresh: shouldForce }),
+          fetchDatasetWithFallback(CURRICULUM_FILENAME, { activeBaseUrl, forceRefresh: shouldForce }),
+          fetchDatasetWithFallback(CORPUS_FILENAME, { activeBaseUrl, forceRefresh: shouldForce }),
+          fetchDatasetWithFallback(DIALOGUES_FILENAME, { activeBaseUrl, forceRefresh: shouldForce })
+        ]);
 
       const lexiconRes =
         lexiconResult.status === 'fulfilled'
@@ -682,10 +741,15 @@ export async function loadStaticLinguisticData(options = {}) {
         corpusResult.status === 'fulfilled'
           ? corpusResult.value
           : { data: null, source: 'embedded' };
+      const dialoguesRes =
+        dialoguesResult.status === 'fulfilled'
+          ? dialoguesResult.value
+          : { data: null, source: 'embedded' };
 
       const lexiconPayload = lexiconRes.data;
       const curriculumPayload = curriculumRes.data;
       const corpusPayload = corpusRes.data;
+      const dialoguesPayload = dialoguesRes.data;
 
       if (lexiconPayload) {
         masterLexiconMap = indexLexiconPayload(lexiconPayload);
@@ -722,7 +786,18 @@ export async function loadStaticLinguisticData(options = {}) {
         corpusSource = 'starter';
       }
 
-      const sources = [lexiconRes.source, curriculumRes.source, corpusRes.source];
+      if (dialoguesPayload) {
+        lessonDialoguesMap = normalizeDialoguesPayload(dialoguesPayload).dialoguesByLesson;
+      } else if (!isLoaded) {
+        lessonDialoguesMap = {};
+      }
+
+      const sources = [
+        lexiconRes.source,
+        curriculumRes.source,
+        corpusRes.source,
+        dialoguesRes.source
+      ];
       if (sources.includes('remote')) {
         activeDataSource = 'remote';
       } else if (sources.includes('local')) {
@@ -747,6 +822,7 @@ export async function loadStaticLinguisticData(options = {}) {
     } catch {
       masterLexiconMap = masterLexiconMap || {};
       preloadedCurriculum = preloadedCurriculum || { version: null, courses: [] };
+      lessonDialoguesMap = lessonDialoguesMap || {};
       activeDataSource = activeDataSource || 'embedded';
       isLoaded = true;
     } finally {
@@ -783,6 +859,16 @@ export function getPreloadedCurriculum() {
 }
 
 /**
+ * Synchronous getter for standalone lesson dialogues/essays loaded from `hsk_dialogues.json`.
+ */
+export function getLessonDialogues(lessonId) {
+  const key = String(lessonId || '').trim();
+  if (!key) return [];
+  const entries = lessonDialoguesMap[key];
+  return Array.isArray(entries) ? entries : [];
+}
+
+/**
  * Synchronous status snapshot for diagnostics or UI badges.
  */
 export function getLinguisticDataStatus() {
@@ -796,6 +882,7 @@ export function getLinguisticDataStatus() {
     curriculumVersion: preloadedCurriculum?.version || null,
     corpusCount: getCorpusSentenceCount(),
     corpusSource: corpusSource || 'starter',
+    dialoguesLessonCount: Object.keys(lessonDialoguesMap).length,
     source: activeDataSource || 'embedded',
     lastSyncedAt: lastSyncedAt || null,
     activeBaseUrl,

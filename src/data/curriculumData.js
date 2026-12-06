@@ -365,6 +365,11 @@ export const MODALITY_META = {
     shortLabel: 'Micro-Read',
     badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
   },
+  paragraph_cloze: {
+    label: 'Paragraph Cloze • 短文填空',
+    shortLabel: 'Para Cloze',
+    badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-400/40'
+  },
   confusable_chars: {
     label: 'Confusable Twins • 形近字/同音字',
     shortLabel: 'Twins',
@@ -1208,8 +1213,10 @@ export const WRITING_MASTERY_STAGES = [
 export const STORAGE_KEY_PROGRESS = 'macalaoshi_mandarin_progress_v5';
 export const STORAGE_KEY_COURSES = 'macalaoshi_mandarin_courses_v4';
 export const STORAGE_KEY_DECKS = 'macalaoshi_mandarin_decks_v4';
+export const CURRENT_SCHEMA_VERSION = 3;
 
 export const INITIAL_PROGRESS_STATE = {
+  schemaVersion: CURRENT_SCHEMA_VERSION,
   xp: 0,
   playerLevel: 1,
   streak: 0,
@@ -1218,6 +1225,8 @@ export const INITIAL_PROGRESS_STATE = {
   lastStudyDate: null,
   dailyXpDate: null,
   dailyGoalXp: 30,
+  reviewSessionSize: 10,
+  lastBackupAt: null,
   totalStudySeconds: 0,
   dailyStudySeconds: {
     date: null,
@@ -1226,6 +1235,7 @@ export const INITIAL_PROGRESS_STATE = {
   wordNotes: {},
   wordLinguisticOverrides: {},
   wordPriorityOverrides: {},
+  knownWords: {},
   unlockedStage: 1,
   completedStages: [],
   completedStrokeRules: [],

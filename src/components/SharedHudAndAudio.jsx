@@ -5,7 +5,10 @@ import {
   ArrowLeft,
   Play,
   X,
-  Clock
+  Clock,
+  Mic,
+  Square,
+  RotateCcw
 } from 'lucide-react';
 import {
   NORMAL_SPEECH_RATE,
@@ -14,6 +17,10 @@ import {
   setGlobalIsSlowMode,
   soundFX
 } from '../audio/soundEngine.js';
+import {
+  isMediaRecorderSupported,
+  useOfflineVoiceRecorder
+} from '../audio/voiceRecorder.js';
 import { KNOWN_CHARACTER_INFO } from '../data/curriculumData.js';
 import {
   stripToneMarks,
@@ -1247,5 +1254,167 @@ export function InteractiveExampleText({
     </div>
   );
 }
+
+// ============================================================================
+// REUSABLE 16-BIT OFFLINE VOICE RECORDER & A/B COMPARATOR (<VoiceCompareBar />)
+// ============================================================================
+export function VoiceCompareBar({
+  itemKey = '',
+  targetText = '',
+  speakMandarin,
+  playRate = 1.0,
+  onBeforeRecord,
+  compact = false
+}) {
+  const {
+    isSupported,
+    status,
+    elapsedMs,
+    maxDurationMs,
+    audioUrl,
+    errorMessage,
+    startRecording,
+    stopRecording,
+    playUserRecording,
+    compareModelThenUser,
+    clearRecording
+  } = useOfflineVoiceRecorder({
+    itemKey,
+    maxDurationMs: 12000,
+    onBeforeRecord
+  });
+
+  if (!isSupported || !isMediaRecorderSupported()) {
+    return null;
+  }
+
+  const elapsedSecText = `${(elapsedMs / 1000).toFixed(1)}s`;
+  const maxSecText = `${Math.round(maxDurationMs / 1000)}s`;
+  const hasClip = Boolean(audioUrl) && (status === 'recorded' || status === 'playing_user' || status === 'comparing');
+  const isBusyPlayback = status === 'playing_user' || status === 'comparing';
+
+  return (
+    <div className={compact ? 'space-y-1.5 pt-1' : 'space-y-1.5'}>
+      {status === 'recording' ? (
+        <div
+          className={`flex items-center justify-between gap-2 rounded-[2px] bg-rose-950/75 border-2 border-rose-500/80 ${
+            compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0 shadow-[0_0_8px_rgba(244,63,94,0.9)]"
+              aria-hidden="true"
+            />
+            <span className="font-clarity text-xs font-extrabold text-rose-100 tabular-nums truncate">
+              Recording {elapsedSecText} / {maxSecText}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playPop();
+              stopRecording();
+            }}
+            className="game-btn-3d shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] bg-rose-600 hover:bg-rose-500 border-2 border-rose-300 text-white font-clarity text-[11px] font-black transition-colors"
+          >
+            <Square className="w-3 h-3 fill-current shrink-0" />
+            <span>Stop</span>
+          </button>
+        </div>
+      ) : hasClip ? (
+        <div
+          className={`flex items-center flex-wrap gap-1.5 rounded-[2px] bg-slate-950/85 border border-slate-700/90 ${
+            compact ? 'p-1.5' : 'p-2'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playPop();
+              compareModelThenUser({
+                targetText,
+                speakMandarin,
+                rate: playRate
+              });
+            }}
+            className={`game-btn-3d flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 rounded-[2px] border-2 font-clarity font-black transition-all ${
+              compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-2 text-xs'
+            } ${
+              status === 'comparing'
+                ? 'bg-amber-400 border-amber-200 text-slate-950 shadow'
+                : 'bg-emerald-500 hover:bg-emerald-400 border-emerald-300 text-slate-950 shadow'
+            }`}
+          >
+            <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span className="truncate">
+              {status === 'comparing' ? 'Comparing…' : 'Compare (Model → You)'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playPop();
+              playUserRecording();
+            }}
+            className={`game-btn-3d shrink-0 inline-flex items-center justify-center gap-1 rounded-[2px] border font-clarity font-extrabold transition-colors ${
+              compact ? 'px-2 py-1.5 text-[11px]' : 'px-2.5 py-2 text-xs'
+            } ${
+              status === 'playing_user'
+                ? 'bg-sky-500/30 border-sky-400 text-sky-100'
+                : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-100'
+            }`}
+          >
+            <Play className="w-3 h-3 fill-current shrink-0" />
+            <span>{status === 'playing_user' ? 'Playing…' : 'My Voice'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isBusyPlayback}
+            onClick={() => {
+              soundFX.playPop();
+              clearRecording();
+              startRecording();
+            }}
+            aria-label="Redo voice recording"
+            className={`game-btn-3d shrink-0 inline-flex items-center justify-center gap-1 rounded-[2px] bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700 text-slate-300 hover:text-white font-clarity font-bold transition-colors ${
+              compact ? 'px-2 py-1.5 text-[11px]' : 'px-2.5 py-2 text-xs'
+            }`}
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            <span>Redo</span>
+          </button>
+        </div>
+      ) : (
+        <div className={compact ? 'flex items-center' : ''}>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playPop();
+              startRecording();
+            }}
+            className={`game-btn-3d inline-flex items-center justify-center gap-1.5 rounded-[2px] bg-slate-900/95 hover:bg-slate-800 border-2 border-slate-600 hover:border-amber-400/70 text-slate-100 font-clarity font-extrabold transition-colors ${
+              compact
+                ? 'px-2.5 py-1 text-[11px]'
+                : 'w-full px-3 py-2 text-xs'
+            }`}
+          >
+            <Mic className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Record &amp; Compare</span>
+          </button>
+        </div>
+      )}
+
+      {status === 'error' && errorMessage && (
+        <p className="font-clarity text-[11px] font-semibold text-rose-300 leading-snug px-0.5">
+          {errorMessage}
+        </p>
+      )}
+    </div>
+  );
+}
+
 
 

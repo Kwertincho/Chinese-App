@@ -7,7 +7,9 @@ import {
   SRS_STABILITY_CONFIG,
   MODALITY_META,
   WRITING_MASTERY_STAGES,
-  HANZI_WRITER_CDN
+  HANZI_WRITER_CDN,
+  CURRENT_SCHEMA_VERSION,
+  INITIAL_PROGRESS_STATE
 } from '../data/curriculumData.js';
 import {
   getLexiconEntry,
@@ -555,7 +557,7 @@ const CITATION_TONE_BY_CHAR = {
   么: 5
 };
 
-function parsePinyinToBaseAndToneList(input = '') {
+export function parsePinyinToBaseAndToneList(input = '') {
   const segs = segmentMandarinPinyin(input);
   return segs
     .map((rawSyl) => {
@@ -582,7 +584,7 @@ function parsePinyinToBaseAndToneList(input = '') {
     .filter((item) => item.base.length > 0);
 }
 
-function isPhonologicallyEquivalentPinyin(userSyls, targetSyls, hanziChars = []) {
+export function isPhonologicallyEquivalentPinyin(userSyls, targetSyls, hanziChars = []) {
   if (!userSyls.length || userSyls.length !== targetSyls.length) return false;
   for (let i = 0; i < userSyls.length; i++) {
     if (userSyls[i].base !== targetSyls[i].base) return false;
@@ -2457,6 +2459,10 @@ export function getWordSkillTelemetry(telemetryMap = {}, word = {}) {
       mistakes: entry.micro_reading?.mistakes || 0,
       completions: entry.micro_reading?.completions || 0
     },
+    paragraph_cloze: {
+      mistakes: entry.paragraph_cloze?.mistakes || 0,
+      completions: entry.paragraph_cloze?.completions || 0
+    },
     confusable_chars: {
       mistakes: entry.confusable_chars?.mistakes || 0,
       completions: entry.confusable_chars?.completions || 0
@@ -2894,6 +2900,186 @@ export function migrateLessonProgressNodeLevels(
   }
 
   return nextMap;
+}
+
+export const ALLOWED_REVIEW_SESSION_SIZES = [5, 10, 20];
+
+export function normalizeReviewSessionSize(size) {
+  const num = Number(size);
+  if (num === 5 || num === 10 || num === 20) return num;
+  return 10;
+}
+
+/**
+ * Pure deterministic progress-state migrator used for both localStorage hydration
+ * and JSON backup import. Merges missing defaults from INITIAL_PROGRESS_STATE
+ * without wiping mastery, SRS records, lessonProgress, skillTelemetry, tonePairStats,
+ * or wordLinguisticOverrides, runs migrateLessonProgressNodeLevels when needed,
+ * clamps reviewSessionSize to 5 | 10 | 20, and stamps CURRENT_SCHEMA_VERSION.
+ */
+export function migrateProgressState(rawProgress) {
+  const baseDefaults = {
+    ...INITIAL_PROGRESS_STATE,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    reviewSessionSize: 10,
+    lastBackupAt: null,
+    dailyStudySeconds: {
+      date: null,
+      seconds: 0
+    },
+    wordNotes: {},
+    wordLinguisticOverrides: {},
+    wordPriorityOverrides: {},
+    knownWords: {},
+    completedStages: [],
+    completedStrokeRules: [],
+    lessonProgress: {},
+    mastery: {},
+    srsData: {},
+    skillTelemetry: {},
+    tonePairStats: {},
+    stats: { ...INITIAL_PROGRESS_STATE.stats }
+  };
+
+  if (!rawProgress || typeof rawProgress !== 'object' || Array.isArray(rawProgress)) {
+    return baseDefaults;
+  }
+
+  const {
+    dailyQuests: _legacyDailyQuests,
+    achievements: _legacyAchievements,
+    unlockedAchievements: _legacyUnlockedAchievements,
+    ...clean
+  } = rawProgress;
+
+  const isSlowMode = Boolean(
+    clean.isSlowMode || clean.preferredSpeed === 0.65 || clean.preferredSpeed === 0.5
+  );
+  const soundMuted = Boolean(clean.soundMuted);
+
+  const rawLessonProgress =
+    clean.lessonProgress && typeof clean.lessonProgress === 'object' && !Array.isArray(clean.lessonProgress)
+      ? clean.lessonProgress
+      : {};
+  const rawCompletedStages = Array.isArray(clean.completedStages) ? clean.completedStages : [];
+  const needsNodeLevelMigration =
+    rawCompletedStages.length > 0 ||
+    Object.values(rawLessonProgress).some(
+      (entry) => entry && typeof entry === 'object' && (!entry.nodeLevels || typeof entry.nodeLevels !== 'object')
+    );
+  const migratedLessonProgress = needsNodeLevelMigration
+    ? migrateLessonProgressNodeLevels(rawLessonProgress, rawCompletedStages)
+    : { ...rawLessonProgress };
+
+  const rawSrsSource =
+    clean.srsData && typeof clean.srsData === 'object' && !Array.isArray(clean.srsData) && Object.keys(clean.srsData).length > 0
+      ? clean.srsData
+      : clean.srsSchedule && typeof clean.srsSchedule === 'object' && !Array.isArray(clean.srsSchedule)
+      ? clean.srsSchedule
+      : clean.srsData && typeof clean.srsData === 'object' && !Array.isArray(clean.srsData)
+      ? clean.srsData
+      : {};
+
+  // Schema v3 Dual-Track SRS migration: upgrade legacy flat entries into { receptive, productive: null }
+  // without inventing fake overdue productive reviews.
+  const rawSrs = {};
+  Object.entries(rawSrsSource).forEach(([srsKey, srsVal]) => {
+    if (!srsKey || !srsVal || typeof srsVal !== 'object') return;
+    const normalized = normalizeSrsEntry(srsVal);
+    if (normalized) {
+      rawSrs[srsKey] = normalized;
+    }
+  });
+
+  const sanitizedKnownWords = {};
+  if (clean.knownWords && typeof clean.knownWords === 'object' && !Array.isArray(clean.knownWords)) {
+    Object.entries(clean.knownWords).forEach(([hanziKey, entry]) => {
+      const k = String(hanziKey || '').trim();
+      if (!k || !entry) return;
+      if (typeof entry === 'object') {
+        sanitizedKnownWords[k] = {
+          markedAt:
+            typeof entry.markedAt === 'number' && Number.isFinite(entry.markedAt)
+              ? entry.markedAt
+              : Date.now(),
+          ...(typeof entry.prevMastery === 'number' && Number.isFinite(entry.prevMastery)
+            ? { prevMastery: Math.max(0, Math.min(MAX_WORD_MASTERY, Math.floor(entry.prevMastery))) }
+            : {})
+        };
+      } else if (entry === true) {
+        sanitizedKnownWords[k] = { markedAt: Date.now(), prevMastery: 0 };
+      }
+    });
+  }
+
+  const lastBackupAt =
+    typeof clean.lastBackupAt === 'number' && Number.isFinite(clean.lastBackupAt) && clean.lastBackupAt > 0
+      ? clean.lastBackupAt
+      : null;
+
+  return {
+    ...baseDefaults,
+    ...clean,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    reviewSessionSize: normalizeReviewSessionSize(clean.reviewSessionSize),
+    lastBackupAt,
+    isSlowMode,
+    preferredSpeed: isSlowMode ? 0.65 : 1.0,
+    soundMuted,
+    showTraditional: Boolean(clean.showTraditional),
+    dailyGoalXp: Number(clean.dailyGoalXp) > 0 ? Number(clean.dailyGoalXp) : 30,
+    totalStudySeconds: Math.max(0, Number(clean.totalStudySeconds) || 0),
+    dailyStudySeconds:
+      clean.dailyStudySeconds && typeof clean.dailyStudySeconds === 'object'
+        ? {
+            date: clean.dailyStudySeconds.date || null,
+            seconds: Math.max(0, Number(clean.dailyStudySeconds.seconds) || 0)
+          }
+        : { date: null, seconds: 0 },
+    completedStages: rawCompletedStages,
+    completedStrokeRules: Array.isArray(clean.completedStrokeRules)
+      ? [...clean.completedStrokeRules]
+      : [],
+    lessonProgress: migratedLessonProgress,
+    wordNotes:
+      clean.wordNotes && typeof clean.wordNotes === 'object' && !Array.isArray(clean.wordNotes)
+        ? { ...clean.wordNotes }
+        : {},
+    wordLinguisticOverrides:
+      clean.wordLinguisticOverrides &&
+      typeof clean.wordLinguisticOverrides === 'object' &&
+      !Array.isArray(clean.wordLinguisticOverrides)
+        ? { ...clean.wordLinguisticOverrides }
+        : {},
+    wordPriorityOverrides:
+      clean.wordPriorityOverrides &&
+      typeof clean.wordPriorityOverrides === 'object' &&
+      !Array.isArray(clean.wordPriorityOverrides)
+        ? { ...clean.wordPriorityOverrides }
+        : {},
+    knownWords: sanitizedKnownWords,
+    mastery:
+      clean.mastery && typeof clean.mastery === 'object' && !Array.isArray(clean.mastery)
+        ? { ...INITIAL_PROGRESS_STATE.mastery, ...clean.mastery }
+        : { ...INITIAL_PROGRESS_STATE.mastery },
+    srsData: rawSrs,
+    skillTelemetry:
+      clean.skillTelemetry &&
+      typeof clean.skillTelemetry === 'object' &&
+      !Array.isArray(clean.skillTelemetry)
+        ? { ...clean.skillTelemetry }
+        : {},
+    tonePairStats:
+      clean.tonePairStats &&
+      typeof clean.tonePairStats === 'object' &&
+      !Array.isArray(clean.tonePairStats)
+        ? { ...clean.tonePairStats }
+        : {},
+    stats: {
+      ...INITIAL_PROGRESS_STATE.stats,
+      ...(clean.stats && typeof clean.stats === 'object' ? clean.stats : {})
+    }
+  };
 }
 
 export function computeNodeLevelXpMultiplier(currentNodeLevel = 0) {
@@ -3890,39 +4076,129 @@ function clampEaseFactor(rawEase) {
   return Math.round(Math.max(minEase, Math.min(maxEase, num)) * 100) / 100;
 }
 
+export const PRODUCTIVE_SRS_MODALITIES = new Set([
+  'writing',
+  'dictation',
+  'speaking',
+  'reverse_meaning_mc',
+  'reverse_hanzi',
+  'sentence_builder',
+  'open_cloze',
+  'contextual_writing',
+  'syntax_transform',
+  'translation_prod'
+]);
+
 /**
- * Normalizes a legacy or upgraded SRS entry so optional stability & leech fields
- * always exist with safe defaults.
+ * Classifies a modality key into either the 'productive' (active recall / output)
+ * or 'receptive' (recognition / comprehension) SRS track.
  */
-export function normalizeSrsEntry(rawEntry = null) {
-  if (!rawEntry || typeof rawEntry !== 'object') return null;
-  const easeFactor = clampEaseFactor(rawEntry.easeFactor);
-  const lapseCount = Math.max(0, Math.floor(Number(rawEntry.lapseCount) || 0));
-  const consecutiveCorrect = Math.max(0, Math.floor(Number(rawEntry.consecutiveCorrect) || 0));
+export function getSrsTrackForModality(modeKey = '') {
+  const key = String(modeKey || '').trim().toLowerCase();
+  if (PRODUCTIVE_SRS_MODALITIES.has(key)) {
+    return 'productive';
+  }
+  return 'receptive';
+}
+
+function normalizeSrsTrackRecord(rawTrack = null) {
+  if (!rawTrack || typeof rawTrack !== 'object') return null;
+  const easeFactor = clampEaseFactor(rawTrack.easeFactor);
+  const lapseCount = Math.max(0, Math.floor(Number(rawTrack.lapseCount) || 0));
+  const consecutiveCorrect = Math.max(0, Math.floor(Number(rawTrack.consecutiveCorrect) || 0));
   const leechLapseMin = SRS_STABILITY_CONFIG?.leechLapseThreshold ?? 4;
   const leechEaseMax = SRS_STABILITY_CONFIG?.leechEaseThreshold ?? 1.55;
   const isLeech =
-    typeof rawEntry.isLeech === 'boolean'
-      ? rawEntry.isLeech
+    typeof rawTrack.isLeech === 'boolean'
+      ? rawTrack.isLeech
       : lapseCount >= leechLapseMin && easeFactor <= leechEaseMax;
-  const nextDue =
-    typeof rawEntry.nextDueAt === 'number'
-      ? rawEntry.nextDueAt
-      : typeof rawEntry.nextReviewAt === 'number'
-      ? rawEntry.nextReviewAt
+  const nextDueAt =
+    typeof rawTrack.nextDueAt === 'number'
+      ? rawTrack.nextDueAt
+      : typeof rawTrack.nextReviewAt === 'number'
+      ? rawTrack.nextReviewAt
       : 0;
+  const intervalDays = Math.max(0, Number(rawTrack.intervalDays) || 0);
+  const intervalMs =
+    typeof rawTrack.intervalMs === 'number' && Number.isFinite(rawTrack.intervalMs) && rawTrack.intervalMs >= 0
+      ? rawTrack.intervalMs
+      : Math.round(intervalDays * MS_PER_DAY);
 
   return {
-    ...rawEntry,
-    lastReviewedAt: Number(rawEntry.lastReviewedAt) || 0,
-    nextReviewAt: nextDue,
-    nextDueAt: nextDue,
-    intervalDays: Number(rawEntry.intervalDays) || 0,
+    lastReviewedAt: Number(rawTrack.lastReviewedAt) || 0,
+    nextReviewAt: nextDueAt,
+    nextDueAt,
+    intervalDays: intervalDays || Math.round((intervalMs / MS_PER_DAY) * 100) / 100,
+    intervalMs,
     easeFactor,
     lapseCount,
     consecutiveCorrect,
     isLeech
   };
+}
+
+function syncDualSrsSummary(receptiveTrack = null, productiveTrack = null) {
+  const defaultEase = SRS_STABILITY_CONFIG?.defaultEase ?? 2.0;
+  const rec = normalizeSrsTrackRecord(receptiveTrack);
+  const prod = normalizeSrsTrackRecord(productiveTrack);
+  const activeTracks = [rec, prod].filter(Boolean);
+
+  if (activeTracks.length === 0) return null;
+
+  const dueCandidates = activeTracks.map((t) => t.nextDueAt);
+  const nextDueAt = Math.min(...dueCandidates);
+  const easeFactor = Math.min(...activeTracks.map((t) => t.easeFactor));
+  const lapseCount = (rec?.lapseCount || 0) + (prod?.lapseCount || 0);
+  const isLeech = Boolean(rec?.isLeech || prod?.isLeech);
+  const lastReviewedAt = Math.max(rec?.lastReviewedAt || 0, prod?.lastReviewedAt || 0);
+
+  const urgentTrack =
+    rec && prod
+      ? rec.nextDueAt <= prod.nextDueAt
+        ? rec
+        : prod
+      : rec || prod;
+  const mostRecentTrack =
+    rec && prod
+      ? prod.lastReviewedAt >= rec.lastReviewedAt
+        ? prod
+        : rec
+      : rec || prod;
+
+  return {
+    lastReviewedAt,
+    nextReviewAt: nextDueAt,
+    nextDueAt,
+    intervalDays: urgentTrack?.intervalDays || 0,
+    intervalMs: urgentTrack?.intervalMs || 0,
+    easeFactor: Number.isFinite(easeFactor) ? easeFactor : defaultEase,
+    lapseCount,
+    consecutiveCorrect: mostRecentTrack?.consecutiveCorrect || 0,
+    isLeech,
+    receptive: rec,
+    productive: prod
+  };
+}
+
+/**
+ * Normalizes a legacy (v1/v2 flat) or upgraded (v3 dual-track) SRS entry so
+ * both nested `receptive` / `productive` sub-records and top-level urgent summary
+ * fields always exist and remain synchronized.
+ */
+export function normalizeSrsEntry(rawEntry = null) {
+  if (!rawEntry || typeof rawEntry !== 'object') return null;
+
+  const hasSubTracks =
+    (rawEntry.receptive && typeof rawEntry.receptive === 'object') ||
+    (rawEntry.productive && typeof rawEntry.productive === 'object');
+
+  if (hasSubTracks) {
+    return syncDualSrsSummary(rawEntry.receptive || null, rawEntry.productive || null);
+  }
+
+  // Legacy flat entry -> place into `receptive` and leave `productive: null`
+  const legacyTrack = normalizeSrsTrackRecord(rawEntry);
+  return syncDualSrsSummary(legacyTrack, null);
 }
 
 /**
@@ -3962,7 +4238,7 @@ export function buildUpdatedSrsEntry(
   const failMinHours = SRS_STABILITY_CONFIG?.failMinHours ?? 4;
   const failMaxHours = SRS_STABILITY_CONFIG?.failMaxHours ?? 12;
 
-  const prev = normalizeSrsEntry(prevEntry);
+  const prev = normalizeSrsTrackRecord(prevEntry);
   const prevEase = prev ? prev.easeFactor : defaultEase;
   const prevLapses = prev ? prev.lapseCount : 0;
   const prevConsecutive = prev ? prev.consecutiveCorrect : 0;
@@ -3992,7 +4268,8 @@ export function buildUpdatedSrsEntry(
           failMinHours,
           Math.min(failMaxHours, Math.round(failMinHours + easeRatio * (failMaxHours - failMinHours)))
         );
-    const nextDue = ts + failHours * MS_PER_HOUR;
+    const intervalMs = failHours * MS_PER_HOUR;
+    const nextDue = ts + intervalMs;
     const intervalDays = Math.round((failHours / 24) * 100) / 100;
 
     return {
@@ -4000,6 +4277,7 @@ export function buildUpdatedSrsEntry(
       nextReviewAt: nextDue,
       nextDueAt: nextDue,
       intervalDays,
+      intervalMs,
       easeFactor: newEase,
       lapseCount: newLapseCount,
       consecutiveCorrect: 0,
@@ -4019,13 +4297,15 @@ export function buildUpdatedSrsEntry(
   const easeScale = newEase / defaultEase;
   const intervalDays =
     baseDays === 0 ? 0 : Math.max(0.5, Math.round(baseDays * easeScale * mult * 10) / 10);
-  const nextDue = ts + intervalDays * MS_PER_DAY;
+  const intervalMs = Math.round(intervalDays * MS_PER_DAY);
+  const nextDue = ts + intervalMs;
 
   return {
     lastReviewedAt: ts,
     nextReviewAt: nextDue,
     nextDueAt: nextDue,
     intervalDays,
+    intervalMs,
     easeFactor: newEase,
     lapseCount: prevLapses,
     consecutiveCorrect: newConsecutive,
@@ -4046,23 +4326,49 @@ export function getWordSrsEntry(srsData = {}, word = null) {
   return normalizeSrsEntry(picked);
 }
 
+/**
+ * Updates a word's Dual-Track SRS entry.
+ * `trackOrModeKey` may be `'receptive' | 'productive' | 'both'` OR any modality key
+ * (automatically classified via `getSrsTrackForModality`). Defaults to `'receptive'` for
+ * legacy callers.
+ */
 export function writeWordSrsEntry(
   srsMap,
   word,
   masteryLevel = 0,
   nowMs = Date.now(),
   srsMultiplier,
-  outcome = 'pass'
+  outcome = 'pass',
+  trackOrModeKey = 'receptive'
 ) {
   if (!srsMap || !word) return srsMap;
   const resolvedMult =
     typeof srsMultiplier === 'number' && Number.isFinite(srsMultiplier) && srsMultiplier > 0
       ? srsMultiplier
       : Number(word?.srsMultiplier ?? word?.linguistics?.srsMultiplier ?? 1.0) || 1.0;
+
+  const rawTrackArg = String(trackOrModeKey || 'receptive').trim().toLowerCase();
+  const resolvedTrack =
+    rawTrackArg === 'receptive' || rawTrackArg === 'productive' || rawTrackArg === 'both'
+      ? rawTrackArg
+      : getSrsTrackForModality(rawTrackArg);
+
   const prevEntry = getWordSrsEntry(srsMap, word);
-  const entry = buildUpdatedSrsEntry(masteryLevel, nowMs, resolvedMult, prevEntry, outcome);
-  if (word.hanzi) srsMap[word.hanzi] = entry;
-  if (word.id) srsMap[word.id] = entry;
+  let nextReceptive = prevEntry?.receptive ? { ...prevEntry.receptive } : null;
+  let nextProductive = prevEntry?.productive ? { ...prevEntry.productive } : null;
+
+  if (resolvedTrack === 'receptive' || resolvedTrack === 'both') {
+    nextReceptive = buildUpdatedSrsEntry(masteryLevel, nowMs, resolvedMult, nextReceptive, outcome);
+  }
+  if (resolvedTrack === 'productive' || resolvedTrack === 'both') {
+    nextProductive = buildUpdatedSrsEntry(masteryLevel, nowMs, resolvedMult, nextProductive, outcome);
+  }
+
+  const entry = syncDualSrsSummary(nextReceptive, nextProductive);
+  if (entry) {
+    if (word.hanzi) srsMap[word.hanzi] = entry;
+    if (word.id) srsMap[word.id] = entry;
+  }
   return srsMap;
 }
 
@@ -4094,6 +4400,362 @@ export function getSrsOverdueMs(srsData = {}, word = null, nowMs = Date.now()) {
     return nowMs - dueTs;
   }
   return 0;
+}
+
+/**
+ * Computes compact SRS workload forecast across studied words using the existing
+ * SRS getter (supports both srsData and srsSchedule maps):
+ * - dueNow: nextDueAt <= nowMs
+ * - dueTomorrow: nowMs < nextDueAt <= nowMs + 24h
+ * - dueNext7Days: nowMs < nextDueAt <= nowMs + 7d
+ */
+export function computeSrsForecast(words = [], srsMap = {}, nowMs = Date.now()) {
+  if (!Array.isArray(words) || words.length === 0) {
+    return { dueNow: 0, dueTomorrow: 0, dueNext7Days: 0 };
+  }
+  const effectiveSrsMap =
+    srsMap && typeof srsMap === 'object'
+      ? srsMap.srsData || srsMap.srsSchedule || srsMap
+      : {};
+  const ts = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const tomorrowCutoff = ts + MS_PER_DAY;
+  const sevenDayCutoff = ts + 7 * MS_PER_DAY;
+
+  const seen = new Set();
+  let dueNow = 0;
+  let dueTomorrow = 0;
+  let dueNext7Days = 0;
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (!word) continue;
+    const key = String(word.hanzi || word.id || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    const entry = getWordSrsEntry(effectiveSrsMap, word);
+    const dueTs =
+      entry && typeof entry.nextDueAt === 'number' && entry.nextDueAt > 0
+        ? entry.nextDueAt
+        : entry && typeof entry.nextReviewAt === 'number' && entry.nextReviewAt > 0
+        ? entry.nextReviewAt
+        : null;
+    if (dueTs === null) continue;
+
+    if (dueTs <= ts) {
+      dueNow += 1;
+    } else {
+      if (dueTs <= tomorrowCutoff) {
+        dueTomorrow += 1;
+      }
+      if (dueTs <= sevenDayCutoff) {
+        dueNext7Days += 1;
+      }
+    }
+  }
+
+  return { dueNow, dueTomorrow, dueNext7Days };
+}
+
+/**
+ * Computes Dual-Track SRS due breakdown across studied words:
+ * returns `{ dueReceptive, dueProductive, dueTotal, receptiveWords, productiveWords }`.
+ */
+export function computeDualSrsBreakdown(words = [], srsMap = {}, nowMs = Date.now()) {
+  if (!Array.isArray(words) || words.length === 0) {
+    return {
+      dueReceptive: 0,
+      dueProductive: 0,
+      dueTotal: 0,
+      receptiveWords: [],
+      productiveWords: []
+    };
+  }
+
+  const effectiveSrsMap =
+    srsMap && typeof srsMap === 'object'
+      ? srsMap.srsData || srsMap.srsSchedule || srsMap
+      : {};
+  const ts = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+  const seen = new Set();
+  const receptiveWords = [];
+  const productiveWords = [];
+  let dueTotal = 0;
+
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (!word) continue;
+    const key = String(word.hanzi || word.id || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+
+    const entry = getWordSrsEntry(effectiveSrsMap, word);
+    if (!entry) continue;
+
+    const recDue = Boolean(
+      entry.receptive &&
+        typeof entry.receptive.nextDueAt === 'number' &&
+        entry.receptive.nextDueAt > 0 &&
+        entry.receptive.nextDueAt <= ts
+    );
+    const prodDue = Boolean(
+      entry.productive &&
+        typeof entry.productive.nextDueAt === 'number' &&
+        entry.productive.nextDueAt > 0 &&
+        entry.productive.nextDueAt <= ts
+    );
+
+    if (recDue) receptiveWords.push(word);
+    if (prodDue) productiveWords.push(word);
+    if (recDue || prodDue) dueTotal += 1;
+  }
+
+  return {
+    dueReceptive: receptiveWords.length,
+    dueProductive: productiveWords.length,
+    dueTotal,
+    receptiveWords,
+    productiveWords
+  };
+}
+
+/**
+ * Adaptive "Weakest Area" Diagnostic Engine.
+ * Evaluates ONLY studied words (`discoveredWords`) and modalities unlocked at the
+ * learner's current vocabulary level (HSK 1–9 gradual scaling).
+ * @param {{ discoveredWords?: any[], srsMap?: any, skillTelemetry?: any, tonePairStats?: any, leechWords?: any[], generativeReadiness?: any, nowMs?: number }} [params]
+ */
+export function diagnoseWeakestStudyTarget({
+  discoveredWords = [],
+  srsMap = {},
+  skillTelemetry = {},
+  tonePairStats = {},
+  leechWords,
+  generativeReadiness = {},
+  nowMs = Date.now()
+} = {}) {
+  const studiedWords = [];
+  const studiedKeySet = new Set();
+
+  if (Array.isArray(discoveredWords)) {
+    for (let i = 0; i < discoveredWords.length; i++) {
+      const w = discoveredWords[i];
+      if (!w) continue;
+      const hanzi = String(w.hanzi || w.simplified || '').trim();
+      const id = String(w.id || '').trim();
+      const dedupeKey = hanzi || id;
+      if (!dedupeKey || studiedKeySet.has(dedupeKey)) continue;
+      studiedWords.push(w);
+      if (hanzi) studiedKeySet.add(hanzi);
+      if (id) studiedKeySet.add(id);
+    }
+  }
+
+  if (studiedWords.length === 0) {
+    return {
+      targetType: 'start_map',
+      title: 'Start Lesson 1 on Map',
+      detail: 'Learn your first words to unlock smart drills',
+      actionKey: 'start_map',
+      words: []
+    };
+  }
+
+  // Priority 1 — Stubborn Leeches (leechWords.length >= 2, strictly within studiedWords)
+  const rawLeeches = Array.isArray(leechWords)
+    ? leechWords
+    : getLeechWords(studiedWords, srsMap);
+  const safeLeeches = rawLeeches.filter((w) => {
+    if (!w) return false;
+    const h = String(w.hanzi || w.simplified || '').trim();
+    const id = String(w.id || '').trim();
+    return Boolean((h && studiedKeySet.has(h)) || (id && studiedKeySet.has(id)));
+  });
+
+  if (safeLeeches.length >= 2) {
+    return {
+      targetType: 'leeches',
+      title: 'Clear Stubborn Leeches',
+      detail: `${safeLeeches.length} words with repeated lapses`,
+      actionKey: 'leech_remediation',
+      words: safeLeeches
+    };
+  }
+
+  // Priority 2 — Weakest Tone Pair (total >= 3, acc < 72%, >= 2 studied disyllabic words)
+  if (tonePairStats && typeof tonePairStats === 'object') {
+    const disyllabicEntries = extractDisyllabicTonePairWords(studiedWords);
+    const byPair = {};
+    for (let i = 0; i < disyllabicEntries.length; i++) {
+      const entry = disyllabicEntries[i];
+      if (!byPair[entry.citationPair]) byPair[entry.citationPair] = [];
+      byPair[entry.citationPair].push(entry.word);
+    }
+
+    let weakestPair = null;
+    Object.entries(tonePairStats).forEach(([pairKey, stat]) => {
+      if (!stat || typeof stat !== 'object') return;
+      const total = Math.max(0, Math.floor(Number(stat.total) || 0));
+      const correct = Math.max(0, Math.floor(Number(stat.correct) || 0));
+      if (total < 3) return;
+      const acc = correct / total;
+      if (acc >= 0.72) return;
+      const matchingWords = byPair[pairKey] || [];
+      if (matchingWords.length < 2) return;
+
+      if (
+        !weakestPair ||
+        acc < weakestPair.acc ||
+        (Math.abs(acc - weakestPair.acc) < 0.001 && total > weakestPair.total)
+      ) {
+        weakestPair = { pairKey, correct, total, acc, words: matchingWords };
+      }
+    });
+
+    if (weakestPair) {
+      const pct = Math.round(weakestPair.acc * 100);
+      return {
+        targetType: 'tone_pair',
+        pairKey: weakestPair.pairKey,
+        title: `Fix Tone Pair ${weakestPair.pairKey}`,
+        detail: `${pct}% accuracy across ${weakestPair.total} tries`,
+        actionKey: 'tone_pair_drill',
+        words: weakestPair.words
+      };
+    }
+  }
+
+  // Priority 3 — Productive vs. Receptive Backlog (gradually scaled modalities)
+  const dual = computeDualSrsBreakdown(studiedWords, srsMap, nowMs);
+  const unlockedProductiveModalities = [
+    'writing',
+    'reverse_meaning_mc',
+    'dictation',
+    ...(studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.sentence_builder ?? 12)
+      ? ['sentence_builder']
+      : []),
+    ...(studiedWords.length >= 12 && generativeReadiness?.open_cloze?.unlocked ? ['open_cloze'] : []),
+    ...(studiedWords.length >= 12 && generativeReadiness?.contextual_writing?.unlocked
+      ? ['contextual_writing']
+      : [])
+  ];
+  const unlockedReceptiveModalities = [
+    'recognition',
+    'listening',
+    ...(studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.cloze ?? 6) ? ['cloze'] : [])
+  ];
+
+  if (dual.dueProductive >= 3 && dual.dueProductive >= dual.dueReceptive) {
+    return {
+      targetType: 'productive_srs',
+      title: 'Active Recall & Production',
+      detail: `${dual.dueProductive} studied words due for active recall`,
+      actionKey: 'productive_review',
+      words: dual.productiveWords,
+      modalities: unlockedProductiveModalities
+    };
+  }
+
+  if (dual.dueReceptive >= 3) {
+    return {
+      targetType: 'receptive_srs',
+      title: 'Due Recognition Review',
+      detail: `${dual.dueReceptive} studied words due now`,
+      actionKey: 'receptive_review',
+      words: dual.receptiveWords,
+      modalities: unlockedReceptiveModalities
+    };
+  }
+
+  // Priority 4 — Weakest Telemetry Modality (attempts >= 4, acc < 78%, unlocked for studiedWords.length)
+  const unlockedModalitySet = new Set([
+    'recognition',
+    'writing',
+    'listening',
+    'dictation',
+    'reverse_meaning_mc',
+    'speaking'
+  ]);
+  if (studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.cloze ?? 6)) {
+    unlockedModalitySet.add('cloze');
+  }
+  if (studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.sentence_builder ?? 12)) {
+    unlockedModalitySet.add('sentence_builder');
+  }
+  if (studiedWords.length >= 15) {
+    unlockedModalitySet.add('classifier_drill');
+  }
+  if (studiedWords.length >= 20) {
+    unlockedModalitySet.add('dialogue_qa');
+  }
+  if (studiedWords.length >= 12 && generativeReadiness && typeof generativeReadiness === 'object') {
+    const genKeys = [
+      'translation_prod',
+      'open_cloze',
+      'syntax_transform',
+      'error_spotter',
+      'contextual_writing',
+      'grammar_lab',
+      'micro_reading',
+      'paragraph_cloze',
+      'confusable_chars'
+    ];
+    genKeys.forEach((gk) => {
+      if (generativeReadiness[gk]?.unlocked) {
+        unlockedModalitySet.add(gk);
+      }
+    });
+  }
+
+  if (skillTelemetry && typeof skillTelemetry === 'object') {
+    const agg = {};
+    Object.entries(skillTelemetry).forEach(([wordKey, entry]) => {
+      if (!studiedKeySet.has(wordKey) || !entry || typeof entry !== 'object') return;
+      Object.entries(entry).forEach(([modKey, stat]) => {
+        if (!unlockedModalitySet.has(modKey) || !stat || typeof stat !== 'object') return;
+        if (!agg[modKey]) agg[modKey] = { key: modKey, mistakes: 0, completions: 0 };
+        agg[modKey].mistakes += Math.max(0, Number(stat.mistakes) || 0);
+        agg[modKey].completions += Math.max(0, Number(stat.completions) || 0);
+      });
+    });
+
+    let weakestMod = null;
+    Object.values(agg).forEach((m) => {
+      const attempts = m.mistakes + m.completions;
+      if (attempts < 4) return;
+      const acc = m.completions / attempts;
+      if (acc >= 0.78) return;
+      if (
+        !weakestMod ||
+        acc < weakestMod.acc ||
+        (Math.abs(acc - weakestMod.acc) < 0.001 && m.mistakes > weakestMod.mistakes)
+      ) {
+        weakestMod = { ...m, attempts, acc };
+      }
+    });
+
+    if (weakestMod) {
+      const metaLabel = MODALITY_META?.[weakestMod.key]?.label || weakestMod.key;
+      const pct = Math.round(weakestMod.acc * 100);
+      return {
+        targetType: 'weak_modality',
+        modalityKey: weakestMod.key,
+        title: `Train ${metaLabel}`,
+        detail: `${pct}% accuracy across ${weakestMod.attempts} tries`,
+        actionKey: 'weak_modality',
+        words: studiedWords
+      };
+    }
+  }
+
+  // Fallback — Balanced / Early HSK 1
+  return {
+    targetType: 'weakest_words',
+    title: 'Strengthen Weakest Words',
+    detail: 'Mixed recall on your studied vocabulary',
+    actionKey: 'weakest_words',
+    words: studiedWords
+  };
 }
 
 /**
@@ -4150,6 +4812,16 @@ export function isWordDiscovered(word, progress) {
       : String(word?.hanzi || word?.simplified || '').trim();
   const wordId = typeof word === 'object' && word?.id ? String(word.id) : '';
   if (!hanzi && !wordId) return false;
+
+  // 0. Manually marked as Known ("Ya la sé")
+  if (
+    hanzi &&
+    progress.knownWords &&
+    typeof progress.knownWords === 'object' &&
+    Boolean(progress.knownWords[hanzi])
+  ) {
+    return true;
+  }
 
   // 1. Mastery >= 1
   const masteryMap = progress.mastery;

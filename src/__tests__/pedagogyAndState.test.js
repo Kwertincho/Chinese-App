@@ -1,0 +1,450 @@
+import { describe, it, expect } from 'vitest';
+import {
+  extractPrimaryMeaning,
+  selectPedagogicalDistractors,
+  computeUnlockedWordsPool,
+  segmentSentenceIntoRealWords,
+  buildSentenceBuilderPuzzle,
+  migrateProgressState,
+  isWordDiscovered,
+  getSrsTrackForModality,
+  writeWordSrsEntry,
+  computeDualSrsBreakdown,
+  diagnoseWeakestStudyTarget
+} from '../utils/mandarinHelpers.js';
+import { CURRENT_SCHEMA_VERSION } from '../data/curriculumData.js';
+
+describe('extractPrimaryMeaning', () => {
+  it('preserves balanced parentheses when / or ; appear inside', () => {
+    expect(extractPrimaryMeaning('you (polite / formal); honorable')).toBe('you (polite / formal)');
+  });
+
+  it('auto-balances dangling unclosed parenthesis', () => {
+    expect(extractPrimaryMeaning('you (polite')).toBe('you (polite)');
+  });
+});
+
+describe('selectPedagogicalDistractors', () => {
+  const hsk1LessonWords = [
+    { id: 'w1', hanzi: '好', pinyin: 'hǎo', meaning: 'good; well' },
+    { id: 'w2', hanzi: '大', pinyin: 'dà', meaning: 'big; large' },
+    { id: 'w3', hanzi: '小', pinyin: 'xiǎo', meaning: 'small; little' },
+    { id: 'w4', hanzi: '水', pinyin: 'shuǐ', meaning: 'water' },
+    { id: 'w5', hanzi: '茶', pinyin: 'chá', meaning: 'tea' }
+  ];
+
+  const hsk5Words = [
+    { id: 'h5_1', hanzi: '矛盾', pinyin: 'máodùn', meaning: 'contradiction' },
+    { id: 'h5_2', hanzi: '逻辑', pinyin: 'luóji', meaning: 'logic' },
+    { id: 'h5_3', hanzi: '哲学', pinyin: 'zhéxué', meaning: 'philosophy' }
+  ];
+
+  it('never selects HSK 4–9 words when same-lesson / same-course / same-HSK-band candidates exist', () => {
+    const picked = selectPedagogicalDistractors(hsk1LessonWords[0], 3, {
+      discoveredWords: [...hsk5Words, ...hsk1LessonWords],
+      lessonWords: hsk1LessonWords,
+      sameCourseWords: hsk1LessonWords,
+      sameHskBandWords: hsk1LessonWords,
+      unlockedWords: [...hsk5Words, ...hsk1LessonWords],
+      seed: 1
+    });
+
+    expect(picked).toHaveLength(3);
+    const pickedHanzi = picked.map((w) => w.hanzi);
+    expect(pickedHanzi).not.toContain('矛盾');
+    expect(pickedHanzi).not.toContain('逻辑');
+    expect(pickedHanzi).not.toContain('哲学');
+  });
+
+  it('never returns duplicate hanzi or candidates sharing the target primary English meaning', () => {
+    const target = { id: 't1', hanzi: '好', pinyin: 'hǎo', meaning: 'good; fine' };
+    const pool = [
+      target,
+      { id: 'dup_meaning', hanzi: '佳', pinyin: 'jiā', meaning: 'good; excellent' },
+      { id: 'dup_hanzi_1', hanzi: '大', pinyin: 'dà', meaning: 'big' },
+      { id: 'dup_hanzi_2', hanzi: '大', pinyin: 'dà', meaning: 'big' },
+      { id: 'w_small', hanzi: '小', pinyin: 'xiǎo', meaning: 'small' },
+      { id: 'w_water', hanzi: '水', pinyin: 'shuǐ', meaning: 'water' },
+      { id: 'w_tea', hanzi: '茶', pinyin: 'chá', meaning: 'tea' }
+    ];
+
+    const picked = selectPedagogicalDistractors(target, 3, {
+      lessonWords: pool,
+      sameCourseWords: pool,
+      sameHskBandWords: pool,
+      seed: 0
+    });
+
+    expect(picked).toHaveLength(3);
+    const hanziSet = new Set(picked.map((w) => w.hanzi));
+    expect(hanziSet.size).toBe(3);
+    expect(hanziSet.has('好')).toBe(false);
+    expect(hanziSet.has('佳')).toBe(false);
+  });
+});
+
+describe('computeUnlockedWordsPool', () => {
+  it('does not unlock unstarted HSK 2–4 lessons via shared mastered 好 and preserves the HSK 1 entry', () => {
+    const hsk1Course = {
+      id: 'course_hsk_1',
+      courseName: 'HSK 1',
+      lessons: [
+        {
+          id: 'hsk1_l1',
+          title: 'Lesson 1',
+          words: [
+            { id: 'hsk1_hao', hanzi: '好', pinyin: 'hǎo', meaning: 'good (HSK 1)' },
+            { id: 'hsk1_ni', hanzi: '你', pinyin: 'nǐ', meaning: 'you' }
+          ]
+        }
+      ]
+    };
+
+    const hsk4Course = {
+      id: 'course_hsk_4',
+      courseName: 'HSK 4',
+      lessons: [
+        {
+          id: 'hsk4_l1',
+          title: 'Lesson 1',
+          words: [
+            { id: 'hsk4_hao', hanzi: '好', pinyin: 'hào', meaning: 'to be fond of (HSK 4)' },
+            { id: 'hsk4_secret', hanzi: '经济', pinyin: 'jīngjì', meaning: 'economy' }
+          ]
+        }
+      ]
+    };
+
+    const progress = {
+      mastery: { 好: 3, hsk1_hao: 3 },
+      lessonProgress: {
+        course_hsk_1__hsk1_l1: {
+          unlockedStage: 2,
+          completedStages: [1],
+          nodeLevels: { '1': 1 }
+        }
+      }
+    };
+
+    const { unlockedWords } = computeUnlockedWordsPool(
+      [hsk4Course, hsk1Course],
+      hsk1Course,
+      hsk1Course.lessons[0],
+      progress
+    );
+
+    const hanziList = unlockedWords.map((w) => w.hanzi);
+    expect(hanziList).toContain('好');
+    expect(hanziList).not.toContain('经济');
+
+    const haoEntry = unlockedWords.find((w) => w.hanzi === '好');
+    expect(haoEntry?.meaning).toBe('good (HSK 1)');
+    expect(haoEntry?.pinyin).toBe('hǎo');
+  });
+});
+
+describe('segmentSentenceIntoRealWords & buildSentenceBuilderPuzzle', () => {
+  it('keeps multi-character known words (医生, 症状, 了解, 老师, 学生) intact without splitting into halves', () => {
+    const knownWords = [
+      { hanzi: '医生', pinyin: 'yīshēng', meaning: 'doctor' },
+      { hanzi: '了解', pinyin: 'liǎojiě', meaning: 'to understand' },
+      { hanzi: '症状', pinyin: 'zhèngzhuàng', meaning: 'symptom' },
+      { hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' },
+      { hanzi: '学生', pinyin: 'xuésheng', meaning: 'student' }
+    ];
+
+    const medTokens = segmentSentenceIntoRealWords('医生了解症状', '症状', knownWords);
+    expect(medTokens).toEqual(['医生', '了解', '症状']);
+
+    const schoolTokens = segmentSentenceIntoRealWords('老师了解学生', '学生', knownWords);
+    expect(schoolTokens).toEqual(['老师', '了解', '学生']);
+
+    const puzzle = buildSentenceBuilderPuzzle(
+      {
+        hanzi: '症状',
+        pinyin: 'zhèngzhuàng',
+        meaning: 'symptom',
+        exampleHanzi: '医生了解症状。',
+        exampleEnglish: 'The doctor understands the symptoms.'
+      },
+      knownWords
+    );
+    const puzzleOrder = Array.isArray(puzzle.correctTokens) ? puzzle.correctTokens : [];
+    expect(puzzleOrder).toContain('医生');
+    expect(puzzleOrder).toContain('了解');
+    expect(puzzleOrder).toContain('症状');
+  });
+});
+
+describe('migrateProgressState & isWordDiscovered', () => {
+  it('preserves mastery, SRS, and tonePairStats from legacy state, clamps reviewSessionSize, stamps CURRENT_SCHEMA_VERSION, and recognizes knownWords', () => {
+    const legacyState = {
+      xp: 420,
+      streak: 5,
+      reviewSessionSize: 99,
+      mastery: { 你好: 6, 谢谢: 4 },
+      srsData: {
+        你好: {
+          lastReviewedAt: 1700000000000,
+          nextDueAt: 1700500000000,
+          intervalDays: 5,
+          easeFactor: 2.3,
+          lapseCount: 0,
+          isLeech: false
+        }
+      },
+      tonePairStats: { '3-3': { correct: 8, total: 10 } },
+      knownWords: { 朋友: { markedAt: 1700000000000, prevMastery: 0 } },
+      lessonProgress: {
+        course_default_unit1__lesson_unit_1: {
+          unlockedStage: 2,
+          completedStages: [1]
+        }
+      }
+    };
+
+    const migrated = migrateProgressState(legacyState);
+    expect(migrated.schemaVersion).toBe(CURRENT_SCHEMA_VERSION);
+    expect(migrated.reviewSessionSize).toBe(10);
+    expect(migrated.mastery).toEqual({ 你好: 6, 谢谢: 4 });
+    expect(migrated.srsData['你好']?.intervalDays).toBe(5);
+    expect(migrated.tonePairStats).toEqual({ '3-3': { correct: 8, total: 10 } });
+    expect(migrated.lessonProgress.course_default_unit1__lesson_unit_1.nodeLevels['1']).toBe(3);
+
+    // Valid reviewSessionSize values (5, 10, 20) are preserved
+    expect(migrateProgressState({ reviewSessionSize: 5 }).reviewSessionSize).toBe(5);
+    expect(migrateProgressState({ reviewSessionSize: 20 }).reviewSessionSize).toBe(20);
+    expect(migrateProgressState({ reviewSessionSize: 'invalid' }).reviewSessionSize).toBe(10);
+
+    // isWordDiscovered returns true for manually marked knownWords even with mastery 0 and no SRS
+    const knownOnlyProgress = {
+      mastery: {},
+      srsData: {},
+      skillTelemetry: {},
+      knownWords: { 朋友: { markedAt: Date.now(), prevMastery: 0 } }
+    };
+    expect(isWordDiscovered({ id: 'w_py', hanzi: '朋友' }, knownOnlyProgress)).toBe(true);
+    expect(isWordDiscovered({ id: 'w_unseen', hanzi: '水' }, knownOnlyProgress)).toBe(false);
+  });
+
+  it('migrates v2 flat SRS entries into v3 dual-track with receptive populated, productive null, and zero fake overdue productive reviews', () => {
+    const now = 1700000000000;
+    const v2State = {
+      schemaVersion: 2,
+      mastery: { 谢谢: 4, 再见: 5 },
+      srsData: {
+        谢谢: {
+          lastReviewedAt: now - 5 * 86400000,
+          nextDueAt: now - 86400000, // overdue receptive
+          intervalDays: 4,
+          easeFactor: 2.3,
+          lapseCount: 0,
+          isLeech: false
+        },
+        再见: {
+          lastReviewedAt: now - 86400000,
+          nextDueAt: now + 5 * 86400000, // not due
+          intervalDays: 6,
+          easeFactor: 2.5,
+          lapseCount: 0,
+          isLeech: false
+        }
+      }
+    };
+
+    const migrated = migrateProgressState(v2State);
+    expect(migrated.schemaVersion).toBe(3);
+    expect(CURRENT_SCHEMA_VERSION).toBe(3);
+
+    const xieEntry = migrated.srsData['谢谢'];
+    expect(xieEntry.receptive).toBeTruthy();
+    expect(xieEntry.receptive.intervalDays).toBe(4);
+    expect(xieEntry.receptive.nextDueAt).toBe(now - 86400000);
+    expect(xieEntry.productive).toBeNull();
+    expect(xieEntry.nextDueAt).toBe(now - 86400000);
+
+    const breakdown = computeDualSrsBreakdown(
+      [
+        { id: 'w_xie', hanzi: '谢谢' },
+        { id: 'w_zai', hanzi: '再见' }
+      ],
+      migrated.srsData,
+      now
+    );
+    expect(breakdown.dueReceptive).toBe(1);
+    expect(breakdown.dueProductive).toBe(0);
+    expect(breakdown.dueTotal).toBe(1);
+  });
+});
+
+describe('Dual-Track SRS (writeWordSrsEntry & getSrsTrackForModality)', () => {
+  it('classifies productive vs receptive modalities accurately', () => {
+    expect(getSrsTrackForModality('writing')).toBe('productive');
+    expect(getSrsTrackForModality('dictation')).toBe('productive');
+    expect(getSrsTrackForModality('reverse_meaning_mc')).toBe('productive');
+    expect(getSrsTrackForModality('sentence_builder')).toBe('productive');
+    expect(getSrsTrackForModality('translation_prod')).toBe('productive');
+    expect(getSrsTrackForModality('recognition')).toBe('receptive');
+    expect(getSrsTrackForModality('listening')).toBe('receptive');
+    expect(getSrsTrackForModality('cloze')).toBe('receptive');
+  });
+
+  it('keeps receptive and productive tracks isolated and syncs top-level nextDueAt to earliest track', () => {
+    const now = 1700000000000;
+    const word = { id: 'w_xue', hanzi: '学习', pinyin: 'xuéxí', meaning: 'to study' };
+    const srsMap = {};
+
+    // Initialize both tracks via passes
+    writeWordSrsEntry(srsMap, word, 5, now, 1.0, 'pass', 'recognition');
+    expect(srsMap['学习'].receptive).toBeTruthy();
+    expect(srsMap['学习'].productive).toBeNull();
+    const recSnapshot = { ...srsMap['学习'].receptive };
+
+    writeWordSrsEntry(srsMap, word, 5, now + 1000, 1.0, 'pass', 'writing');
+    expect(srsMap['学习'].productive).toBeTruthy();
+    // Updating productive must NOT mutate receptive
+    expect(srsMap['学习'].receptive).toEqual(recSnapshot);
+
+    const prodSnapshot = { ...srsMap['学习'].productive };
+    // Updating receptive must NOT mutate productive
+    writeWordSrsEntry(srsMap, word, 6, now + 2000, 1.0, 'pass', 'listening');
+    expect(srsMap['学习'].productive).toEqual(prodSnapshot);
+    const strongRec = { ...srsMap['学习'].receptive };
+    expect(strongRec.intervalDays).toBeGreaterThan(recSnapshot.intervalDays);
+
+    // Failing productive must NOT reset receptive stability/ease/interval
+    writeWordSrsEntry(srsMap, word, 6, now + 3000, 1.0, 'fail', 'writing');
+    expect(srsMap['学习'].receptive).toEqual(strongRec);
+    expect(srsMap['学习'].productive.lapseCount).toBe(1);
+    expect(srsMap['学习'].productive.nextDueAt).toBeLessThan(strongRec.nextDueAt);
+
+    // Top-level summary stays synced to the earlier due track
+    expect(srsMap['学习'].nextDueAt).toBe(
+      Math.min(srsMap['学习'].receptive.nextDueAt, srsMap['学习'].productive.nextDueAt)
+    );
+    expect(srsMap['学习'].lapseCount).toBe(1);
+  });
+});
+
+describe('diagnoseWeakestStudyTarget', () => {
+  const now = 1700000000000;
+  const studied6 = [
+    { id: 'w1', hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' }, // 3-1
+    { id: 'w2', hanzi: '每天', pinyin: 'měitiān', meaning: 'every day' }, // 3-1
+    { id: 'w3', hanzi: '你好', pinyin: 'nǐhǎo', meaning: 'hello' }, // 3-3
+    { id: 'w4', hanzi: '谢谢', pinyin: 'xièxie', meaning: 'thanks' }, // 4-5
+    { id: 'w5', hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' }, // 2-5
+    { id: 'w6', hanzi: '医生', pinyin: 'yīshēng', meaning: 'doctor' } // 1-1
+  ];
+
+  const unstudiedWord = { id: 'w_unseen', hanzi: '哲学', pinyin: 'zhéxué', meaning: 'philosophy' };
+
+  it('prioritizes stubborn leeches (>= 2) strictly within discoveredWords and ignores unstudied leeches', () => {
+    const srsMap = {
+      老师: { isLeech: true, lapseCount: 4, easeFactor: 1.4, nextDueAt: now - 1000 },
+      每天: { isLeech: true, lapseCount: 3, easeFactor: 1.5, nextDueAt: now - 1000 },
+      哲学: { isLeech: true, lapseCount: 9, easeFactor: 1.3, nextDueAt: now - 1000 }
+    };
+
+    const diag = diagnoseWeakestStudyTarget({
+      discoveredWords: studied6,
+      srsMap,
+      tonePairStats: { '3-1': { correct: 1, total: 5 } },
+      nowMs: now
+    });
+
+    expect(diag.targetType).toBe('leeches');
+    expect(diag.actionKey).toBe('leech_remediation');
+    expect(diag.words.map((w) => w.hanzi)).toEqual(['老师', '每天']);
+    expect(diag.words.map((w) => w.hanzi)).not.toContain(unstudiedWord.hanzi);
+  });
+
+  it('prioritizes weak tone pair (< 72% across >= 3 tries with >= 2 studied disyllabic words) when < 2 leeches exist', () => {
+    const diag = diagnoseWeakestStudyTarget({
+      discoveredWords: studied6,
+      srsMap: {},
+      tonePairStats: {
+        '3-1': { correct: 2, total: 5 }, // 40% acc, 2 studied disyllabic words (老师, 每天)
+        '1-1': { correct: 0, total: 5 } // 0% acc, but only 1 studied word (医生) -> must be skipped
+      },
+      nowMs: now
+    });
+
+    expect(diag.targetType).toBe('tone_pair');
+    expect(diag.pairKey).toBe('3-1');
+    expect(diag.actionKey).toBe('tone_pair_drill');
+    expect(diag.words.map((w) => w.hanzi)).toEqual(['老师', '每天']);
+  });
+
+  it('prioritizes productive backlog (>= 3 and >= dueReceptive) and never recommends locked higher-HSK modalities when studiedWords < 12', () => {
+    const srsMap = {};
+    [studied6[0], studied6[1], studied6[2]].forEach((w) => {
+      srsMap[w.hanzi] = {
+        receptive: {
+          lastReviewedAt: now - 86400000,
+          nextDueAt: now + 5 * 86400000,
+          intervalDays: 5,
+          easeFactor: 2.5,
+          lapseCount: 0,
+          isLeech: false
+        },
+        productive: {
+          lastReviewedAt: now - 3 * 86400000,
+          nextDueAt: now - 3600000,
+          intervalDays: 1,
+          easeFactor: 2.0,
+          lapseCount: 0,
+          isLeech: false
+        },
+        nextDueAt: now - 3600000,
+        easeFactor: 2.0,
+        lapseCount: 0,
+        isLeech: false
+      };
+    });
+
+    const diag = diagnoseWeakestStudyTarget({
+      discoveredWords: studied6,
+      srsMap,
+      generativeReadiness: {
+        open_cloze: { unlocked: true },
+        contextual_writing: { unlocked: true },
+        translation_prod: { unlocked: true }
+      },
+      nowMs: now
+    });
+
+    expect(diag.targetType).toBe('productive_srs');
+    expect(diag.actionKey).toBe('productive_review');
+    expect(diag.words).toHaveLength(3);
+    expect(diag.modalities).not.toContain('sentence_builder');
+    expect(diag.modalities).not.toContain('open_cloze');
+    expect(diag.modalities).not.toContain('contextual_writing');
+  });
+
+  it('never recommends locked higher-HSK telemetry modalities when discoveredWords.length < 12', () => {
+    const diag = diagnoseWeakestStudyTarget({
+      discoveredWords: studied6, // length 6 < 12
+      srsMap: {},
+      skillTelemetry: {
+        老师: {
+          sentence_builder: { mistakes: 8, completions: 1 },
+          translation_prod: { mistakes: 9, completions: 0 },
+          open_cloze: { mistakes: 7, completions: 0 },
+          writing: { mistakes: 3, completions: 3 } // 50% across 6 tries, unlocked
+        }
+      },
+      generativeReadiness: {
+        translation_prod: { unlocked: true },
+        open_cloze: { unlocked: true }
+      },
+      nowMs: now
+    });
+
+    expect(diag.targetType).toBe('weak_modality');
+    expect(diag.modalityKey).toBe('writing');
+    expect(['sentence_builder', 'translation_prod', 'open_cloze', 'contextual_writing']).not.toContain(
+      diag.modalityKey
+    );
+  });
+});

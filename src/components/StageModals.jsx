@@ -56,7 +56,8 @@ import {
   PixelJadeDragonSprite,
   PixelBlockGauge,
   InspectorPrefsContext,
-  InteractiveExampleText
+  InteractiveExampleText,
+  VoiceCompareBar
 } from './SharedHudAndAudio.jsx';
 
 // Shared subtle Framer Motion modal backdrop & sheet entry animation
@@ -2272,6 +2273,31 @@ export function AudioSpeechStageModal({
                   </span>
                 </button>
               )}
+
+              <VoiceCompareBar
+                itemKey={`stage_speak_${stepIndex}_${currentWord.id || currentWord.hanzi}`}
+                targetText={currentWord.hanzi}
+                speakMandarin={speakMandarin}
+                playRate={isSlowMode ? 0.65 : 1.0}
+                onBeforeRecord={() => {
+                  if (recognitionRef.current) {
+                    try {
+                      recognitionRef.current.abort();
+                    } catch {
+                      // Ignore abort errors
+                    }
+                    recognitionRef.current = null;
+                    setIsRecording(false);
+                  }
+                  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                    try {
+                      window.speechSynthesis.cancel();
+                    } catch {
+                      // Ignore cancel errors
+                    }
+                  }
+                }}
+              />
 
               {similarityData && (
                 <motion.div

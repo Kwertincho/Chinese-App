@@ -1428,3 +1428,493 @@ export function generateMicroReadingPassage(enrichedUnlockedWords = [], focusWor
   }
   return buildProceduralMicroReadingPassage(pool) || tryCorpus();
 }
+
+// ============================================================================
+// 8. GRADUALLY SCALED i+0 PARAGRAPH CLOZE GENERATOR (短文填空)
+// ============================================================================
+
+const PARAGRAPH_CLOZE_DISCOURSE_SET = new Set([
+  '因为', '所以', '虽然', '但是', '只要', '只有', '才', '就',
+  '不仅', '不光', '而且', '还', '既然', '尽管', '越', '越来越',
+  '还是', '或者', '既', '又', '如果', '不过', '然后', '一边', '比', '把', '被'
+]);
+
+const PARAGRAPH_CLOZE_PARTICLE_SET = new Set([
+  '的', '得', '地', '了', '着', '过', '吗', '呢', '吧',
+  '在', '从', '离', '向', '对', '给', '和', '跟', '都', '也', '很', '太', '真', '不', '没', '没有'
+]);
+
+const PARAGRAPH_CLOZE_DISCOURSE_SCHEMA_IDS = [
+  'zhiyou_cai',
+  'zhiyao_jiu',
+  'ji_you_parallel',
+  'jiran_jiu',
+  'bujin_hai',
+  'jinguan_danshi',
+  'yue_a_yue_b',
+  'bu_a_bu_b',
+  'degree_complement_extreme',
+  'directional_complement',
+  'causal_yinwei_suoyi',
+  'concessive_suiran_danshi',
+  'choice_haishi_q',
+  'choice_huozhe_stmt',
+  'progressive_zhengzai',
+  'compare_bi',
+  'compare_meiyou',
+  'state_complement_de'
+];
+
+const CLOZE_CJK_CHAR_RE = /[\u4e00-\u9fff]/;
+const CLOZE_PUNCT_RE = /^[，。！？、；：“”‘’《》【】（）,.!?;:'"()\s…—\-·]+$/;
+
+function isSentenceStrictlyStudied(hanziStr = '', studiedCharSet) {
+  if (!hanziStr || !studiedCharSet || studiedCharSet.size === 0) return false;
+  for (let i = 0; i < hanziStr.length; i++) {
+    const ch = hanziStr[i];
+    if (CLOZE_CJK_CHAR_RE.test(ch) && !studiedCharSet.has(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function getPosHintLabel(word, hanzi = '') {
+  if (PARAGRAPH_CLOZE_DISCOURSE_SET.has(hanzi)) return 'connector';
+  const pos = word ? getWordPos(word) : '';
+  if (pos) return pos;
+  if (PARAGRAPH_CLOZE_PARTICLE_SET.has(hanzi)) return 'particle';
+  return 'word';
+}
+
+/**
+ * Losslessly segments `sentence.hanzi` into token objects whose concatenated
+ * `.hanzi` matches `sentence.hanzi` exactly, tagging tokens that exist in `poolMap`.
+ */
+function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
+  const rawHanzi = String(sentence?.hanzi || '').trim();
+  if (!rawHanzi) return [];
+
+  // Build an auxiliary lookup from pre-attached sentence tokens (preferring pool entries)
+  const localTokenMap = new Map();
+  if (Array.isArray(sentence?.tokens)) {
+    sentence.tokens.forEach((tok) => {
+      const h = typeof tok === 'string' ? tok.trim() : String(tok?.hanzi || '').trim();
+      if (h && !localTokenMap.has(h)) {
+        localTokenMap.set(h, poolMap.get(h) || tok?.sourceWord || null);
+      }
+    });
+  }
+
+  const effectiveMaxLen = Math.max(
+    maxWordLen,
+    ...Array.from(localTokenMap.keys()).map((k) => k.length)
+  );
+
+  const tokens = [];
+  let idx = 0;
+  while (idx < rawHanzi.length) {
+    const ch = rawHanzi[idx];
+
+    // Group punctuation / spaces as non-blankable punctuation tokens
+    if (CLOZE_PUNCT_RE.test(ch)) {
+      tokens.push({ hanzi: ch, isPunct: true, isStudied: false, pos: 'punct', sourceWord: null });
+      idx += 1;
+      continue;
+    }
+
+    // Preserve ASCII/digit runs (e.g. "3D", "AI", "8") as non-blankable tokens
+    if (/[A-Za-z0-9]/.test(ch)) {
+      let end = idx + 1;
+      while (end < rawHanzi.length && /[A-Za-z0-9]/.test(rawHanzi[end])) end += 1;
+      const slice = rawHanzi.slice(idx, end);
+      tokens.push({ hanzi: slice, isPunct: true, isStudied: false, pos: 'alnum', sourceWord: null });
+      idx = end;
+      continue;
+    }
+
+    // Greedy longest-match against studied poolMap first, then localTokenMap
+    let matched = null;
+    let matchedStudied = false;
+    let matchedWord = null;
+    const upper = Math.min(effectiveMaxLen, rawHanzi.length - idx);
+
+    for (let len = upper; len >= 1; len--) {
+      const cand = rawHanzi.slice(idx, idx + len);
+      if (poolMap.has(cand)) {
+        matched = cand;
+        matchedStudied = true;
+        matchedWord = poolMap.get(cand);
+        break;
+      }
+    }
+
+    if (!matched) {
+      for (let len = upper; len >= 1; len--) {
+        const cand = rawHanzi.slice(idx, idx + len);
+        if (localTokenMap.has(cand)) {
+          matched = cand;
+          matchedStudied = poolMap.has(cand);
+          matchedWord = poolMap.get(cand) || localTokenMap.get(cand);
+          break;
+        }
+      }
+    }
+
+    if (matched) {
+      tokens.push({
+        hanzi: matched,
+        isPunct: false,
+        isStudied: matchedStudied,
+        pos: getPosHintLabel(matchedWord, matched),
+        sourceWord: matchedWord
+      });
+      idx += matched.length;
+    } else {
+      tokens.push({
+        hanzi: ch,
+        isPunct: false,
+        isStudied: false,
+        pos: 'word',
+        sourceWord: null
+      });
+      idx += 1;
+    }
+  }
+
+  return tokens;
+}
+
+function scoreBlankCandidate(token, tier) {
+  const h = token.hanzi;
+  const pos = token.pos || '';
+  const isDiscourse = PARAGRAPH_CLOZE_DISCOURSE_SET.has(h);
+  const isParticle = PARAGRAPH_CLOZE_PARTICLE_SET.has(h);
+  let score = 5 + Math.random() * 6;
+
+  if (tier === 3) {
+    if (isDiscourse) score += 70;
+    else if (['conj', 'prep', 'modal', 'classifier', 'particle', 'verb'].includes(pos)) score += 32;
+    else if (isParticle) score += 26;
+    else if (['adj', 'adv'].includes(pos)) score += 18;
+    else if (pos === 'noun' || pos === 'place' || pos === 'time') score += 12;
+  } else if (tier === 2) {
+    if (['verb', 'particle', 'classifier', 'conj', 'prep', 'modal'].includes(pos)) score += 38;
+    else if (isDiscourse) score += 34;
+    else if (isParticle) score += 28;
+    else if (['adj', 'adv'].includes(pos)) score += 18;
+    else if (['noun', 'place', 'time'].includes(pos)) score += 12;
+  } else {
+    if (['verb', 'adj', 'noun', 'classifier', 'particle', 'time', 'place'].includes(pos)) score += 26;
+    else if (isDiscourse || isParticle) score += 20;
+    else if (pos === 'pron') score += 4;
+  }
+
+  // Slight preference against blanking ultra-generic pronouns when richer tokens exist
+  if (['我', '你', '他', '她'].includes(h)) score -= 10;
+  if (h.length >= 2) score += 4;
+  return score;
+}
+
+/**
+ * Generates a gradually scaled, strictly i+0 Paragraph Cloze (短文填空) item,
+ * or converts custom lesson dialogue/essay lines into an interactive cloze card.
+ *
+ * @param {any[]} [enrichedStudiedWords]
+ * @param {{ customSentences?: any[] | null, title?: string, seed?: number }} [options]
+ */
+export function generateParagraphClozeItem(enrichedStudiedWords = [], options = {}) {
+  try {
+    const pool = normalizeUnlockedPool(enrichedStudiedWords);
+    const poolMap = buildUnlockedPoolMap(pool);
+    const customSentences = Array.isArray(options?.customSentences)
+      ? options.customSentences.filter((s) => s && typeof s.hanzi === 'string' && s.hanzi.trim())
+      : null;
+    const isCustom = Boolean(customSentences && customSentences.length >= 2);
+
+    if (!isCustom && pool.length < 12) {
+      return null;
+    }
+
+    const studiedCharSet = new Set();
+    let maxWordLen = 2;
+    for (let i = 0; i < pool.length; i++) {
+      const h = pool[i].hanzi;
+      if (h.length > maxWordLen) maxWordLen = h.length;
+      for (let c = 0; c < h.length; c++) {
+        if (CLOZE_CJK_CHAR_RE.test(h[c])) studiedCharSet.add(h[c]);
+      }
+    }
+
+    const n = pool.length;
+    let tier = 1;
+    let targetSentences = 2;
+    let targetBlanks = 2;
+    let distractorCount = 2;
+    let tierLabel = 'HSK 1–2 • 2 Blanks';
+
+    if (isCustom) {
+      const lineCount = Math.min(4, customSentences.length);
+      targetSentences = lineCount;
+      targetBlanks = Math.min(4, Math.max(2, lineCount >= 4 ? 4 : lineCount));
+      distractorCount = 2;
+      tier = lineCount >= 4 ? 3 : lineCount === 3 ? 2 : 1;
+      tierLabel = `Lesson Reading • ${targetBlanks} Blanks`;
+    } else if (n >= 80) {
+      tier = 3;
+      targetSentences = 4;
+      targetBlanks = 4;
+      distractorCount = 2;
+      tierLabel = 'HSK 3–9 • 4 Discourse Blanks';
+    } else if (n >= 35) {
+      tier = 2;
+      targetSentences = 3;
+      targetBlanks = 3;
+      distractorCount = 2;
+      tierLabel = 'HSK 2–3 • 3 Blanks';
+    } else {
+      tier = 1;
+      targetSentences = n >= 20 ? 3 : 2;
+      targetBlanks = 2;
+      distractorCount = n >= 16 ? 2 : 1;
+      tierLabel = 'HSK 1–2 • 2 Blanks';
+    }
+
+    const candidateSentences = [];
+    const seenSentenceHanzi = new Set();
+
+    const pushCandidate = (rawSent, srcType) => {
+      const h = String(rawSent?.hanzi || '').trim();
+      if (!h || seenSentenceHanzi.has(h)) return;
+      if (!isCustom && !isSentenceStrictlyStudied(h, studiedCharSet)) return;
+      const tokens = tokenizeSentenceForCloze(rawSent, poolMap, maxWordLen);
+      const blankableCount = tokens.filter((t) => !t.isPunct && (isCustom ? true : t.isStudied)).length;
+      if (blankableCount === 0) return;
+      seenSentenceHanzi.add(h);
+      candidateSentences.push({
+        hanzi: h,
+        pinyin: String(rawSent?.pinyin || '').trim(),
+        english: String(rawSent?.english || rawSent?.meaning || '').trim(),
+        speaker: String(rawSent?.speaker || '').trim(),
+        tokens,
+        sourceType: srcType,
+        hasDiscourse: tokens.some((t) => t.isStudied && PARAGRAPH_CLOZE_DISCOURSE_SET.has(t.hanzi))
+      });
+    };
+
+    if (isCustom) {
+      customSentences.slice(0, 4).forEach((line) => pushCandidate(line, 'custom_dialogue'));
+    } else {
+      // 1. Mine strictly i+0 natural corpus sentences
+      try {
+        const mined = mineCorpusSentences(pool, { mode: 'i0_only', limit: 14 });
+        for (let i = 0; i < mined.length; i++) {
+          pushCandidate(mined[i], 'corpus');
+        }
+      } catch (err) {
+        console.warn('[GrammarEngine] ParagraphCloze corpus mining skipped:', err);
+      }
+
+      // 2. For Tier 3 (80+ words), proactively generate HSK 2-4+ discourse schemas first
+      if (tier >= 2) {
+        const discourseSchemas = shuffleCopy(PARAGRAPH_CLOZE_DISCOURSE_SCHEMA_IDS);
+        for (let i = 0; i < discourseSchemas.length && candidateSentences.length < 14; i++) {
+          const schema = SCHEMA_BY_ID.get(discourseSchemas[i]);
+          if (!schema || !checkRequiredParticlesUnlocked(schema, poolMap)) continue;
+          const slots = findSlotAssignment(schema, pool, poolMap);
+          if (!slots) continue;
+          const realized = finalizeGeneratedSentence(schema, slots, poolMap);
+          if (realized) pushCandidate(realized, 'procedural');
+        }
+      }
+
+      // 3. Supplement with diverse schema-generated sentences from the studied pool
+      const shuffledPool = weightedShuffleWords(pool);
+      const usedSchemas = [];
+      for (let i = 0; i < shuffledPool.length && candidateSentences.length < 12; i++) {
+        const sent = generateSentenceForWord(shuffledPool[i], pool, {
+          excludeSchemaIds: usedSchemas
+        });
+        if (sent) {
+          usedSchemas.push(sent.schemaId);
+          pushCandidate(sent, 'procedural');
+        }
+      }
+
+      // 4. Second pass allowing schema reuse (ensures small 12-18 word pools still get 2-3 sentences)
+      for (let i = 0; i < shuffledPool.length && candidateSentences.length < Math.max(targetSentences + 2, 5); i++) {
+        const sent = generateSentenceForWord(shuffledPool[i], pool);
+        if (sent) pushCandidate(sent, 'procedural');
+      }
+    }
+
+    if (candidateSentences.length < 2) {
+      return null;
+    }
+
+    // Order candidates: for Tier 3 prefer sentences containing studied discourse connectors
+    const orderedCandidates = isCustom
+      ? candidateSentences
+      : tier === 3
+        ? [
+            ...shuffleCopy(candidateSentences.filter((s) => s.hasDiscourse)),
+            ...shuffleCopy(candidateSentences.filter((s) => !s.hasDiscourse))
+          ]
+        : shuffleCopy(candidateSentences);
+
+    // Pick initial passage sentences (2-4)
+    const selectedSentences = orderedCandidates.slice(0, Math.min(targetSentences, orderedCandidates.length));
+
+    // Helper to pick unique blanks from a sentence list
+    const pickBlanksForSentences = (sentList, desiredCount) => {
+      const blanks = [];
+      const usedAnswers = new Set();
+      const blanksPerSentence = new Map();
+
+      const buildPoolOfSlots = (allowSecondPerSentence) => {
+        const slots = [];
+        sentList.forEach((sent, sIdx) => {
+          const currentForSent = blanksPerSentence.get(sIdx) || 0;
+          if (!allowSecondPerSentence && currentForSent >= 1) return;
+          if (allowSecondPerSentence && currentForSent >= 2) return;
+
+          sent.tokens.forEach((tok, tIdx) => {
+            if (tok.isPunct) return;
+            if (!isCustom && (!tok.isStudied || !poolMap.has(tok.hanzi))) return;
+            if (isCustom && !tok.isStudied && pool.length > 0 && !CLOZE_CJK_CHAR_RE.test(tok.hanzi)) return;
+            if (usedAnswers.has(tok.hanzi)) return;
+            // Avoid adjacent blanks in the same sentence
+            if (blanks.some((b) => b.sentenceIdx === sIdx && Math.abs(b.tokenIdx - tIdx) <= 1)) return;
+
+            const studiedBonus = isCustom && tok.isStudied ? 30 : 0;
+            slots.push({
+              sentenceIdx: sIdx,
+              tokenIdx: tIdx,
+              answerHanzi: tok.hanzi,
+              posHint: tok.pos || 'word',
+              score: scoreBlankCandidate(tok, tier) + studiedBonus
+            });
+          });
+        });
+        slots.sort((a, b) => b.score - a.score);
+        return slots;
+      };
+
+      // Pass 1: 1 blank per sentence
+      while (blanks.length < desiredCount) {
+        const slots = buildPoolOfSlots(false);
+        if (slots.length === 0) break;
+        const pick = slots[0];
+        usedAnswers.add(pick.answerHanzi);
+        blanksPerSentence.set(pick.sentenceIdx, (blanksPerSentence.get(pick.sentenceIdx) || 0) + 1);
+        blanks.push(pick);
+      }
+
+      // Pass 2: allow up to 2 blanks in a sentence if we still need more blanks
+      while (blanks.length < desiredCount) {
+        const slots = buildPoolOfSlots(true);
+        if (slots.length === 0) break;
+        const pick = slots[0];
+        usedAnswers.add(pick.answerHanzi);
+        blanksPerSentence.set(pick.sentenceIdx, (blanksPerSentence.get(pick.sentenceIdx) || 0) + 1);
+        blanks.push(pick);
+      }
+
+      // Sort blanks in natural reading order
+      blanks.sort((a, b) =>
+        a.sentenceIdx !== b.sentenceIdx ? a.sentenceIdx - b.sentenceIdx : a.tokenIdx - b.tokenIdx
+      );
+
+      return blanks.map((b, idx) => ({
+        blankId: `blank_${idx + 1}`,
+        sentenceIdx: b.sentenceIdx,
+        tokenIdx: b.tokenIdx,
+        answerHanzi: b.answerHanzi,
+        posHint: b.posHint
+      }));
+    };
+
+    let chosenBlanks = pickBlanksForSentences(selectedSentences, targetBlanks);
+
+    // If not enough blanks yet and more candidate sentences exist, append up to 4 sentences
+    let extraIdx = selectedSentences.length;
+    while (chosenBlanks.length < targetBlanks && extraIdx < orderedCandidates.length && selectedSentences.length < 4) {
+      selectedSentences.push(orderedCandidates[extraIdx]);
+      extraIdx += 1;
+      chosenBlanks = pickBlanksForSentences(selectedSentences, targetBlanks);
+    }
+
+    const minBlanksRequired = tier === 3 && !isCustom ? 3 : 2;
+    if (chosenBlanks.length < minBlanksRequired) {
+      // Fallback: accept 2 blanks if at least 2 unique blanks exist on edge pools
+      if (chosenBlanks.length < 2) return null;
+    }
+
+    // Build Word Bank strictly from blank answers + studied distractors from `pool`
+    const answerSet = new Set(chosenBlanks.map((b) => b.answerHanzi));
+    const blankPosHints = new Set(chosenBlanks.map((b) => b.posHint));
+
+    const distractorCandidates = pool.filter((w) => !answerSet.has(w.hanzi));
+    const matchedPosDistractors = shuffleCopy(
+      distractorCandidates.filter((w) => {
+        const hint = getPosHintLabel(w, w.hanzi);
+        return (
+          blankPosHints.has(hint) ||
+          (tier === 3 && PARAGRAPH_CLOZE_DISCOURSE_SET.has(w.hanzi))
+        );
+      })
+    );
+    const otherDistractors = shuffleCopy(
+      distractorCandidates.filter((w) => !matchedPosDistractors.some((m) => m.hanzi === w.hanzi))
+    );
+    const chosenDistractors = [...matchedPosDistractors, ...otherDistractors].slice(0, distractorCount);
+
+    const rawWordBank = [
+      ...chosenBlanks.map((b, idx) => ({
+        id: `wb_ans_${idx}_${b.answerHanzi}`,
+        hanzi: b.answerHanzi
+      })),
+      ...chosenDistractors.map((d, idx) => ({
+        id: `wb_dist_${idx}_${d.hanzi}`,
+        hanzi: d.hanzi
+      }))
+    ];
+
+    const finalSourceTypes = new Set(selectedSentences.map((s) => s.sourceType));
+    const sourceType = isCustom
+      ? 'custom_dialogue'
+      : finalSourceTypes.size > 1
+        ? 'hybrid'
+        : Array.from(finalSourceTypes)[0] || 'procedural';
+
+    return {
+      id: `pcloze_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      title:
+        options?.title ||
+        (isCustom
+          ? 'Lesson Dialogue Cloze • 短文填空'
+          : tier === 3
+            ? 'Discourse Paragraph Cloze • 短文填空'
+            : 'Paragraph Cloze • 短文填空'),
+      tierLabel,
+      sentences: selectedSentences.map((s) => ({
+        hanzi: s.hanzi,
+        pinyin: s.pinyin,
+        english: s.english,
+        speaker: s.speaker,
+        tokens: s.tokens.map((t) => ({
+          hanzi: t.hanzi,
+          isPunct: Boolean(t.isPunct),
+          pos: t.pos || ''
+        }))
+      })),
+      blanks: chosenBlanks,
+      wordBank: shuffleCopy(rawWordBank),
+      sourceType
+    };
+  } catch (err) {
+    console.warn('[GrammarEngine] generateParagraphClozeItem failed:', err);
+    return null;
+  }
+}
+

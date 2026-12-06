@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hanzi-app-cache-v8';
+const CACHE_NAME = 'hanzi-app-cache-v9';
 
 const CORE_ASSETS = [
   '/',
@@ -74,7 +74,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Offline linguistic datasets (/data/*.json, jsDelivr gh/*/hanziapp-data*/*.json, and *.github.io/hanziapp-data/*.json)
+  // Offline linguistic datasets (/data/*.json, jsDelivr gh/*/hanziapp-data*/*.json, raw.githubusercontent.com/*/hanziapp-data*/*.json, and *.github.io/hanziapp-data/*.json)
   const isLocalDataJson =
     url.origin === self.location.origin &&
     url.pathname.startsWith('/data/') &&
@@ -82,12 +82,18 @@ self.addEventListener('fetch', (event) => {
   const isJsDelivrDataRepoJson =
     url.hostname === 'cdn.jsdelivr.net' &&
     /\/gh\/[^/]+\/hanziapp-data[^/]*\/.*\.json$/i.test(url.pathname);
+  const isRawGithubDataRepoJson =
+    url.hostname === 'raw.githubusercontent.com' &&
+    /\/[^/]+\/hanziapp-data[^/]*\/.*\.json$/i.test(url.pathname);
   const isGithubPagesDataRepoJson =
     url.hostname.endsWith('.github.io') &&
     /\/hanziapp-data[^/]*\/.*\.json$/i.test(url.pathname);
 
   const isStaticLinguisticData =
-    isLocalDataJson || isJsDelivrDataRepoJson || isGithubPagesDataRepoJson;
+    isLocalDataJson ||
+    isJsDelivrDataRepoJson ||
+    isRawGithubDataRepoJson ||
+    isGithubPagesDataRepoJson;
 
   if (isStaticLinguisticData) {
     const cleanCacheKey = `${url.origin}${url.pathname}`;

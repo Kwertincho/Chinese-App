@@ -24,6 +24,7 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { soundFX, speakMandarinGlobal } from '../audio/soundEngine.js';
+import { isMediaRecorderSupported } from '../audio/voiceRecorder.js';
 import {
   UNIT_1_WORDS,
   KNOWN_CHARACTER_INFO,
@@ -68,7 +69,8 @@ import {
   MandarinAudioControls,
   SessionGameTopHud,
   SessionTimerBadge,
-  InteractiveExampleText
+  InteractiveExampleText,
+  VoiceCompareBar
 } from './SharedHudAndAudio.jsx';
 import {
   TranslationExerciseCard,
@@ -80,6 +82,7 @@ import {
   ContextualWritingCard,
   GrammarLabCard,
   MicroReadingCard,
+  ParagraphClozeCard,
   adaptContextualWritingItem,
   normalizeGrammarLabItem,
   buildParticleContrastLabItem
@@ -89,9 +92,11 @@ import {
   generateSyntaxTransformItem,
   generateErrorSpotterItem,
   generateSeparableVerbLabItem,
-  generateMicroReadingPassage
+  generateMicroReadingPassage,
+  generateParagraphClozeItem
 } from '../engine/grammarEngine.js';
 import { mineCorpusSentences } from '../engine/corpusMiner.js';
+import { getLessonDialogues } from '../engine/linguisticDataLoader.js';
 
 export function ClozeExerciseCard({
   word,
@@ -2088,7 +2093,8 @@ export function AdaptiveMixedSessionModal({
     currentModality === 'error_spotter' ||
     currentModality === 'contextual_writing' ||
     currentModality === 'grammar_lab' ||
-    currentModality === 'micro_reading';
+    currentModality === 'micro_reading' ||
+    currentModality === 'paragraph_cloze';
 
   const activeGenerativeItem = useMemo(() => {
     const item = currentItemRef.current;
@@ -2101,7 +2107,8 @@ export function AdaptiveMixedSessionModal({
       modality === 'error_spotter' ||
       modality === 'contextual_writing' ||
       modality === 'grammar_lab' ||
-      modality === 'micro_reading';
+      modality === 'micro_reading' ||
+      modality === 'paragraph_cloze';
     if (!isGen) return null;
     if (item?.generativeItem) {
       if (modality === 'contextual_writing') {
@@ -2156,6 +2163,9 @@ export function AdaptiveMixedSessionModal({
       }
       if (modality === 'micro_reading') {
         return generateMicroReadingPassage(pool);
+      }
+      if (modality === 'paragraph_cloze') {
+        return generateParagraphClozeItem(pool);
       }
       return null;
     } catch (err) {
@@ -2218,12 +2228,14 @@ export function AdaptiveMixedSessionModal({
     currentModality === 'dictation' ? 'listening' : currentModality;
 
   const effectiveModality =
-    (isGenerativeModality && !activeGenerativeItem) ||
-    (normalizedCurrentModality === 'writing' && currentWordChars.length === 0) ||
-    (normalizedCurrentModality === 'sentence_builder' && !sentencePuzzle) ||
-    (normalizedCurrentModality === 'classifier_drill' && !activeClassifierItem) ||
-    (normalizedCurrentModality === 'dialogue_qa' && !activeDialoguePair) ||
-    (normalizedCurrentModality === 'confusable_chars' && !activeConfusableItem)
+    normalizedCurrentModality === 'paragraph_cloze' && !activeGenerativeItem
+      ? 'cloze'
+      : (isGenerativeModality && !activeGenerativeItem) ||
+        (normalizedCurrentModality === 'writing' && currentWordChars.length === 0) ||
+        (normalizedCurrentModality === 'sentence_builder' && !sentencePuzzle) ||
+        (normalizedCurrentModality === 'classifier_drill' && !activeClassifierItem) ||
+        (normalizedCurrentModality === 'dialogue_qa' && !activeDialoguePair) ||
+        (normalizedCurrentModality === 'confusable_chars' && !activeConfusableItem)
       ? 'meaning_mc'
       : normalizedCurrentModality;
 
@@ -3109,10 +3121,12 @@ export function AdaptiveMixedSessionModal({
         item?.hanzi ||
         currentWord?.hanzi ||
         '';
-      const correctDelayMs = effectiveModality === 'micro_reading' ? 2600 : 1700;
-      const wrongDelayMs = effectiveModality === 'micro_reading' ? 3200 : 2400;
+      const isPassageModality =
+        effectiveModality === 'micro_reading' || effectiveModality === 'paragraph_cloze';
+      const correctDelayMs = isPassageModality ? 2600 : 1700;
+      const wrongDelayMs = isPassageModality ? 3200 : 2400;
       const shouldPauseForReading =
-        effectiveModality === 'micro_reading' ||
+        isPassageModality ||
         (!isCorrect &&
           (effectiveModality === 'translation_prod' ||
             effectiveModality === 'open_cloze' ||
@@ -4104,6 +4118,31 @@ export function AdaptiveMixedSessionModal({
               </button>
             )}
 
+            <VoiceCompareBar
+              itemKey={`mixed_speak_${stepIndex}_${currentWord.id || currentWord.hanzi}`}
+              targetText={currentWord.hanzi}
+              speakMandarin={speakMandarin}
+              playRate={isSlowMode ? 0.65 : 1.0}
+              onBeforeRecord={() => {
+                if (recognitionRef.current) {
+                  try {
+                    recognitionRef.current.abort();
+                  } catch {
+                    // Ignore abort errors
+                  }
+                  recognitionRef.current = null;
+                  setIsRecording(false);
+                }
+                if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+                  try {
+                    window.speechSynthesis.cancel();
+                  } catch {
+                    // Ignore cancel errors
+                  }
+                }
+              }}
+            />
+
             {similarityData && (
               <div
                 className={`rounded-xl p-3 text-xs space-y-1 border ${
@@ -4707,6 +4746,28 @@ export function AdaptiveMixedSessionModal({
                 ? courseWords
                 : lessonWordPool
             }
+            isCompleted={stepCompleted}
+            cardAnim={cardAnim}
+            isSlowMode={isSlowMode}
+            onSetSlowMode={onSetSlowMode}
+            speakMandarin={speakMandarin}
+            speakingState={speakingState}
+            onResult={handleGenerativeCardResult}
+            onInspectOpenChange={setIsInspectingExample}
+          />
+        )}
+
+        {/* MODALITY 16: PARAGRAPH CLOZE (短文填空 — SCALED i+0 DISCOURSE CLOZE) */}
+        {effectiveModality === 'paragraph_cloze' && activeGenerativeItem && (
+          <ParagraphClozeCard
+            item={activeGenerativeItem}
+            masteryMap={progress?.mastery}
+            courseWords={
+              Array.isArray(courseWords) && courseWords.length > 0
+                ? courseWords
+                : lessonWordPool
+            }
+            showTraditional={Boolean(progress?.showTraditional)}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
             isSlowMode={isSlowMode}
@@ -6525,6 +6586,7 @@ function formatPairBadge(pairKey) {
 export function TonePairDrillModal({
   words = UNIT_1_WORDS,
   tonePairStats = {},
+  initialPairFilter = null,
   isSlowMode = false,
   onSetSlowMode,
   speakMandarin,
@@ -6537,7 +6599,7 @@ export function TonePairDrillModal({
 }) {
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const [viewMode, setViewMode] = useState('drill'); // 'drill' | 'matrix'
-  const [focusedPairKey, setFocusedPairKey] = useState(null);
+  const [focusedPairKey, setFocusedPairKey] = useState(initialPairFilter || null);
   const [sessionSeed, setSessionSeed] = useState(0);
 
   const tonePairStatsRef = useRef(tonePairStats);
@@ -7232,8 +7294,12 @@ export function LessonDialogueReaderModal({
   const [showEnglish, setShowEnglish] = useState(false);
   const [isPlayingAll, setIsPlayingAll] = useState(false);
   const [playingLineIdx, setPlayingLineIdx] = useState(-1);
+  const [practiceLineIdx, setPracticeLineIdx] = useState(null);
   const [isQuizOpen, setIsQuizOpen] = useState(false);
   const [quizAnswers, setQuizAnswers] = useState({});
+  const [isClozeMode, setIsClozeMode] = useState(false);
+  const [clozeSeed, setClozeSeed] = useState(0);
+  const canRecordVoice = isMediaRecorderSupported();
 
   const playRunIdRef = useRef(0);
   const playTimerRef = useRef(null);
@@ -7261,9 +7327,18 @@ export function LessonDialogueReaderModal({
     };
   }, [stopSequentialPlayback]);
 
-  // Resolve textbook dialogues OR automatically construct Lesson Context Sentences (zero empty states)
+  // Resolve dialogues in priority order:
+  // 1. Standalone `hsk_dialogues.json` via `getLessonDialogues(lesson?.id)`
+  // 2. Embedded `lesson?.dialogues` (backward compatibility)
+  // 3. Automatic Lesson Context Sentences from `corpus_hsk.json` + word examples
   const resolvedData = useMemo(() => {
-    const rawDialogues = Array.isArray(lesson?.dialogues) ? lesson.dialogues : [];
+    const standaloneDialogues = getLessonDialogues(lesson?.id);
+    const rawDialogues =
+      Array.isArray(standaloneDialogues) && standaloneDialogues.length > 0
+        ? standaloneDialogues
+        : Array.isArray(lesson?.dialogues)
+        ? lesson.dialogues
+        : [];
     if (rawDialogues.length > 0) {
       const normalizedDialogues = rawDialogues
         .map((dlg, dIdx) => {
@@ -7271,9 +7346,15 @@ export function LessonDialogueReaderModal({
             ? dlg.lines
             : Array.isArray(dlg?.turns)
             ? dlg.turns
+            : Array.isArray(dlg?.paragraphs)
+            ? dlg.paragraphs
             : Array.isArray(dlg?.sentences)
             ? dlg.sentences
             : [];
+          const textType =
+            dlg?.type === 'essay' || (Array.isArray(dlg?.paragraphs) && dlg.paragraphs.length > 0)
+              ? 'essay'
+              : 'dialogue';
           const lines = rawLines
             .map((ln, lIdx) => {
               if (typeof ln === 'string') {
@@ -7283,7 +7364,7 @@ export function LessonDialogueReaderModal({
               if (!hanzi) return null;
               return {
                 id: `dlg_${dIdx}_ln_${lIdx}`,
-                speaker: String(ln?.speaker || ln?.role || ln?.name || '').trim(),
+                speaker: textType === 'essay' ? '' : String(ln?.speaker || ln?.role || ln?.name || '').trim(),
                 hanzi,
                 pinyin: String(ln?.pinyin || '').trim(),
                 english: String(ln?.english || ln?.translation || ln?.en || '').trim()
@@ -7319,6 +7400,7 @@ export function LessonDialogueReaderModal({
 
           return {
             id: `dlg_${dIdx}`,
+            type: textType,
             title: String(dlg?.title || dlg?.name || `Text ${dIdx + 1}`).trim(),
             subtitle: String(dlg?.setting || dlg?.context || dlg?.subtitle || '').trim(),
             lines,
@@ -7328,8 +7410,9 @@ export function LessonDialogueReaderModal({
         .filter((d) => d.lines.length > 0);
 
       if (normalizedDialogues.length > 0) {
+        const hasEssay = normalizedDialogues.some((d) => d.type === 'essay');
         return {
-          modeLabel: 'Textbook Dialogue',
+          modeLabel: hasEssay ? 'Textbook Reading' : 'Textbook Dialogue',
           dialogues: normalizedDialogues
         };
       }
@@ -7488,6 +7571,22 @@ export function LessonDialogueReaderModal({
   const dialogues = resolvedData.dialogues;
   const activeDialogue = dialogues[selectedDialogueIdx] || dialogues[0];
   const activeLines = activeDialogue?.lines || [];
+  const isEssayReading = activeDialogue?.type === 'essay';
+
+  const dialogueClozeItem = useMemo(() => {
+    if (!isClozeMode || activeLines.length < 2) return null;
+    const vocabPool =
+      Array.isArray(courseWords) && courseWords.length > 0
+        ? courseWords
+        : Array.isArray(lessonWords)
+        ? lessonWords
+        : [];
+    return generateParagraphClozeItem(vocabPool, {
+      customSentences: activeLines,
+      title: activeDialogue?.title ? `${activeDialogue.title} • 短文填空` : 'Lesson Cloze • 短文填空',
+      seed: clozeSeed
+    });
+  }, [isClozeMode, activeLines, courseWords, lessonWords, activeDialogue?.title, clozeSeed]);
 
   // Map distinct speakers to consistent color badges
   const speakerStyleMap = useMemo(() => {
@@ -7586,6 +7685,33 @@ export function LessonDialogueReaderModal({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {activeLines.length >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  stopSequentialPlayback();
+                  setIsClozeMode((prev) => !prev);
+                }}
+                className={`px-2.5 py-1.5 rounded-xl border text-[10px] font-extrabold transition-colors flex items-center gap-1 ${
+                  isClozeMode
+                    ? 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200'
+                    : 'bg-cyan-500/20 hover:bg-cyan-500/30 border-cyan-400/60 text-cyan-200'
+                }`}
+              >
+                {isClozeMode ? (
+                  <>
+                    <ArrowLeft className="w-3 h-3" />
+                    <span>Reading</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3 h-3" />
+                    <span>Practice Cloze</span>
+                  </>
+                )}
+              </button>
+            )}
             <SessionTimerBadge seconds={elapsedSeconds} />
             <button
               type="button"
@@ -7611,6 +7737,8 @@ export function LessonDialogueReaderModal({
                     soundFX.playPop();
                     stopSequentialPlayback();
                     setSelectedDialogueIdx(dIdx);
+                    setPracticeLineIdx(null);
+                    setIsClozeMode(false);
                     setQuizAnswers({});
                   }}
                   className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold shrink-0 transition-colors ${
@@ -7626,6 +7754,51 @@ export function LessonDialogueReaderModal({
           </div>
         )}
 
+        {/* INLINE PARAGRAPH CLOZE PRACTICE MODE */}
+        {isClozeMode ? (
+          <div className="pt-3 space-y-3 flex-1">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsClozeMode(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-extrabold text-slate-200"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>← Back to Reading</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setClozeSeed((s) => s + 1);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-xs font-extrabold text-cyan-200"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>New Blanks</span>
+              </button>
+            </div>
+            <ParagraphClozeCard
+              key={`dlg_cloze_${selectedDialogueIdx}_${clozeSeed}`}
+              item={dialogueClozeItem}
+              masteryMap={masteryMap}
+              courseWords={courseWords.length > 0 ? courseWords : lessonWords}
+              showTraditional={showTraditional}
+              isSlowMode={isSlowMode}
+              onSetSlowMode={onSetSlowMode}
+              speakMandarin={speakMandarin}
+              speakingState={speakingState}
+              onResult={({ isCorrect }) => {
+                if (isCorrect) soundFX.playCorrect(1);
+                else soundFX.playMistake();
+              }}
+            />
+          </div>
+        ) : (
+        <>
         {/* INTERACTIVE READING CONTROLS BAR */}
         <div className="flex items-center justify-between gap-1.5 py-3 flex-wrap">
           <div className="flex items-center gap-1.5">
@@ -7704,7 +7877,7 @@ export function LessonDialogueReaderModal({
           <p className="font-clarity text-xs text-slate-400 pb-2.5">{activeDialogue.subtitle}</p>
         )}
 
-        {/* DIALOGUE / CONTEXT LINES */}
+        {/* DIALOGUE / ESSAY / CONTEXT LINES */}
         <div className="space-y-2.5 flex-1">
           {activeLines.map((line, idx) => {
             const isHighlighted =
@@ -7721,7 +7894,7 @@ export function LessonDialogueReaderModal({
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0 flex-1 space-y-1">
-                    {line.speaker && (
+                    {!isEssayReading && line.speaker && (
                       <span
                         className={`inline-block text-[10px] font-black px-2 py-0.5 rounded-md border ${
                           speakerStyleMap[line.speaker] || SPEAKER_BADGE_STYLES[0]
@@ -7741,18 +7914,40 @@ export function LessonDialogueReaderModal({
                     />
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => handleSpeakSingleLine(line.hanzi)}
-                    aria-label="Play line audio"
-                    className={`p-2 rounded-xl border shrink-0 transition-colors ${
-                      isHighlighted
-                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
-                        : 'bg-slate-900 hover:bg-slate-700 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    <Volume2 className="w-4 h-4" />
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {canRecordVoice && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.playPop();
+                          stopSequentialPlayback();
+                          setPracticeLineIdx((prev) => (prev === idx ? null : idx));
+                        }}
+                        aria-label="Practice and record this line"
+                        aria-pressed={practiceLineIdx === idx}
+                        className={`p-2 rounded-xl border shrink-0 transition-colors ${
+                          practiceLineIdx === idx
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                            : 'bg-slate-900 hover:bg-slate-700 border-slate-700 text-slate-400 hover:text-amber-300'
+                        }`}
+                      >
+                        <Mic className="w-4 h-4" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleSpeakSingleLine(line.hanzi)}
+                      aria-label="Play line audio"
+                      className={`p-2 rounded-xl border shrink-0 transition-colors ${
+                        isHighlighted
+                          ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                          : 'bg-slate-900 hover:bg-slate-700 border-slate-700 text-slate-300'
+                      }`}
+                    >
+                      <Volume2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {showPinyin && line.pinyin && (
@@ -7765,6 +7960,17 @@ export function LessonDialogueReaderModal({
                   <p className="font-clarity text-xs text-slate-300 leading-snug">
                     {line.english}
                   </p>
+                )}
+
+                {canRecordVoice && practiceLineIdx === idx && (
+                  <VoiceCompareBar
+                    compact
+                    itemKey={`dlg_${selectedDialogueIdx}_${line.id || idx}`}
+                    targetText={line.hanzi}
+                    speakMandarin={speakMandarin}
+                    playRate={isSlowMode ? 0.65 : 1.0}
+                    onBeforeRecord={stopSequentialPlayback}
+                  />
                 )}
               </div>
             );
@@ -7844,6 +8050,8 @@ export function LessonDialogueReaderModal({
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

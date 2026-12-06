@@ -16,7 +16,8 @@ import {
 import {
   soundFX,
   resolveMandarinVoice,
-  getGlobalPreferredVoiceURI
+  getGlobalPreferredVoiceURI,
+  speakMandarinGlobal
 } from '../audio/soundEngine.js';
 import {
   normalizeWordEntry,
@@ -25,6 +26,7 @@ import {
   isWordDiscovered,
   getWordMasteryLevel
 } from '../utils/mandarinHelpers.js';
+import { VoiceCompareBar } from './SharedHudAndAudio.jsx';
 
 const DECK_FILTERS = [
   { id: 'core', label: 'Core Priority' },
@@ -994,6 +996,33 @@ export function ShadowingAudioModal({
             <span className="font-clarity text-[11px] font-black uppercase">Next</span>
           </button>
         </div>
+
+        {/* Offline Record & A/B Compare Bar (pauses hands-free loop on record) */}
+        {currentCard && (
+          <VoiceCompareBar
+            itemKey={`shadow_${deckFilter}_${currentIndex}_${currentCard.hanzi}_${includeExample ? 'ex' : 'w'}`}
+            targetText={
+              includeExample && cleanExample
+                ? `${currentCard.hanzi}。${cleanExample}`
+                : currentCard.hanzi
+            }
+            speakMandarin={(txt, rate) =>
+              speakMandarinGlobal(txt, rate, {
+                preferredVoiceURI: selectedVoiceURI || getGlobalPreferredVoiceURI()
+              })
+            }
+            playRate={
+              typeof speechRate === 'number' && !Number.isNaN(speechRate) && speechRate > 0
+                ? speechRate
+                : 1.0
+            }
+            onBeforeRecord={() => {
+              clearTimersAndSpeech();
+              setIsPlaying(false);
+              setActivePhase('idle');
+            }}
+          />
+        )}
       </div>
     </div>
   );

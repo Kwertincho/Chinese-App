@@ -865,6 +865,30 @@ const PARTICLE_CONTRAST_INFO = {
     ruleTitle: 'Distance Preposition (离)',
     ruleExplanation: 'Use Place A + 离 + Place B + 很 + 远/近 to express spatial distance between two places.',
     distractors: ['在', '从', '到', '比']
+  },
+  才: {
+    pinyin: 'cái',
+    ruleTitle: 'Necessary Condition / Late Arrival (才)',
+    ruleExplanation: 'Use 才 (often paired with 只有) to mark a strict prerequisite ("only then") or an action happening later/slower than expected.',
+    distractors: ['就', '再', '还']
+  },
+  就: {
+    pinyin: 'jiù',
+    ruleTitle: 'Sufficient Condition / Early Arrival (就)',
+    ruleExplanation: 'Use 就 (often paired with 只要 or 既然) to mark an immediate result ("then right away") or an action happening sooner than expected.',
+    distractors: ['才', '再', '都']
+  },
+  既: {
+    pinyin: 'jì',
+    ruleTitle: 'Parallel Quality Correlative (既…又…)',
+    ruleExplanation: 'Pair 既 with 又 (既 A 又 B) to highlight two simultaneous positive or negative qualities ("both ... and ...").',
+    distractors: ['又', '也', '和']
+  },
+  尽管: {
+    pinyin: 'jǐnguǎn',
+    ruleTitle: 'Strong Concession Connector (尽管…但是…)',
+    ruleExplanation: 'Use 尽管 ("even though / despite the fact that") paired with 但是 to introduce a conceded fact that contrasts with the main result.',
+    distractors: ['因为', '既然', '只要']
   }
 };
 
@@ -1709,3 +1733,396 @@ export function MicroReadingCard({
     </div>
   );
 }
+
+// ============================================================================
+// 5. PARAGRAPH CLOZE CARD (短文填空 — GRADUALLY SCALED i+0 DISCOURSE CLOZE)
+// Strict anti-spoiler before submit: NO Pinyin, NO English, NO audio until graded.
+// ============================================================================
+
+const CIRCLED_BLANK_NUMBERS = ['①', '②', '③', '④', '⑤', '⑥'];
+
+export function ParagraphClozeCard({
+  item,
+  masteryMap = {},
+  courseWords = [],
+  showTraditional = false,
+  isSlowMode = false,
+  onSetSlowMode,
+  speakMandarin,
+  speakingState,
+  onResult,
+  isCompleted = false,
+  cardAnim = '',
+  onInspectOpenChange
+}) {
+  const sentences = useMemo(
+    () => (Array.isArray(item?.sentences) ? item.sentences : []),
+    [item]
+  );
+  const blanks = useMemo(
+    () => (Array.isArray(item?.blanks) ? item.blanks : []),
+    [item]
+  );
+  const wordBank = useMemo(
+    () => (Array.isArray(item?.wordBank) ? item.wordBank : []),
+    [item]
+  );
+
+  const [placements, setPlacements] = useState({});
+  const [activeBlankId, setActiveBlankId] = useState(() => blanks[0]?.blankId || '');
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    setPlacements({});
+    setActiveBlankId(blanks[0]?.blankId || '');
+    setSubmitted(false);
+  }, [item?.id, blanks]);
+
+  const blankByCoord = useMemo(() => {
+    const map = new Map();
+    blanks.forEach((b, idx) => {
+      map.set(`${b.sentenceIdx}:${b.tokenIdx}`, { blank: b, index: idx });
+    });
+    return map;
+  }, [blanks]);
+
+  const usedTileIds = useMemo(() => {
+    const set = new Set();
+    Object.values(placements).forEach((tile) => {
+      if (tile?.id) set.add(tile.id);
+    });
+    return set;
+  }, [placements]);
+
+  if (!item || sentences.length < 2 || blanks.length < 2) {
+    return <EmptyPhase4Fallback label="Paragraph Cloze" />;
+  }
+
+  const isGraded = Boolean(submitted || isCompleted);
+  const allFilled = blanks.every((b) => Boolean(placements[b.blankId]));
+  const fullPassageHanzi = sentences.map((s) => s.hanzi).join('');
+
+  const correctCount = blanks.filter(
+    (b) => placements[b.blankId]?.hanzi === b.answerHanzi
+  ).length;
+  const allBlanksCorrect = isGraded && correctCount === blanks.length;
+
+  const handleSelectBankTile = (tile) => {
+    if (isGraded || !tile || usedTileIds.has(tile.id)) return;
+    soundFX?.playPop?.();
+
+    const targetBlankId =
+      activeBlankId && blanks.some((b) => b.blankId === activeBlankId)
+        ? activeBlankId
+        : blanks.find((b) => !placements[b.blankId])?.blankId;
+
+    if (!targetBlankId) return;
+
+    const nextPlacements = {
+      ...placements,
+      [targetBlankId]: tile
+    };
+    setPlacements(nextPlacements);
+
+    // Auto-advance focus to next empty blank
+    const currentIdx = blanks.findIndex((b) => b.blankId === targetBlankId);
+    let nextEmpty = null;
+    for (let offset = 1; offset <= blanks.length; offset++) {
+      const cand = blanks[(currentIdx + offset) % blanks.length];
+      if (!nextPlacements[cand.blankId]) {
+        nextEmpty = cand.blankId;
+        break;
+      }
+    }
+    setActiveBlankId(nextEmpty || '');
+  };
+
+  const handleBlankTap = (blank) => {
+    if (isGraded || !blank) return;
+    soundFX?.playPop?.();
+
+    if (placements[blank.blankId]) {
+      const nextPlacements = { ...placements };
+      delete nextPlacements[blank.blankId];
+      setPlacements(nextPlacements);
+      setActiveBlankId(blank.blankId);
+    } else {
+      setActiveBlankId(blank.blankId);
+    }
+  };
+
+  const handleResetBlanks = () => {
+    if (isGraded) return;
+    soundFX?.playPop?.();
+    setPlacements({});
+    setActiveBlankId(blanks[0]?.blankId || '');
+  };
+
+  const handleCheckPassage = () => {
+    if (isGraded || !allFilled) return;
+    setSubmitted(true);
+    const numCorrect = blanks.filter(
+      (b) => placements[b.blankId]?.hanzi === b.answerHanzi
+    ).length;
+    const isCorrect = numCorrect === blanks.length;
+    if (typeof onResult === 'function') {
+      onResult({
+        isCorrect,
+        correctCount: numCorrect,
+        totalBlanks: blanks.length,
+        item
+      });
+    }
+  };
+
+  return (
+    <div
+      className={`my-auto rounded-3xl bg-slate-800/90 border-2 p-4 space-y-3.5 shadow-xl transition-all ${getCardFrameClass(
+        cardAnim,
+        'border-cyan-500/50'
+      )}`}
+    >
+      {/* Header Row */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[2px] border bg-cyan-500/20 text-cyan-200 border-cyan-400/50 font-pixel-header text-[9px] uppercase">
+          <ScrollText className="w-3.5 h-3.5 shrink-0" />
+          <span>短文填空 • Paragraph Cloze</span>
+        </span>
+        {item.tierLabel ? (
+          <span className="px-2 py-1 rounded-[2px] bg-slate-900 border border-slate-700 text-amber-300 font-clarity text-[11px] font-bold">
+            {item.tierLabel}
+          </span>
+        ) : null}
+      </div>
+
+      {/* Anti-Spoiler Instruction */}
+      {!isGraded && (
+        <div className="flex items-center justify-between gap-2 px-1">
+          <p className="font-clarity text-xs font-semibold text-slate-300">
+            Tap a blank slot, then choose the missing Hanzi from the Word Bank.
+          </p>
+          {Object.keys(placements).length > 0 && (
+            <button
+              type="button"
+              onClick={handleResetBlanks}
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-slate-900 border border-slate-700 hover:border-amber-400 text-slate-300 hover:text-amber-300 font-pixel-header text-[8px] uppercase cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Clear</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Chinese Passage Box (Strict Anti-Spoiler before submit) */}
+      <div className="rounded-2xl bg-slate-950/95 border-2 border-slate-800 p-4 space-y-2.5">
+        <div className="font-hanzi text-lg leading-loose text-slate-100">
+          {sentences.map((sent, sIdx) => (
+            <span key={`pc_sent_${sIdx}`} className="inline">
+              {sent.speaker ? (
+                <span className="font-clarity text-[11px] font-extrabold text-cyan-300 bg-cyan-500/15 border border-cyan-500/30 rounded-[2px] px-1.5 py-0.5 mr-1.5 align-middle">
+                  {sent.speaker}:
+                </span>
+              ) : null}
+              {(sent.tokens || []).map((tok, tIdx) => {
+                const match = blankByCoord.get(`${sIdx}:${tIdx}`);
+                if (!match) {
+                  return (
+                    <span key={`pc_tok_${sIdx}_${tIdx}`} className="font-hanzi">
+                      {tok.hanzi}
+                    </span>
+                  );
+                }
+
+                const { blank, index } = match;
+                const badgeNum = CIRCLED_BLANK_NUMBERS[index] || `${index + 1}`;
+                const placedTile = placements[blank.blankId] || null;
+                const isActive = !isGraded && activeBlankId === blank.blankId;
+                const isBlankRight = isGraded && placedTile?.hanzi === blank.answerHanzi;
+
+                let slotClass =
+                  'bg-slate-900 border-slate-600 text-slate-300 hover:border-amber-400';
+                if (isGraded) {
+                  slotClass = isBlankRight
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-rose-500/20 border-rose-400 text-rose-200';
+                } else if (isActive) {
+                  slotClass =
+                    'bg-amber-500/20 border-amber-400 text-amber-200 ring-2 ring-amber-400/40';
+                } else if (placedTile) {
+                  slotClass = 'bg-cyan-500/20 border-cyan-400 text-cyan-100';
+                }
+
+                return (
+                  <span
+                    key={`pc_blank_${blank.blankId}`}
+                    className="inline-flex items-center gap-1 mx-1 align-baseline"
+                  >
+                    <button
+                      type="button"
+                      disabled={isGraded}
+                      onClick={() => handleBlankTap(blank)}
+                      className={`inline-flex items-center justify-center gap-1 min-w-[3.1rem] px-2 py-0.5 rounded-[4px] border-2 font-hanzi text-base font-black transition-all ${slotClass} ${
+                        isGraded ? 'cursor-default' : 'cursor-pointer active:scale-95'
+                      }`}
+                    >
+                      <span className="font-clarity text-[11px] font-bold opacity-80">
+                        {badgeNum}
+                      </span>
+                      <span>{placedTile ? placedTile.hanzi : '___'}</span>
+                    </button>
+                    {isGraded && !isBlankRight && (
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded-[4px] bg-emerald-500/25 border border-emerald-400/70 text-emerald-200 font-hanzi text-sm font-black">
+                        → {blank.answerHanzi}
+                      </span>
+                    )}
+                  </span>
+                );
+              })}
+              {sent.speaker && sIdx < sentences.length - 1 ? <br /> : ' '}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* Hanzi-Only Word Bank (Pre-Submit) */}
+      {!isGraded && (
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <span className="font-pixel-header text-[9px] uppercase text-slate-400">
+              Word Bank ({wordBank.length} Tiles)
+            </span>
+            <span className="font-clarity text-xs font-bold text-cyan-300">
+              {Object.keys(placements).length}/{blanks.length} Filled
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            {wordBank.map((tile) => {
+              const isUsed = usedTileIds.has(tile.id);
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  disabled={isUsed}
+                  onClick={() => handleSelectBankTile(tile)}
+                  className={`px-3.5 py-2 rounded-xl border-2 font-hanzi text-lg font-black transition-all ${
+                    isUsed
+                      ? 'bg-slate-900/40 border-slate-800 text-slate-600 line-through opacity-45 cursor-not-allowed'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-600 hover:border-cyan-400 text-white cursor-pointer active:scale-95 shadow-sm'
+                  }`}
+                >
+                  {tile.hanzi}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            disabled={!allFilled}
+            onClick={handleCheckPassage}
+            className={`w-full py-3 rounded-xl border-2 font-pixel-header text-[10px] uppercase tracking-wide transition-all ${
+              allFilled
+                ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400 text-white cursor-pointer shadow-lg active:scale-[0.99]'
+                : 'bg-slate-900/70 border-slate-700 text-slate-500 cursor-not-allowed'
+            }`}
+          >
+            {allFilled
+              ? 'Check Passage'
+              : `Fill ${blanks.length - Object.keys(placements).length} More Blank${
+                  blanks.length - Object.keys(placements).length === 1 ? '' : 's'
+                }`}
+          </button>
+        </div>
+      )}
+
+      {/* Post-Answer Grading Banner, Audio & Per-Sentence Pinyin / English Breakdown */}
+      {isGraded && (
+        <div className="space-y-3 pt-1">
+          <div
+            className={`rounded-2xl border-2 p-3 flex items-center justify-between gap-2 ${
+              allBlanksCorrect
+                ? 'bg-emerald-950/60 border-emerald-500/70 text-emerald-100'
+                : 'bg-rose-950/60 border-rose-500/70 text-rose-100'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {allBlanksCorrect ? (
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+              ) : (
+                <XCircle className="w-5 h-5 text-rose-400 shrink-0" />
+              )}
+              <span className="font-pixel-header text-[10px] uppercase truncate">
+                {allBlanksCorrect ? 'Passage Complete' : 'Review Corrections'}
+              </span>
+            </div>
+            <span className="font-clarity text-xs font-extrabold text-amber-300 shrink-0">
+              {correctCount}/{blanks.length} Correct
+            </span>
+          </div>
+
+          {typeof speakMandarin === 'function' && fullPassageHanzi && (
+            <div className="flex items-center justify-between gap-2 rounded-2xl bg-slate-900/90 border border-slate-700/80 px-3 py-2">
+              <span className="font-clarity text-xs font-bold text-slate-300">
+                Full Passage Audio
+              </span>
+              <MandarinAudioControls
+                text={fullPassageHanzi}
+                isSlowMode={isSlowMode}
+                onSetSlowMode={onSetSlowMode}
+                speakMandarin={speakMandarin}
+                speakingState={speakingState}
+                size="sm"
+              />
+            </div>
+          )}
+
+          {/* Sentence-by-sentence breakdown with tap-to-inspect InteractiveExampleText */}
+          <div className="rounded-2xl bg-slate-950/80 border border-slate-800 p-3 space-y-2.5">
+            <div className="font-pixel-header text-[8px] uppercase text-cyan-300">
+              Sentence Breakdown (Tap Hanzi to Inspect)
+            </div>
+            {sentences.map((sent, sIdx) => (
+              <div
+                key={`pc_rev_${sIdx}`}
+                className="rounded-xl bg-slate-900/80 border border-slate-800 p-2.5 space-y-1"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    {sent.speaker ? (
+                      <span className="font-clarity text-[10px] font-extrabold text-cyan-300 mr-1.5">
+                        {sent.speaker}:
+                      </span>
+                    ) : null}
+                    <InteractiveExampleText
+                      sentence={sent.hanzi}
+                      courseWords={courseWords}
+                      masteryMap={masteryMap}
+                      showTraditional={showTraditional}
+                      speakMandarin={speakMandarin}
+                      showHint={sIdx === 0}
+                      onInspectOpenChange={onInspectOpenChange}
+                      charClassName="font-hanzi text-base font-bold text-white leading-relaxed"
+                    />
+                  </div>
+                </div>
+                {sent.pinyin ? (
+                  <p className="font-clarity text-xs font-bold text-amber-300 leading-snug">
+                    {sent.pinyin}
+                  </p>
+                ) : null}
+                {sent.english ? (
+                  <p className="font-clarity text-xs text-slate-300 leading-snug">
+                    {sent.english}
+                  </p>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

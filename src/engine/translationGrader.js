@@ -10,7 +10,7 @@ import {
   stripToneMarks
 } from '../utils/mandarinHelpers.js';
 import { TONE_VOWEL_MAP } from '../data/curriculumData.js';
-import { getActiveGrammarSchemas } from './grammarEngine.js';
+import { getActiveGrammarSchemas, generateParagraphClozeItem } from './grammarEngine.js';
 import {
   buildUnlockedPoolMap,
   getParticleEntry,
@@ -498,8 +498,47 @@ function diagnoseMandarinError(rawInput, generatedItem = {}) {
     };
   }
 
-  // 6. Missing required particle (吗, 了, 的, 得, 正在, 都, 吧, 过, 比, 离, 还是, 或者, 不如, 连)
-  const importantParticles = ['吗', '了', '的', '得', '正在', '都', '吧', '过', '比', '离', '还是', '或者', '不如', '连'];
+  // 5c. HSK 3–4 discourse connector confusion diagnostics (只有…才 vs 只要…就, 尽管…但是 vs 因为…所以)
+  if (
+    isHanzi &&
+    ((schemaId === 'zhiyou_cai' && (cleanHanzi.includes('就') || cleanHanzi.includes('只要'))) ||
+      (cleanHanzi.includes('只有') && cleanHanzi.includes('就') && !cleanHanzi.includes('才')))
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic:
+        '只有 (zhǐyǒu, "only if") must pair with 才 (cái), not 就 (jiù). Use 只要…就… for "as long as".'
+    };
+  }
+  if (
+    isHanzi &&
+    ((schemaId === 'zhiyao_jiu' && (cleanHanzi.includes('才') || cleanHanzi.includes('只有'))) ||
+      (cleanHanzi.includes('只要') && cleanHanzi.includes('才') && !cleanHanzi.includes('就')))
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic:
+        '只要 (zhǐyào, "as long as") must pair with 就 (jiù), not 才 (cái). Use 只有…才… for "only if".'
+    };
+  }
+  if (
+    isHanzi &&
+    schemaId === 'jinguan_danshi' &&
+    (cleanHanzi.includes('因为') || cleanHanzi.includes('所以'))
+  ) {
+    return {
+      errorCategory: 'particle_confusion',
+      diagnostic:
+        '尽管…但是… expresses concession ("even though..., still..."), whereas 因为…所以… expresses cause and effect ("because..., so...").'
+    };
+  }
+
+  // 6. Missing required particle / discourse connector
+  const importantParticles = [
+    '吗', '了', '的', '得', '正在', '都', '吧', '过', '比', '离',
+    '还是', '或者', '不如', '连', '只有', '才', '只要', '就',
+    '既', '又', '既然', '不仅', '而且', '尽管', '但是', '越'
+  ];
   for (const pChar of importantParticles) {
     const requiredInTokens = tokens.some((t) => t.hanzi === pChar);
     if (!requiredInTokens) continue;
@@ -858,6 +897,12 @@ export function createLockedGenerativeReadiness(unlockedWordsCount = 0) {
       unlockedWordsCount: count,
       requiredWords: 25,
       detailProgressText: `Unlocks at 25+ words (${count}/25) & 6 grammar patterns (0/6)`
+    },
+    paragraph_cloze: {
+      unlocked: false,
+      unlockedWordsCount: count,
+      requiredWords: 12,
+      detailProgressText: `Unlocks at 12 studied words (${count}/12)`
     }
   };
 }
@@ -925,6 +970,15 @@ export function getGenerativeEngineReadiness(enrichedUnlockedWords = []) {
       unlockedWordsCount >= 20 &&
       (unlockedSeparableCount >= 2 || unlockedAspectModalCount >= 4);
     const microReadingUnlocked = unlockedWordsCount >= 25 && activeSchemasCount >= 6;
+    const paragraphClozeSample =
+      unlockedWordsCount >= 12 ? generateParagraphClozeItem(safePool) : null;
+    const paragraphClozeUnlocked = unlockedWordsCount >= 12 && Boolean(paragraphClozeSample);
+    const paragraphClozeTierHint =
+      unlockedWordsCount >= 80
+        ? '4 discourse blanks'
+        : unlockedWordsCount >= 35
+          ? '3 blanks'
+          : '2 blanks';
 
     return {
       unlockedWordsCount,
@@ -988,6 +1042,14 @@ export function getGenerativeEngineReadiness(enrichedUnlockedWords = []) {
         detailProgressText: microReadingUnlocked
           ? `Ready • ${activeSchemasCount} story grammar patterns`
           : `Unlocks at 25+ words (${unlockedWordsCount}/25) & 6 grammar patterns (${activeSchemasCount}/6)`
+      },
+      paragraph_cloze: {
+        unlocked: paragraphClozeUnlocked,
+        unlockedWordsCount,
+        requiredWords: 12,
+        detailProgressText: paragraphClozeUnlocked
+          ? `Ready • ${paragraphClozeTierHint} (${unlockedWordsCount} studied words)`
+          : `Unlocks at 12 studied words (${unlockedWordsCount}/12)`
       }
     };
   } catch (err) {

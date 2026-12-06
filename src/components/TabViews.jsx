@@ -97,7 +97,12 @@ import {
   rankWeakestDiscoveredWords,
   extractPrimaryMeaning,
   toTraditionalHanzi,
-  isSpeechRecognitionSupported
+  isSpeechRecognitionSupported,
+  ALLOWED_REVIEW_SESSION_SIZES,
+  normalizeReviewSessionSize,
+  computeSrsForecast,
+  computeDualSrsBreakdown,
+  diagnoseWeakestStudyTarget
 } from '../utils/mandarinHelpers.js';
 import {
   getMasterLexiconMap,
@@ -141,7 +146,9 @@ export function ProgressionMapView({
   speakMandarin,
   onSelectStageNode,
   onOpenLibraryImporter,
-  onOpenLessonDialogue
+  onOpenLessonDialogue,
+  dualSrsBreakdown,
+  onLaunchTodayPlanReview
 }) {
   const [selectedStagePreview, setSelectedStagePreview] = useState(null);
   const [courseBandFilter, setCourseBandFilter] = useState('all');
@@ -501,6 +508,33 @@ export function ProgressionMapView({
           </div>
         )}
       </div>
+
+      {/* Slim Today's Plan Quick Launcher Strip (only rendered when SRS reviews are due) */}
+      {(dualSrsBreakdown?.dueTotal || 0) > 0 && (
+        <div className="rounded-[2px] bg-slate-900/95 border-2 border-amber-500/60 py-2 px-3 flex items-center justify-between gap-2.5 shadow-sm">
+          <div className="min-w-0 flex-1 flex items-center gap-2">
+            <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <p className="font-clarity text-xs font-bold text-slate-100 truncate">
+              <span className="text-amber-300 font-extrabold">Today&apos;s Plan:</span>{' '}
+              {dualSrsBreakdown.dueTotal} due review{dualSrsBreakdown.dueTotal === 1 ? '' : 's'}{' '}
+              <span className="text-slate-400 font-semibold">
+                ({dualSrsBreakdown.dueReceptive || 0} rec · {dualSrsBreakdown.dueProductive || 0}{' '}
+                prod)
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playPop();
+              onLaunchTodayPlanReview?.();
+            }}
+            className="game-btn-3d shrink-0 px-2.5 py-1 rounded-[2px] bg-amber-400 hover:bg-amber-300 text-slate-950 font-clarity text-[11px] font-black border border-amber-600 transition-colors"
+          >
+            Review Now
+          </button>
+        </div>
+      )}
 
       {/* Active Unit Adventure World Banner (Compact) */}
       <div className="rounded-[2px] bg-gradient-to-br from-rose-700 via-red-800 to-amber-800 border-2 border-amber-400 px-4 py-3 relative overflow-hidden space-y-2">
@@ -1009,6 +1043,7 @@ export function SmartReviewArenaView({
   speakMandarin,
   speakingState,
   onLaunchSmartReviewSession,
+  onSetReviewSessionSize,
   onLaunchLeechRemediation,
   onLaunchSentenceBuilderDrill,
   onLaunchClassifierDrill,
@@ -1022,6 +1057,9 @@ export function SmartReviewArenaView({
   onLaunchGenerativeDrill,
   onOpenShadowing,
   onLaunchActivity,
+  dualSrsBreakdown,
+  weakestStudyDiagnosis,
+  onLaunchWeakestTarget,
   triggerToast
 }) {
   const safeCorpusStats = corpusStats || { totalCorpusSentences: 0, i0Count: 0, i1Count: 0 };
@@ -1030,6 +1068,7 @@ export function SmartReviewArenaView({
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isLockedGrammarOpen, setIsLockedGrammarOpen] = useState(false);
   const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
+  const reviewSessionSize = normalizeReviewSessionSize(progress?.reviewSessionSize);
   const speechRecSupported = isSpeechRecognitionSupported();
   const canAutoScheduleSpeaking =
     speechRecSupported && (typeof navigator === 'undefined' || navigator.onLine !== false);
@@ -1126,6 +1165,36 @@ export function SmartReviewArenaView({
     [effectiveUnlockedPool, activeSrsMap]
   );
 
+  const effectiveDualSrs = useMemo(() => {
+    if (dualSrsBreakdown && typeof dualSrsBreakdown === 'object') {
+      return dualSrsBreakdown;
+    }
+    return computeDualSrsBreakdown(effectiveUnlockedPool, activeSrsMap);
+  }, [dualSrsBreakdown, effectiveUnlockedPool, activeSrsMap]);
+
+  const effectiveWeakestDiagnosis = useMemo(() => {
+    if (weakestStudyDiagnosis && typeof weakestStudyDiagnosis === 'object') {
+      return weakestStudyDiagnosis;
+    }
+    return diagnoseWeakestStudyTarget({
+      discoveredWords: effectiveUnlockedPool,
+      srsMap: activeSrsMap,
+      skillTelemetry: progress.wordSkillTelemetry || progress.skillTelemetry || {},
+      tonePairStats: progress.tonePairStats || {},
+      leechWords,
+      generativeReadiness
+    });
+  }, [
+    weakestStudyDiagnosis,
+    effectiveUnlockedPool,
+    activeSrsMap,
+    progress.wordSkillTelemetry,
+    progress.skillTelemetry,
+    progress.tonePairStats,
+    leechWords,
+    generativeReadiness
+  ]);
+
   const reviewAnalytics = useMemo(() => {
     const nowMs = Date.now();
     const wordsToReview = [];
@@ -1149,6 +1218,7 @@ export function SmartReviewArenaView({
       'contextual_writing',
       'grammar_lab',
       'micro_reading',
+      'paragraph_cloze',
       'confusable_chars'
     ];
 
@@ -1331,6 +1401,15 @@ export function SmartReviewArenaView({
     confusableItemsPreview.length
   ]);
 
+  const srsForecast = useMemo(
+    () =>
+      computeSrsForecast(
+        reviewAnalytics.discoveredWords.map((item) => item.word),
+        activeSrsMap
+      ),
+    [reviewAnalytics.discoveredWords, activeSrsMap]
+  );
+
   const adaptiveSmartQueue = useMemo(() => {
     // Strictly restrict Weakest Word Review to discovered words — never pad with unstudied words
     if (!Array.isArray(reviewAnalytics.discoveredWords) || reviewAnalytics.discoveredWords.length === 0) {
@@ -1399,7 +1478,7 @@ export function SmartReviewArenaView({
       return (b.priorityWeight || 1.0) - (a.priorityWeight || 1.0);
     });
 
-    const targetCount = Math.min(10, sortedCandidates.length);
+    const targetCount = Math.min(reviewSessionSize, sortedCandidates.length);
     const nonNicheCandidates = sortedCandidates.filter((c) => c.priorityTier !== 'niche');
     const allCandidatesAreNiche = nonNicheCandidates.length === 0;
     const maxNicheAllowed = allCandidatesAreNiche ? targetCount : 1;
@@ -1570,6 +1649,7 @@ export function SmartReviewArenaView({
     classifierStatus.items,
     dialogueStatus.pairs,
     generativeReadiness,
+    reviewSessionSize,
     progress
   ]);
 
@@ -1651,6 +1731,17 @@ export function SmartReviewArenaView({
         'bg-gradient-to-br from-amber-500/20 to-yellow-500/20 hover:from-amber-500/30 hover:to-yellow-500/30 border-amber-400/60',
       tagClass: 'text-amber-300 font-hanzi',
       iconClass: 'text-amber-400'
+    },
+    {
+      modeKey: 'paragraph_cloze',
+      tag: '短文填空',
+      title: 'Paragraph Cloze',
+      subtitle: 'Scaled i+0 Discourse Blanks',
+      icon: ScrollText,
+      unlockedClass:
+        'bg-gradient-to-br from-cyan-500/20 to-sky-500/20 hover:from-cyan-500/30 hover:to-sky-500/30 border-cyan-400/60',
+      tagClass: 'text-cyan-300 font-hanzi',
+      iconClass: 'text-cyan-400'
     },
     {
       modeKey: 'corpus_immersion',
@@ -1945,36 +2036,83 @@ export function SmartReviewArenaView({
               </div>
             </div>
 
-            {/* Review Filter Toggle */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playPop();
-                  setReviewFilter('all_weak');
-                }}
-                className={`game-btn-3d py-1.5 px-2 rounded-lg text-xs font-extrabold transition-all ${
-                  reviewFilter === 'all_weak'
-                    ? 'bg-rose-600 text-white shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
+            {/* Compact SRS Forecast + Dual-Track Due Line */}
+            <div className="space-y-0.5 text-center">
+              <p className="font-clarity text-[11px] font-semibold text-slate-400">
+                Forecast: Today{' '}
+                <span className="text-slate-200 font-bold">{srsForecast.dueNow}</span> • Tomorrow{' '}
+                <span className="text-slate-200 font-bold">{srsForecast.dueTomorrow}</span> • 7d{' '}
+                <span className="text-slate-200 font-bold">{srsForecast.dueNext7Days}</span>
+              </p>
+              <p className="font-clarity text-[11px] font-semibold text-slate-400">
+                Receptive due:{' '}
+                <span className="text-sky-300 font-bold">{effectiveDualSrs.dueReceptive || 0}</span>{' '}
+                • Productive due:{' '}
+                <span className="text-amber-300 font-bold">
+                  {effectiveDualSrs.dueProductive || 0}
+                </span>
+              </p>
+            </div>
+
+            {/* Review Filter Toggle + Compact Session Size (5 | 10 | 20) */}
+            <div className="flex items-center gap-1.5">
+              <div className="flex-1 min-w-0 grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-950 border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.playPop();
+                    setReviewFilter('all_weak');
+                  }}
+                  className={`game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
+                    reviewFilter === 'all_weak'
+                      ? 'bg-rose-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  All Weak
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.playPop();
+                    setReviewFilter('writing_audio');
+                  }}
+                  className={`game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
+                    reviewFilter === 'writing_audio'
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Write &amp; Audio
+                </button>
+              </div>
+              <div
+                role="group"
+                aria-label="Review session size"
+                className="shrink-0 flex items-center gap-0.5 p-1 rounded-xl bg-slate-950 border border-slate-800"
               >
-                All Weak Words
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.playPop();
-                  setReviewFilter('writing_audio');
-                }}
-                className={`game-btn-3d py-1.5 px-2 rounded-lg text-xs font-extrabold transition-all ${
-                  reviewFilter === 'writing_audio'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                Writing &amp; Audio
-              </button>
+                {ALLOWED_REVIEW_SESSION_SIZES.map((sz) => {
+                  const isSelected = reviewSessionSize === sz;
+                  return (
+                    <button
+                      key={`review_sz_${sz}`}
+                      type="button"
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        soundFX.playPop();
+                        onSetReviewSessionSize?.(sz);
+                      }}
+                      className={`game-btn-3d px-2 py-1.5 rounded-lg text-[11px] font-black transition-all ${
+                        isSelected
+                          ? 'bg-sky-500 text-slate-950 shadow'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Primary Weakest Word Review Launch Button */}
@@ -2008,6 +2146,51 @@ export function SmartReviewArenaView({
               </button>
             )}
           </div>
+
+          {/* TRAIN WEAKEST AREA DIAGNOSTIC ACTION CARD */}
+          {effectiveWeakestDiagnosis && (
+            <div className="rounded-2xl bg-gradient-to-r from-indigo-950/90 via-slate-900 to-sky-950/80 border-2 border-indigo-400/50 px-3.5 py-3 flex items-center justify-between gap-3 shadow-lg">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5">
+                  <Target className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                  <span className="font-pixel-header text-[9px] uppercase tracking-wider text-indigo-300">
+                    Train Weakest Area
+                  </span>
+                </div>
+                <p className="font-clarity text-sm font-extrabold text-white truncate">
+                  {effectiveWeakestDiagnosis.title}
+                </p>
+                <p className="font-clarity text-xs font-medium text-slate-300 leading-snug">
+                  {effectiveWeakestDiagnosis.detail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  if (typeof onLaunchWeakestTarget === 'function') {
+                    onLaunchWeakestTarget(effectiveWeakestDiagnosis);
+                  } else if (
+                    effectiveWeakestDiagnosis.actionKey === 'leech_remediation' &&
+                    typeof onLaunchLeechRemediation === 'function'
+                  ) {
+                    onLaunchLeechRemediation(effectiveWeakestDiagnosis.words || leechWords);
+                  } else if (
+                    effectiveWeakestDiagnosis.actionKey === 'tone_pair_drill' &&
+                    typeof onLaunchTonePairDrill === 'function'
+                  ) {
+                    onLaunchTonePairDrill(effectiveWeakestDiagnosis.pairKey || null);
+                  } else if (adaptiveSmartQueue.length > 0) {
+                    onLaunchSmartReviewSession(adaptiveSmartQueue, effectiveWeakestDiagnosis.title);
+                  }
+                }}
+                className="game-btn-3d shrink-0 px-3.5 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-clarity text-xs font-black border-b-4 border-indigo-700 flex items-center gap-1.5 shadow transition-colors"
+              >
+                <span>Launch</span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            </div>
+          )}
 
           {/* DEDICATED LEECH REMEDIATION CARD (ONLY RENDERED WHEN LEECHES EXIST) */}
           {leechWords.length > 0 && (
@@ -2051,7 +2234,8 @@ export function SmartReviewArenaView({
               >
                 <Swords className="w-4 h-4 text-amber-100" />
                 <span>
-                  Attack {leechWords.length} Leech Word{leechWords.length === 1 ? '' : 's'} (+35 XP)
+                  Attack {Math.min(reviewSessionSize, leechWords.length)} Leech Word
+                  {Math.min(reviewSessionSize, leechWords.length) === 1 ? '' : 's'} (+35 XP)
                 </span>
               </button>
             </div>
@@ -2964,6 +3148,7 @@ export function LibraryView({
   onDeleteCourse,
   onSelectCourseOnMap,
   onPracticeDeck,
+  onToggleMarkWordKnown,
   onExportAllData,
   onImportBackupData,
   onCompleteStrokeRuleDojo,
@@ -3483,23 +3668,33 @@ export function LibraryView({
     return Array.from(byHanzi.values());
   }, [courses, customDecks]);
 
-  const { filteredWordsList, libraryLeechCount } = useMemo(() => {
+  const knownWordsMap =
+    progress?.knownWords && typeof progress.knownWords === 'object' ? progress.knownWords : {};
+  const totalKnownCount = Object.keys(knownWordsMap).length;
+
+  const { filteredWordsList, libraryLeechCount, libraryKnownCount } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     let leechCount = 0;
+    let knownCount = 0;
     const withSrs = deduplicatedVocabCatalog.map((item) => {
       const srsEntry = getWordSrsEntry(librarySrsMap, item);
       const isLeech = Boolean(srsEntry?.isLeech);
+      const isKnown = Boolean(knownWordsMap[item.hanzi]);
       if (isLeech) leechCount += 1;
+      if (isKnown) knownCount += 1;
       return {
         ...item,
         _srsEntry: srsEntry,
-        _isLeech: isLeech
+        _isLeech: isLeech,
+        _isKnown: isKnown
       };
     });
 
     const filteredByMode =
       vocabFilterMode === 'leeches' && leechCount > 0
         ? withSrs.filter((item) => item._isLeech)
+        : vocabFilterMode === 'known' && knownCount > 0
+        ? withSrs.filter((item) => item._isKnown)
         : withSrs;
 
     const finalFiltered = !q
@@ -3512,8 +3707,12 @@ export function LibraryView({
             item._searchMeaning.includes(q)
         );
 
-    return { filteredWordsList: finalFiltered, libraryLeechCount: leechCount };
-  }, [deduplicatedVocabCatalog, searchQuery, vocabFilterMode, librarySrsMap]);
+    return {
+      filteredWordsList: finalFiltered,
+      libraryLeechCount: leechCount,
+      libraryKnownCount: knownCount
+    };
+  }, [deduplicatedVocabCatalog, searchQuery, vocabFilterMode, librarySrsMap, knownWordsMap]);
 
   const getCharEntryMastery = useCallback(
     (entry) => {
@@ -4815,7 +5014,7 @@ export function LibraryView({
                 </button>
               </div>
               <div className="flex items-center gap-1.5 flex-wrap">
-                {referenceTab === 'vocab' && libraryLeechCount > 0 && (
+                {referenceTab === 'vocab' && (libraryLeechCount > 0 || totalKnownCount > 0) && (
                   <div className="flex items-center bg-slate-950 p-0.5 rounded-[2px] border border-slate-800">
                     <button
                       type="button"
@@ -4824,27 +5023,45 @@ export function LibraryView({
                         setVocabFilterMode('all');
                       }}
                       className={`px-2 py-0.5 rounded-[2px] text-[10px] font-extrabold transition-all ${
-                        vocabFilterMode !== 'leeches'
+                        vocabFilterMode !== 'leeches' && vocabFilterMode !== 'known'
                           ? 'bg-slate-700 text-white'
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
                       All
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.playPop();
-                        setVocabFilterMode('leeches');
-                      }}
-                      className={`px-2 py-0.5 rounded-[2px] text-[10px] font-extrabold transition-all ${
-                        vocabFilterMode === 'leeches'
-                          ? 'bg-rose-600 text-white'
-                          : 'text-rose-300 hover:text-rose-200'
-                      }`}
-                    >
-                      Leeches ({libraryLeechCount})
-                    </button>
+                    {totalKnownCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.playPop();
+                          setVocabFilterMode('known');
+                        }}
+                        className={`px-2 py-0.5 rounded-[2px] text-[10px] font-extrabold transition-all ${
+                          vocabFilterMode === 'known'
+                            ? 'bg-emerald-600 text-white'
+                            : 'text-emerald-300 hover:text-emerald-200'
+                        }`}
+                      >
+                        Known ({libraryKnownCount})
+                      </button>
+                    )}
+                    {libraryLeechCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.playPop();
+                          setVocabFilterMode('leeches');
+                        }}
+                        className={`px-2 py-0.5 rounded-[2px] text-[10px] font-extrabold transition-all ${
+                          vocabFilterMode === 'leeches'
+                            ? 'bg-rose-600 text-white'
+                            : 'text-rose-300 hover:text-rose-200'
+                        }`}
+                      >
+                        Leeches ({libraryLeechCount})
+                      </button>
+                    )}
                   </div>
                 )}
                 <span className="font-clarity text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-400/30">
@@ -5236,32 +5453,53 @@ export function LibraryView({
                   {/* Flat Expandable Detail Drawer */}
                   {isExpanded && (
                     <div className="mt-2.5 pt-2.5 border-t border-slate-700/70 space-y-2">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => onCycleWordPriority?.(word)}
-                          title={`Priority: ${priorityBadgeLabel} (${
-                            hasManualPriority ? 'Manual override' : 'Auto-classified'
-                          }) — tap to cycle`}
-                          className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border transition-colors cursor-pointer ${priorityBadgeClass}`}
-                        >
-                          {priorityBadgeLabel}
-                          {hasManualPriority ? ' •' : ''}
-                        </button>
-                        {linguisticBadges.map((badge, bIdx) => (
-                          <span
-                            key={`${word.id}_lb_${bIdx}`}
-                            className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded-[2px] border ${
-                              badge.includes('Separable')
-                                ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
-                                : badge.startsWith('CL:')
-                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
-                                : 'bg-slate-900/90 text-sky-300 border-slate-700'
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onCycleWordPriority?.(word)}
+                            title={`Priority: ${priorityBadgeLabel} (${
+                              hasManualPriority ? 'Manual override' : 'Auto-classified'
+                            }) — tap to cycle`}
+                            className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border transition-colors cursor-pointer ${priorityBadgeClass}`}
+                          >
+                            {priorityBadgeLabel}
+                            {hasManualPriority ? ' •' : ''}
+                          </button>
+                          {word._isKnown && (
+                            <span className="font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2 py-0.5 rounded-[2px] border bg-emerald-500/20 text-emerald-300 border-emerald-400/50 inline-flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Known</span>
+                            </span>
+                          )}
+                          {linguisticBadges.map((badge, bIdx) => (
+                            <span
+                              key={`${word.id}_lb_${bIdx}`}
+                              className={`font-clarity shrink-0 whitespace-nowrap text-[10px] font-bold px-2 py-0.5 rounded-[2px] border ${
+                                badge.includes('Separable')
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-400/35'
+                                  : badge.startsWith('CL:')
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-400/35'
+                                  : 'bg-slate-900/90 text-sky-300 border-slate-700'
+                              }`}
+                            >
+                              {badge}
+                            </span>
+                          ))}
+                        </div>
+                        {onToggleMarkWordKnown && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleMarkWordKnown(word)}
+                            className={`game-btn-3d font-clarity shrink-0 whitespace-nowrap text-[10px] font-extrabold px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                              word._isKnown
+                                ? 'bg-slate-900 hover:bg-slate-800 text-emerald-300 border-emerald-500/50'
+                                : 'bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-200 border-emerald-400/50'
                             }`}
                           >
-                            {badge}
-                          </span>
-                        ))}
+                            {word._isKnown ? 'Known (Undo)' : 'Mark as Known ✓'}
+                          </button>
+                        )}
                       </div>
 
                       {(wordTraditional || wordAltReadings.length > 0) && (
@@ -5902,6 +6140,7 @@ export function ProfileView({
   showTraditional = false,
   onToggleShowTraditional,
   speakMandarin,
+  discoveredWordsCount,
   onExportAllData,
   onImportBackupData,
   confirmResetOpen,
@@ -5993,6 +6232,22 @@ export function ProfileView({
     typeof effectiveStreak === 'number'
       ? Math.max(0, effectiveStreak)
       : Math.max(0, Number(progress.streak) || 0);
+  const profileSessionSize = normalizeReviewSessionSize(progress?.reviewSessionSize);
+  const effectiveDiscoveredCount =
+    typeof discoveredWordsCount === 'number' ? discoveredWordsCount : discoveredWeakestRanked.length;
+  const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+  const lastBackupAt =
+    typeof progress?.lastBackupAt === 'number' &&
+    Number.isFinite(progress.lastBackupAt) &&
+    progress.lastBackupAt > 0
+      ? progress.lastBackupAt
+      : null;
+  const msSinceBackup = lastBackupAt !== null ? Math.max(0, Date.now() - lastBackupAt) : null;
+  const daysSinceBackup =
+    msSinceBackup !== null ? Math.floor(msSinceBackup / (24 * 60 * 60 * 1000)) : null;
+  const showBackupReminder =
+    effectiveDiscoveredCount >= 10 &&
+    (lastBackupAt === null || msSinceBackup >= FOURTEEN_DAYS_MS);
 
   return (
     <div className="p-4 space-y-4">
@@ -6091,7 +6346,10 @@ export function ProfileView({
             type="button"
             onClick={() =>
               onLaunchWeakWordsReview(
-                (weakWordsList.length > 0 ? weakWordsList : discoveredWeakestRanked).slice(0, 10)
+                (weakWordsList.length > 0 ? weakWordsList : discoveredWeakestRanked).slice(
+                  0,
+                  profileSessionSize
+                )
               )
             }
             className="game-btn-3d w-full py-3 rounded-xl bg-gradient-to-r from-rose-500 to-amber-500 text-slate-950 font-black text-xs shadow-lg border-b-4 border-rose-800 flex items-center justify-center gap-2"
@@ -6100,11 +6358,11 @@ export function ProfileView({
             <span>
               Review{' '}
               {weakWordsList.length > 0
-                ? `${Math.min(10, weakWordsList.length)} Weakest Word${
-                    Math.min(10, weakWordsList.length) === 1 ? '' : 's'
+                ? `${Math.min(profileSessionSize, weakWordsList.length)} Weakest Word${
+                    Math.min(profileSessionSize, weakWordsList.length) === 1 ? '' : 's'
                   }`
-                : `${Math.min(10, discoveredWeakestRanked.length)} Studied Word${
-                    Math.min(10, discoveredWeakestRanked.length) === 1 ? '' : 's'
+                : `${Math.min(profileSessionSize, discoveredWeakestRanked.length)} Studied Word${
+                    Math.min(profileSessionSize, discoveredWeakestRanked.length) === 1 ? '' : 's'
                   }`}{' '}
               Now
             </span>
@@ -6199,6 +6457,25 @@ export function ProfileView({
         <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-300">
           Backup, Data Sync &amp; Study Settings
         </h2>
+
+        {showBackupReminder && (
+          <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 px-3 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="font-clarity text-xs font-bold text-amber-200 leading-snug">
+                {lastBackupAt === null
+                  ? 'No local backup exported yet — localStorage is device-only.'
+                  : `Last backup was ${daysSinceBackup} day${daysSinceBackup === 1 ? '' : 's'} ago — localStorage is device-only.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onExportAllData}
+              className="game-btn-3d shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition-colors"
+            >
+              Export Backup
+            </button>
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-2">
           <button
