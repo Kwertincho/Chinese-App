@@ -451,7 +451,7 @@ export default function App() {
           : 'built-in';
         triggerToast(
           `Data Synced • ${versionLabel} (${status.source})`,
-          `${sourceLabel} • ${status.lexiconCount.toLocaleString()} lexicon • ${status.preloadedCoursesCount} HSK course(s) • ${status.corpusCount} corpus`
+          `${sourceLabel} • ${status.lexiconCount.toLocaleString()} lexicon • ${status.preloadedCoursesCount} HSK course(s) • ${status.corpusCount} corpus • Dialogues: ${status.dialoguesLessonCount || 0} lessons`
         );
         return status;
       } catch {

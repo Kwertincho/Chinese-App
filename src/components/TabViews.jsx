@@ -3130,6 +3130,7 @@ export function LibraryView({
     lexiconCount: 0,
     preloadedCoursesCount: 0,
     corpusCount: 0,
+    dialoguesLessonCount: 0,
     corpusSource: 'starter',
     source: 'embedded'
   },
@@ -6529,7 +6530,8 @@ export function ProfileView({
               <p className="text-[11px] text-slate-400 mt-0.5">
                 {linguisticDataStatus?.lexiconCount?.toLocaleString?.() || 0} Lexicon •{' '}
                 {linguisticDataStatus?.preloadedCoursesCount || 0} Preloaded HSK Course(s) •{' '}
-                {linguisticDataStatus?.corpusCount || 60} Corpus Sentences
+                {linguisticDataStatus?.corpusCount || 60} Corpus Sentences •{' '}
+                Dialogues: {linguisticDataStatus?.dialoguesLessonCount || 0} lessons
                 {linguisticDataStatus?.lastSyncedAt
                   ? ` • Synced ${new Date(linguisticDataStatus.lastSyncedAt).toLocaleTimeString([], {
                       hour: '2-digit',
