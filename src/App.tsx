@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import {
   Volume2,
   VolumeX,
@@ -70,28 +70,67 @@ import {
   rankWeakestDiscoveredWords
 } from './utils/mandarinHelpers.js';
 import {
-  FlashcardStageModal,
-  WritingStageModal,
-  AudioSpeechStageModal,
-  BossChallengeModal
-} from './components/StageModals.jsx';
-import {
-  ToneSandhiDrillModal,
-  TonePairDrillModal,
-  LessonDialogueReaderModal,
-  HskMockExamModal,
-  AdaptiveMixedSessionModal,
-  BlitzMatchModal,
-  NumbersTimeLabModal
-} from './components/PracticeAndExamModals.jsx';
-import {
   ProgressionMapView,
   SmartReviewArenaView,
   LibraryView,
   ProfileView
 } from './components/TabViews.jsx';
-import { ShadowingAudioModal } from './components/ShadowingAudioModal.jsx';
-import { StudyModesHub } from './components/StudyModesHub.jsx';
+
+const FlashcardStageModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/StageModals.jsx').then((m: any) => ({ default: m.FlashcardStageModal }))
+);
+const WritingStageModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/StageModals.jsx').then((m: any) => ({ default: m.WritingStageModal }))
+);
+const AudioSpeechStageModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/StageModals.jsx').then((m: any) => ({ default: m.AudioSpeechStageModal }))
+);
+const BossChallengeModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/StageModals.jsx').then((m: any) => ({ default: m.BossChallengeModal }))
+);
+const ToneSandhiDrillModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.ToneSandhiDrillModal
+  }))
+);
+const TonePairDrillModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.TonePairDrillModal
+  }))
+);
+const LessonDialogueReaderModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.LessonDialogueReaderModal
+  }))
+);
+const HskMockExamModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.HskMockExamModal
+  }))
+);
+const AdaptiveMixedSessionModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.AdaptiveMixedSessionModal
+  }))
+);
+const BlitzMatchModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.BlitzMatchModal
+  }))
+);
+const NumbersTimeLabModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/PracticeAndExamModals.jsx').then((m: any) => ({
+    default: m.NumbersTimeLabModal
+  }))
+);
+const ShadowingAudioModal = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/ShadowingAudioModal.jsx').then((m: any) => ({
+    default: m.ShadowingAudioModal
+  }))
+);
+const StudyModesHub = React.lazy<React.ComponentType<any>>(() =>
+  import('./components/StudyModesHub.jsx').then((m: any) => ({ default: m.StudyModesHub }))
+);
 import { PWAInstallButton, OfflineIndicator, PWAUpdateBanner } from './components/PWAInstallPrompt.jsx';
 import {
   loadStaticLinguisticData,
@@ -268,6 +307,10 @@ export default function App() {
 
   // Active Study / Game Modal State
   const [activeModal, setActiveModal] = useState<any>(null);
+  const modalOpenedAtRef = useRef<number | null>(null);
+  useEffect(() => {
+    modalOpenedAtRef.current = activeModal ? Date.now() : null;
+  }, [activeModal]);
   const [isShadowingOpen, setIsShadowingOpen] = useState(false);
   const [isModesGuideOpen, setIsModesGuideOpen] = useState(false);
   const [libraryNavTarget, setLibraryNavTarget] = useState<any>(null);
@@ -398,6 +441,41 @@ export default function App() {
     };
   }, [mergePreloadedCourses]);
 
+  // One-time background pre-warm of lazy modal chunks when online so sw.js caches 100% of split bundles for offline use
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+    let idleHandle: number | null = null;
+    const prewarmChunks = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void import('./components/StageModals.jsx').catch(() => {});
+      void import('./components/PracticeAndExamModals.jsx').catch(() => {});
+      void import('./components/ShadowingAudioModal.jsx').catch(() => {});
+      void import('./components/StudyModesHub.jsx').catch(() => {});
+    };
+
+    const timerId = window.setTimeout(() => {
+      const win = window as Window & {
+        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+        cancelIdleCallback?: (id: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        idleHandle = win.requestIdleCallback(prewarmChunks, { timeout: 4000 });
+      } else {
+        prewarmChunks();
+      }
+    }, 2500);
+
+    return () => {
+      window.clearTimeout(timerId);
+      const win = window as Window & { cancelIdleCallback?: (id: number) => void };
+      if (idleHandle !== null && typeof win.cancelIdleCallback === 'function') {
+        win.cancelIdleCallback(idleHandle);
+      }
+    };
+  }, []);
+
   // Sync progress, courses, and decks to localStorage
   useEffect(() => {
     try {
@@ -432,12 +510,34 @@ export default function App() {
 
   const handleSyncLinguisticData = useCallback(
     async (customUrl?: string) => {
-      if (typeof customUrl === 'string') {
-        setDataBaseUrl(customUrl);
+      const hasCustomUrl = typeof customUrl === 'string';
+      const trimmedUrl = hasCustomUrl ? customUrl.trim() : '';
+      let previousUrl: string | null = null;
+
+      if (hasCustomUrl && trimmedUrl.length > 0) {
+        if (!/^https?:\/\//i.test(trimmedUrl)) {
+          triggerToast('Invalid Repository URL', 'URL must start with https:// or http://');
+          return getLinguisticDataStatus();
+        }
+        previousUrl = getDataBaseUrl();
+        setDataBaseUrl(trimmedUrl);
+      } else if (hasCustomUrl && trimmedUrl.length === 0) {
+        setDataBaseUrl('');
       }
+
       setIsSyncingData(true);
       try {
         const status = await loadStaticLinguisticData({ forceRefresh: true });
+        if (previousUrl !== null && status.source !== 'remote') {
+          setDataBaseUrl(previousUrl);
+          const revertedStatus = getLinguisticDataStatus();
+          setLinguisticDataStatus(revertedStatus);
+          triggerToast(
+            'Custom URL Failed — Reverted',
+            'Could not reach remote dataset; restored previous repository URL.'
+          );
+          return revertedStatus;
+        }
         setLinguisticDataStatus(status);
         mergePreloadedCourses(getPreloadedCurriculum(), true);
         const sourceLabel =
@@ -455,11 +555,16 @@ export default function App() {
         );
         return status;
       } catch {
+        if (previousUrl !== null) {
+          setDataBaseUrl(previousUrl);
+        }
         const fallbackStatus = getLinguisticDataStatus();
         setLinguisticDataStatus(fallbackStatus);
         triggerToast(
-          'Offline Fallback Active',
-          `Using cached/built-in datasets (${fallbackStatus.corpusCount} corpus sentences)`
+          previousUrl !== null ? 'Custom URL Failed — Reverted' : 'Offline Fallback Active',
+          previousUrl !== null
+            ? 'Could not reach remote dataset; restored previous repository URL.'
+            : `Using cached/built-in datasets (${fallbackStatus.corpusCount} corpus sentences)`
         );
         return fallbackStatus;
       } finally {
@@ -584,13 +689,19 @@ export default function App() {
   // Single source of truth for EVERY practice mode, review queue, generative lab, exam, and shadowing deck:
   // ONLY words actually studied/discovered by the learner (preserving lower-HSK priority order).
   const discoveredWords = useMemo(() => {
+    const discoverySlice = {
+      mastery: progress.mastery,
+      srsData: progress.srsData,
+      skillTelemetry: progress.skillTelemetry,
+      knownWords: progress.knownWords
+    };
     const map = new globalThis.Map<string, any>();
     const canonicalCourses = sortCoursesCanonically(courses);
     canonicalCourses.forEach((c: any) => {
       (c.lessons || []).forEach((l: any) => {
         (l.words || []).forEach((w: any, idx: number) => {
           const norm = normalizeWordEntry(w, idx);
-          if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, progress)) {
+          if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, discoverySlice)) {
             map.set(norm.hanzi, norm);
           }
         });
@@ -599,13 +710,20 @@ export default function App() {
     customDecks.forEach((d: any) => {
       (d.words || []).forEach((w: any, idx: number) => {
         const norm = normalizeWordEntry(w, idx);
-        if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, progress)) {
+        if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, discoverySlice)) {
           map.set(norm.hanzi, norm);
         }
       });
     });
     return Array.from(map.values());
-  }, [courses, customDecks, progress]);
+  }, [
+    courses,
+    customDecks,
+    progress.mastery,
+    progress.srsData,
+    progress.skillTelemetry,
+    progress.knownWords
+  ]);
 
   const discoveredWordsCount = discoveredWords.length;
 
@@ -649,6 +767,11 @@ export default function App() {
       return { totalCorpusSentences: 0, i0Count: 0, i1Count: 0 };
     }
   }, [enrichedDiscoveredWords, linguisticDataStatus.corpusCount]);
+
+  const allCorpusSentences = useMemo(
+    () => getAllCorpusSentences(),
+    [linguisticDataStatus.corpusCount, linguisticDataStatus.lastSyncedAt]
+  );
 
   const todayCalendarDate = getLocalIsoDate();
 
@@ -1106,20 +1229,31 @@ export default function App() {
             delete nextMastery[hanzi];
             if (word?.id) delete nextMastery[word.id];
             if (norm.id) delete nextMastery[norm.id];
-
-            delete nextSrsData[hanzi];
-            if (word?.id) delete nextSrsData[word.id];
-            if (norm.id) delete nextSrsData[norm.id];
           } else {
             nextMastery[hanzi] = restoredMastery;
             if (word?.id) nextMastery[word.id] = restoredMastery;
             if (norm.id) nextMastery[norm.id] = restoredMastery;
           }
+
+          if (existingKnown.prevSrs) {
+            const restoredSrs = JSON.parse(JSON.stringify(existingKnown.prevSrs));
+            nextSrsData[hanzi] = restoredSrs;
+            if (word?.id) nextSrsData[word.id] = restoredSrs;
+            if (norm.id) nextSrsData[norm.id] = restoredSrs;
+          } else {
+            delete nextSrsData[hanzi];
+            if (word?.id) delete nextSrsData[word.id];
+            if (norm.id) delete nextSrsData[norm.id];
+          }
         } else {
           const prevMastery = getWordMasteryLevel(prev.mastery, word);
+          const prevSrs = prev.srsData?.[hanzi]
+            ? JSON.parse(JSON.stringify(prev.srsData[hanzi]))
+            : null;
           prevKnown[hanzi] = {
             markedAt: nowMs,
-            prevMastery
+            prevMastery,
+            prevSrs
           };
           nextMastery[hanzi] = 10;
           if (word?.id) nextMastery[word.id] = 10;
@@ -1601,13 +1735,6 @@ export default function App() {
   const stableEmptyArray = useMemo<any[]>(() => [], []);
   const stableEmptyRecord = useMemo<Record<string, any>>(() => ({}), []);
 
-  const srsDueCount = useMemo(() => {
-    const nowMs = Date.now();
-    return discoveredWords.filter((w: any) =>
-      isWordSrsDue(progress.srsData, w, getWordMasteryLevel(progress.mastery, w), nowMs)
-    ).length;
-  }, [discoveredWords, progress]);
-
   const leechWordsList = useMemo(
     () => getLeechWords(discoveredWords, progress.srsData),
     [discoveredWords, progress.srsData]
@@ -1617,6 +1744,8 @@ export default function App() {
     () => computeDualSrsBreakdown(discoveredWords, progress.srsData),
     [discoveredWords, progress.srsData]
   );
+
+  const srsDueCount = dualSrsBreakdown.dueTotal;
 
   const weakestStudyDiagnosis = useMemo(
     () =>
@@ -2093,7 +2222,7 @@ export default function App() {
     const prodModes = [
       'writing',
       'reverse_meaning_mc',
-      'listening',
+      'dictation',
       ...(discoveredWordsCount >= 12 ? ['sentence_builder'] : [])
     ];
     const recModes = [
@@ -2196,12 +2325,23 @@ export default function App() {
         const rawModes =
           Array.isArray(target.modalities) && target.modalities.length > 0
             ? target.modalities
-            : ['writing', 'reverse_meaning_mc', 'listening'];
-        // Map 'dictation' to AdaptiveMixedSessionModal's audio dictation modality ('listening')
-        const safeModes = rawModes
-          .map((m: string) => (m === 'dictation' ? 'listening' : m))
-          .filter((m: string) => m !== 'open_cloze' && m !== 'contextual_writing');
-        const effectiveModes = safeModes.length > 0 ? safeModes : ['writing', 'reverse_meaning_mc', 'listening'];
+            : [
+                'writing',
+                'reverse_meaning_mc',
+                'dictation',
+                ...(discoveredWords.length >= 12 ? ['sentence_builder'] : []),
+                ...(generativeReadiness?.open_cloze?.unlocked ? ['open_cloze'] : []),
+                ...(generativeReadiness?.contextual_writing?.unlocked ? ['contextual_writing'] : [])
+              ];
+        const safeModes = rawModes.filter((m: string) => {
+          if (m === 'open_cloze') return Boolean(generativeReadiness?.open_cloze?.unlocked);
+          if (m === 'contextual_writing') {
+            return Boolean(generativeReadiness?.contextual_writing?.unlocked);
+          }
+          return true;
+        });
+        const effectiveModes =
+          safeModes.length > 0 ? safeModes : ['writing', 'reverse_meaning_mc', 'dictation'];
         const queue = pool.map((w: any, idx: number) => {
           const modality = effectiveModes[idx % effectiveModes.length];
           return {
@@ -2287,7 +2427,7 @@ export default function App() {
           setActiveTab('map');
           return;
         }
-        const mappedModality = modKey === 'dictation' ? 'listening' : modKey;
+        const mappedModality = modKey;
         const queue = rankedPool.map((w: any, idx: number) => ({
           stepId: `weak_mod_${w.hanzi || w.id}_${mappedModality}_${idx}`,
           word: w,
@@ -2326,7 +2466,8 @@ export default function App() {
         [],
         0,
         enrichedDiscoveredWords,
-        generativeReadiness
+        generativeReadiness,
+        { maxSteps: sessionCap }
       );
       soundFX.playPop();
       setActiveModal({
@@ -2385,7 +2526,8 @@ export default function App() {
           [],
           0,
           enrichedDiscoveredWords,
-          generativeReadiness
+          generativeReadiness,
+          { maxSteps: sessionCap }
         );
         setActiveModal({
           type: 'mixed_session',
@@ -2576,7 +2718,7 @@ export default function App() {
                     {globalStats.masteredWordsCount} / {globalStats.totalTrackedWords}
                   </div>
                   <div className="font-clarity text-[11px] font-semibold text-slate-400 truncate">
-                    {globalStats.learningWordsCount} Consolidating
+                    {globalStats.learningWordsCount} Learning (Lv. 1–7)
                   </div>
                 </div>
               </div>
@@ -3152,10 +3294,11 @@ export default function App() {
                 });
               }}
               onAddImportedCourse={(newCourse: any, switchToMap = false) => {
-                setCourses((prev: any[]) => sortCoursesCanonically([...prev, newCourse]));
-                setActiveCourseId(newCourse.id);
-                if (newCourse.lessons?.[0]?.id) {
-                  setActiveLessonId(newCourse.lessons[0].id);
+                const sortedCourse = sortCourseLessonsNumerically(newCourse);
+                setCourses((prev: any[]) => sortCoursesCanonically([...prev, sortedCourse]));
+                setActiveCourseId(sortedCourse.id);
+                if (sortedCourse.lessons?.[0]?.id) {
+                  setActiveLessonId(sortedCourse.lessons[0].id);
                 }
                 if (switchToMap) {
                   setActiveTab('map');
@@ -3339,7 +3482,8 @@ export default function App() {
                   [],
                   0,
                   enrichedDiscoveredWords,
-                  generativeReadiness
+                  generativeReadiness,
+                  { maxSteps: sessionCap }
                 );
                 setActiveModal({
                   type: 'mixed_session',
@@ -3390,6 +3534,7 @@ export default function App() {
         </nav>
 
         {/* ACTIVE STUDY / STAGE MODALS */}
+        <Suspense fallback={null}>
         {activeModal?.type === 'flashcards' && (
           <FlashcardStageModal
             words={activeModal.words || activeWords}
@@ -3412,7 +3557,8 @@ export default function App() {
                 wordsPracticed: activeModal.words || activeWords,
                 xpEarned: 15 + bonusXp,
                 maxCombo,
-                completedModeKeys: ['flashcards']
+                completedModeKeys: ['flashcards'],
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3437,7 +3583,8 @@ export default function App() {
                 xpEarned: 25 + bonusXp,
                 maxCombo,
                 completedModeKeys: ['writing'],
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3469,7 +3616,8 @@ export default function App() {
                 xpEarned: 25 + bonusXp,
                 maxCombo,
                 completedModeKeys: audioModeKeys,
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               });
             }}
           />
@@ -3507,7 +3655,8 @@ export default function App() {
                 maxCombo,
                 isBossWin: true,
                 heartsRemaining,
-                completedModeKeys: ['boss']
+                completedModeKeys: ['boss'],
+                sessionStartedAt: modalOpenedAtRef.current
               });
             }}
           />
@@ -3515,6 +3664,7 @@ export default function App() {
 
         {activeModal?.type === 'mixed_session' && (
           <AdaptiveMixedSessionModal
+            stageId={activeModal.stageId}
             sessionConfig={activeModal.sessionConfig}
             courseWords={allUniqueWordsArray}
             distractorContext={mixedSessionDistractorContext}
@@ -3544,7 +3694,8 @@ export default function App() {
                 xpEarned: (activeModal.sessionConfig?.xpReward || 25) + bonusXp,
                 maxCombo,
                 completedModeKeys: modalitiesInQueue.filter(Boolean),
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               });
             }}
           />
@@ -3556,13 +3707,20 @@ export default function App() {
             speakMandarin={speakMandarin}
             onRecordStudySeconds={handleRecordStudySeconds}
             onClose={() => setActiveModal(null)}
-            onComplete={(matchedWords: any[], scoreXp = 25, maxCombo = 1) =>
+            onComplete={(
+              matchedWords: any[],
+              scoreXp = 25,
+              maxCombo = 1,
+              failedWordKeys: string[] = []
+            ) =>
               handleCompleteStageSession({
                 stageId: null,
                 wordsPracticed: Array.isArray(matchedWords) ? matchedWords : [],
                 xpEarned: scoreXp,
                 maxCombo,
-                completedModeKeys: ['blitz_match']
+                completedModeKeys: ['blitz_match'],
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3590,7 +3748,8 @@ export default function App() {
                 xpEarned: totalXp,
                 maxCombo,
                 completedModeKeys: ['tone_sandhi_drill'],
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3599,6 +3758,7 @@ export default function App() {
         {activeModal?.type === 'tone_pair_drill' && (
           <TonePairDrillModal
             words={activeModal.words || discoveredWords}
+            courseWords={allUniqueWordsArray}
             tonePairStats={progress.tonePairStats || stableEmptyRecord}
             initialPairFilter={activeModal.initialPairFilter || null}
             isSlowMode={progress.isSlowMode}
@@ -3621,7 +3781,8 @@ export default function App() {
                 xpEarned: totalXp,
                 maxCombo,
                 completedModeKeys: ['tone_pair_drill'],
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3632,7 +3793,8 @@ export default function App() {
             courseName={activeCourse?.courseName || ''}
             lesson={activeLesson}
             lessonWords={activeWords}
-            corpusSentences={getAllCorpusSentences()}
+            studiedWords={discoveredWords}
+            corpusSentences={allCorpusSentences}
             masteryMap={progress.mastery || {}}
             courseWords={allUniqueWordsArray}
             showTraditional={Boolean(progress.showTraditional)}
@@ -3667,7 +3829,8 @@ export default function App() {
                 xpEarned: totalXp,
                 maxCombo: totalCorrect,
                 completedModeKeys: ['hsk_mock_exam'],
-                failedWordKeys
+                failedWordKeys,
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3690,7 +3853,8 @@ export default function App() {
                 wordsPracticed: Array.isArray(practicedWords) ? practicedWords : [],
                 xpEarned: totalXp,
                 maxCombo,
-                completedModeKeys: ['numbers_time_lab']
+                completedModeKeys: ['numbers_time_lab'],
+                sessionStartedAt: modalOpenedAtRef.current
               })
             }
           />
@@ -3714,17 +3878,20 @@ export default function App() {
           </div>
         )}
 
-        <ShadowingAudioModal
-          isOpen={isShadowingOpen}
-          onClose={() => setIsShadowingOpen(false)}
-          enrichedUnlockedWords={enrichedDiscoveredWords}
-          activeLessonWords={activeWords}
-          srsSchedule={progress.srsData || (progress as any).srsSchedule || {}}
-          progress={progress}
-          speechRate={NORMAL_SPEECH_RATE}
-          selectedVoiceURI={getGlobalPreferredVoiceURI()}
-          onRecordStudySeconds={handleRecordStudySeconds}
-        />
+        {isShadowingOpen && (
+          <ShadowingAudioModal
+            isOpen={isShadowingOpen}
+            onClose={() => setIsShadowingOpen(false)}
+            enrichedUnlockedWords={enrichedDiscoveredWords}
+            activeLessonWords={activeWords}
+            srsSchedule={progress.srsData || (progress as any).srsSchedule || {}}
+            progress={progress}
+            speechRate={NORMAL_SPEECH_RATE}
+            selectedVoiceURI={getGlobalPreferredVoiceURI()}
+            onRecordStudySeconds={handleRecordStudySeconds}
+          />
+        )}
+        </Suspense>
       </div>
     </div>
     </InspectorPrefsContext.Provider>

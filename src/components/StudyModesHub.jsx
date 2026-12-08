@@ -25,7 +25,8 @@ const GENERATIVE_DRILL_KEYS = [
   'error_spotter',
   'contextual_writing',
   'grammar_lab',
-  'micro_reading'
+  'micro_reading',
+  'paragraph_cloze'
 ];
 
 /** @param {any} props */
@@ -57,6 +58,8 @@ export function StudyModesHub({
   const workbookThreshold = ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder;
   const isBlitzUnlocked = unlockedWordsCount >= blitzThreshold;
   const isWorkbookReady = unlockedWordsCount >= workbookThreshold;
+  const hasStudiedWords = Number(discoveredWordsCount || 0) > 0;
+  const isTonePairReady = Number(discoveredWordsCount || 0) >= 2;
   const isCorpusDrillReady = i0ReadyCount >= 6;
   const isConfusableReady = confusableCount >= 3;
 
@@ -140,13 +143,12 @@ export function StudyModesHub({
           desc: 'Audio-only recall & listening loop with screen wake lock.',
           icon: Headphones,
           iconBg: 'bg-indigo-500/20 text-indigo-300 border-indigo-400/40',
-          statusLabel: Number(discoveredWordsCount || 0) > 0 ? 'Audio Loop' : '0 Studied',
-          statusClass:
-            Number(discoveredWordsCount || 0) > 0
-              ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
-              : 'bg-slate-800 text-slate-400 border-slate-700',
-          actionLabel: 'Listen',
-          onLaunch: () => onOpenShadowing?.()
+          statusLabel: hasStudiedWords ? 'Audio Loop' : '0 Studied',
+          statusClass: hasStudiedWords
+            ? 'bg-indigo-500/20 text-indigo-200 border-indigo-400/40'
+            : 'bg-slate-800 text-slate-400 border-slate-700',
+          actionLabel: hasStudiedWords ? 'Listen' : 'Open Map',
+          onLaunch: () => (hasStudiedWords ? onOpenShadowing?.() : onNavigateTab?.('map'))
         },
         {
           id: 'blitz',
@@ -173,10 +175,10 @@ export function StudyModesHub({
         {
           id: 'generative_lab',
           title: 'Generative Production Lab',
-          desc: 'EN → ZH Translation, Open Cloze, Syntax Transform, Error Spotter, Contextual Writing, Separables & Micro-Reading.',
+          desc: 'EN → ZH Translation, Open Cloze, Syntax Transform, Error Spotter, Contextual Writing, Separables, Micro-Reading & Paragraph Cloze.',
           icon: Sparkles,
           iconBg: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40',
-          statusLabel: `${unlockedGenCount}/7 Unlocked`,
+          statusLabel: `${unlockedGenCount}/${GENERATIVE_DRILL_KEYS.length} Unlocked`,
           statusClass:
             unlockedGenCount > 0
               ? 'bg-emerald-500/20 text-emerald-200 border-emerald-400/40'
@@ -243,13 +245,13 @@ export function StudyModesHub({
           desc: 'Blind disyllabic ear training with a persistent 4×5 tone-pair accuracy heatmap.',
           icon: LayoutGrid,
           iconBg: 'bg-amber-500/20 text-amber-300 border-amber-400/40',
-          statusLabel: isWorkbookReady ? 'Ready' : `${unlockedWordsCount}/${workbookThreshold} Studied`,
-          statusClass: isWorkbookReady
+          statusLabel: isTonePairReady ? 'Ready' : `${Number(discoveredWordsCount || 0)}/2 Studied`,
+          statusClass: isTonePairReady
             ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
             : 'bg-slate-800 text-slate-400 border-slate-700',
-          actionLabel: isWorkbookReady ? 'Train' : 'View',
+          actionLabel: isTonePairReady ? 'Train' : 'View',
           onLaunch: () =>
-            isWorkbookReady && onLaunchTonePairDrill
+            isTonePairReady && onLaunchTonePairDrill
               ? onLaunchTonePairDrill()
               : onNavigateTab?.('practice')
         },

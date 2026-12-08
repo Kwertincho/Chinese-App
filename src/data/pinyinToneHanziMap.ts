@@ -49,7 +49,7 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
 
   // Bilabial: b
   ba: ['八', '拔', '把', '爸'],
-  bo: ['波', '伯', '跛', '簸'],
+  bo: ['波', '伯', '跛', '擘'],
   bai: ['掰', '白', '百', '拜'],
   bei: ['杯', '', '北', '倍'],
   bao: ['包', '雹', '饱', '报'],
@@ -119,7 +119,7 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
   da: ['搭', '答', '打', '大'],
   de: ['', '德', '', ''],
   dai: ['呆', '', '歹', '带'],
-  dei: ['', '', '', ''],
+  dei: ['', '', '得', ''],
   dao: ['刀', '', '岛', '到'],
   dou: ['都', '', '抖', '豆'],
   dan: ['单', '', '胆', '但'],
@@ -177,7 +177,7 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
   ni: ['妮', '泥', '你', '逆'],
   nie: ['捏', '', '', '孽'],
   niao: ['', '', '鸟', '尿'],
-  niu: ['妞', '牛', '扭', '拗'],
+  niu: ['妞', '牛', '扭', ''],
   nian: ['拈', '年', '捻', '念'],
   nin: ['', '您', '', ''],
   niang: ['', '娘', '', '酿'],
@@ -195,7 +195,7 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
   la: ['拉', '旯', '喇', '辣'],
   le: ['', '', '', '乐'],
   lai: ['', '来', '', '赖'],
-  lei: ['勒', '雷', '垒', '累'],
+  lei: ['', '雷', '垒', '累'],
   lao: ['捞', '劳', '老', '烙'],
   lou: ['搂', '楼', '篓', '漏'],
   lan: ['', '蓝', '览', '烂'],
@@ -332,11 +332,11 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
   xun: ['勋', '寻', '', '训'],
 
   // Retroflex: zh
-  zha: ['扎', '炸', '眨', '诈'],
+  zha: ['扎', '闸', '眨', '诈'],
   zhe: ['遮', '折', '者', '这'],
   zhi: ['知', '直', '纸', '志'],
   zhai: ['摘', '宅', '窄', '债'],
-  zhei: ['', '', '', ''],
+  zhei: ['', '', '', '这'],
   zhao: ['招', '', '找', '照'],
   zhou: ['周', '轴', '肘', '昼'],
   zhan: ['沾', '', '展', '站'],
@@ -351,7 +351,7 @@ export const PINYIN_TONE_HANZI_MAP: Record<string, [string, string, string, stri
   zhui: ['追', '', '', '坠'],
   zhuan: ['专', '', '转', '赚'],
   zhun: ['谆', '', '准', ''],
-  zhuang: ['装', '', '奘', '壮'],
+  zhuang: ['装', '', '', '壮'],
 
   // Retroflex: ch
   cha: ['叉', '茶', '镲', '诧'],
@@ -587,22 +587,24 @@ export const MANDARIN_PHONOTACTIC_TABLE: Record<string, ReadonlySet<string>> = {
 /**
  * Clean a raw initial or final string for phonotactic lookup.
  */
-function normalizeInitialAndFinalInput(initial: string, final: string): { init: string; fin: string } {
-  const rawInit = String(initial || '')
-    .trim()
-    .toLowerCase();
-  const init = rawInit === '∅' || rawInit === 'zero' ? '' : rawInit;
-
-  const fin = String(final || '')
+function stripPinyinToneDiacritics(input: string): string {
+  return String(input || '')
     .toLowerCase()
-    .replace(/\s*\(.*\)/g, '')
-    .replace(/^-+/, '')
     .replace(/[āáǎà]/g, 'a')
     .replace(/[ōóǒò]/g, 'o')
     .replace(/[ēéěè]/g, 'e')
     .replace(/[īíǐì]/g, 'i')
     .replace(/[ūúǔù]/g, 'u')
-    .replace(/[ǖǘǚǜ]/g, 'ü')
+    .replace(/[ǖǘǚǜ]/g, 'ü');
+}
+
+function normalizeInitialAndFinalInput(initial: string, final: string): { init: string; fin: string } {
+  const rawInit = stripPinyinToneDiacritics(initial).trim();
+  const init = rawInit === '∅' || rawInit === 'zero' ? '' : rawInit;
+
+  const fin = stripPinyinToneDiacritics(final)
+    .replace(/\s*\(.*\)/g, '')
+    .replace(/^-+/, '')
     .trim();
 
   return { init, fin };
@@ -881,6 +883,16 @@ export function resolveSyllableToneHanzi(
     isToneGap: resolvedHanzi === ''
   };
 }
+
+const DUPLICATE_UMLAUT_ALIAS_KEYS = new Set(['nü', 'nüe', 'lü', 'lüe']);
+
+/**
+ * Total count of unique Mandarin syllables in PINYIN_TONE_HANZI_MAP,
+ * excluding the 4 duplicate ü alias keys ('nü', 'nüe', 'lü', 'lüe').
+ */
+export const UNIQUE_MANDARIN_SYLLABLE_COUNT: number = Object.keys(
+  PINYIN_TONE_HANZI_MAP
+).filter((key) => !DUPLICATE_UMLAUT_ALIAS_KEYS.has(key)).length;
 
 /**
  * List of Mandarin syllables that have 4 distinct, non-empty attested Hanzi across Tones 1–4,

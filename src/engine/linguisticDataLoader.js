@@ -156,51 +156,61 @@ function normalizeClassifiers(rawClassifiers) {
 export const HSK_PREFERRED_POLYPHONE_READINGS = {
   便宜: {
     pinyin: 'piányi',
+    pinyinNum: 'pian2 yi5',
     meaning: 'cheap; inexpensive',
     altReadings: [{ pinyin: 'biànyí', meaning: 'convenient' }]
   },
   地道: {
     pinyin: 'dìdao',
+    pinyinNum: 'di4 dao5',
     meaning: 'authentic; genuine',
     altReadings: [{ pinyin: 'dìdào', meaning: 'tunnel' }]
   },
   更: {
     pinyin: 'gèng',
+    pinyinNum: 'geng4',
     meaning: 'more; even more',
     altReadings: [{ pinyin: 'gēng', meaning: 'to change; watch of night' }]
   },
   少: {
     pinyin: 'shǎo',
+    pinyinNum: 'shao3',
     meaning: 'few; little; less',
     altReadings: [{ pinyin: 'shào', meaning: 'young' }]
   },
   重: {
     pinyin: 'zhòng',
+    pinyinNum: 'zhong4',
     meaning: 'heavy; serious; important',
     altReadings: [{ pinyin: 'chóng', meaning: 'again; to repeat' }]
   },
   长: {
     pinyin: 'cháng',
+    pinyinNum: 'chang2',
     meaning: 'long; length',
     altReadings: [{ pinyin: 'zhǎng', meaning: 'to grow; chief; elder' }]
   },
   还: {
     pinyin: 'hái',
+    pinyinNum: 'hai2',
     meaning: 'still; also; yet',
     altReadings: [{ pinyin: 'huán', meaning: 'to return; to pay back' }]
   },
   乐: {
     pinyin: 'lè',
+    pinyinNum: 'le4',
     meaning: 'happy; cheerful; to laugh',
     altReadings: [{ pinyin: 'yuè', meaning: 'music' }]
   },
   行: {
     pinyin: 'xíng',
+    pinyinNum: 'xing2',
     meaning: 'OK; to walk; capable',
     altReadings: [{ pinyin: 'háng', meaning: 'row; profession; bank' }]
   },
   得: {
     pinyin: 'de',
+    pinyinNum: 'de5',
     meaning: 'structural particle',
     altReadings: [
       { pinyin: 'děi', meaning: 'must; have to' },
@@ -209,61 +219,73 @@ export const HSK_PREFERRED_POLYPHONE_READINGS = {
   },
   觉: {
     pinyin: 'jué',
+    pinyinNum: 'jue2',
     meaning: 'to feel; to think',
     altReadings: [{ pinyin: 'jiào', meaning: 'sleep; nap' }]
   },
   都: {
     pinyin: 'dōu',
+    pinyinNum: 'dou1',
     meaning: 'all; both',
     altReadings: [{ pinyin: 'dū', meaning: 'capital city' }]
   },
   干: {
     pinyin: 'gàn',
+    pinyinNum: 'gan4',
     meaning: 'to do; to work',
     altReadings: [{ pinyin: 'gān', meaning: 'dry; clean' }]
   },
   教: {
     pinyin: 'jiāo',
+    pinyinNum: 'jiao1',
     meaning: 'to teach',
     altReadings: [{ pinyin: 'jiào', meaning: 'religion; teaching' }]
   },
   只: {
     pinyin: 'zhǐ',
+    pinyinNum: 'zhi3',
     meaning: 'only; merely',
     altReadings: [{ pinyin: 'zhī', meaning: 'measure word for animals/single items' }]
   },
   为: {
     pinyin: 'wèi',
+    pinyinNum: 'wei4',
     meaning: 'for; because of',
     altReadings: [{ pinyin: 'wéi', meaning: 'to act as; to become' }]
   },
   差: {
     pinyin: 'chà',
+    pinyinNum: 'cha4',
     meaning: 'poor; lacking; differ',
     altReadings: [{ pinyin: 'chā', meaning: 'difference; discrepancy' }]
   },
   难: {
     pinyin: 'nán',
+    pinyinNum: 'nan2',
     meaning: 'difficult; hard',
     altReadings: [{ pinyin: 'nàn', meaning: 'disaster; hardship' }]
   },
   种: {
     pinyin: 'zhǒng',
+    pinyinNum: 'zhong3',
     meaning: 'kind; type; seed',
     altReadings: [{ pinyin: 'zhòng', meaning: 'to plant; to grow' }]
   },
   数: {
     pinyin: 'shù',
+    pinyinNum: 'shu4',
     meaning: 'number; figure',
     altReadings: [{ pinyin: 'shǔ', meaning: 'to count' }]
   },
   发: {
     pinyin: 'fā',
+    pinyinNum: 'fa1',
     meaning: 'to send; to emit; to develop',
     altReadings: [{ pinyin: 'fà', meaning: 'hair' }]
   },
   空: {
     pinyin: 'kōng',
+    pinyinNum: 'kong1',
     meaning: 'empty; sky; air',
     altReadings: [{ pinyin: 'kòng', meaning: 'free time; blank space' }]
   }
@@ -332,7 +354,7 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
     let pinyin = String(
       transcriptions.y || transcriptions.pinyin || rawEntry.pinyin || ''
     ).trim();
-    const pinyinNum = String(
+    let pinyinNum = String(
       transcriptions.n || transcriptions.numeric || rawEntry.pinyinNum || ''
     ).trim();
 
@@ -389,6 +411,7 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
     let altReadings = [];
     if (polyOverride) {
       pinyin = polyOverride.pinyin;
+      if (polyOverride.pinyinNum) pinyinNum = polyOverride.pinyinNum;
       meaning = polyOverride.meaning;
       altReadings = mergeAltReadings(pinyin, [
         ...(polyOverride.altReadings || []),
@@ -460,11 +483,13 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
   const rawAlts = Array.isArray(rawEntry.altReadings) ? rawEntry.altReadings : [];
 
   let finalPinyin = basePinyin;
+  let finalPinyinNum = rawEntry.pinyinNum ? String(rawEntry.pinyinNum).trim() : '';
   let finalMeaning = baseMeaning;
   let altReadings = [];
 
   if (polyOverride) {
     finalPinyin = polyOverride.pinyin;
+    if (polyOverride.pinyinNum) finalPinyinNum = polyOverride.pinyinNum;
     finalMeaning = polyOverride.meaning;
     const displaced = basePinyin ? [{ pinyin: basePinyin, meaning: baseMeaning }] : [];
     altReadings = mergeAltReadings(finalPinyin, [
@@ -495,7 +520,7 @@ function normalizeStaticLexiconRecord(rawEntry, explicitHanziKey = '') {
         : null,
     radical: rawEntry.radical ? String(rawEntry.radical).trim() : null,
     pinyin: finalPinyin,
-    pinyinNum: rawEntry.pinyinNum ? String(rawEntry.pinyinNum).trim() : '',
+    pinyinNum: finalPinyinNum,
     meaning: finalMeaning
   };
 }
@@ -686,6 +711,20 @@ async function fetchDatasetWithFallback(filename, { activeBaseUrl, forceRefresh 
   const cleanBase = String(activeBaseUrl || DEFAULT_REMOTE_DATA_BASE_URL).replace(/\/+$/, '');
 
   if (cleanBase) {
+    if (forceRefresh) {
+      const jsDelivrMatch = cleanBase.match(
+        /^https:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+)\/([^/@]+)@([^/]+)$/
+      );
+      if (jsDelivrMatch) {
+        const [, owner, repo, ref] = jsDelivrMatch;
+        const rawGithubUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${ref}/${filename}${cacheBust}`;
+        const rawGithubData = await fetchStaticJsonSafely(rawGithubUrl);
+        if (rawGithubData !== null) {
+          return { data: rawGithubData, source: 'remote' };
+        }
+      }
+    }
+
     const remoteUrl = `${cleanBase}/${filename}${cacheBust}`;
     const remoteData = await fetchStaticJsonSafely(remoteUrl);
     if (remoteData !== null) {
@@ -848,7 +887,9 @@ export function getMasterLexiconMap() {
 export function getLexiconEntry(hanzi) {
   const key = String(hanzi || '').trim();
   if (!key) return null;
-  return masterLexiconMap[key] || null;
+  return Object.prototype.hasOwnProperty.call(masterLexiconMap, key)
+    ? masterLexiconMap[key] || null
+    : null;
 }
 
 /**
@@ -864,8 +905,23 @@ export function getPreloadedCurriculum() {
 export function getLessonDialogues(lessonId) {
   const key = String(lessonId || '').trim();
   if (!key) return [];
+  if (!Object.prototype.hasOwnProperty.call(lessonDialoguesMap, key)) return [];
   const entries = lessonDialoguesMap[key];
   return Array.isArray(entries) ? entries : [];
+}
+
+/**
+ * Resets module-level linguistic data caches cleanly for unit tests.
+ */
+export function resetLinguisticDataForTesting() {
+  masterLexiconMap = {};
+  preloadedCurriculum = { version: null, courses: [] };
+  lessonDialoguesMap = {};
+  isLoaded = false;
+  inFlightLoadPromise = null;
+  corpusSource = 'starter';
+  activeDataSource = 'embedded';
+  lastSyncedAt = null;
 }
 
 /**

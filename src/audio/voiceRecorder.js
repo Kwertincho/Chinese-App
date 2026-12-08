@@ -104,6 +104,7 @@ export function useOfflineVoiceRecorder({
   const audioUrlRef = useRef(null);
   const elapsedTimerRef = useRef(null);
   const maxDurationTimerRef = useRef(null);
+  const stopFallbackTimerRef = useRef(null);
   const compareTimersRef = useRef([]);
   const compareIntervalsRef = useRef([]);
   const compareRunIdRef = useRef(0);
@@ -120,6 +121,10 @@ export function useOfflineVoiceRecorder({
     if (maxDurationTimerRef.current) {
       clearTimeout(maxDurationTimerRef.current);
       maxDurationTimerRef.current = null;
+    }
+    if (stopFallbackTimerRef.current) {
+      clearTimeout(stopFallbackTimerRef.current);
+      stopFallbackTimerRef.current = null;
     }
   }, []);
 
@@ -240,14 +245,18 @@ export function useOfflineVoiceRecorder({
     if (recorder && recorder.state && recorder.state !== 'inactive') {
       try {
         recorder.stop();
+        // Let recorder.onstop flush the final trailing audio chunk (critical on iOS Safari)
+        // before stopping stream tracks, with a 600ms safety fallback so the mic never stays open.
+        stopFallbackTimerRef.current = setTimeout(() => {
+          stopFallbackTimerRef.current = null;
+          stopStreamTracks();
+        }, 600);
       } catch {
         stopStreamTracks();
       }
     } else {
       stopStreamTracks();
     }
-    // Always stop stream tracks promptly so the OS mic indicator turns off immediately
-    stopStreamTracks();
   }, [clearRecordingTimers, stopStreamTracks]);
 
   const startRecording = useCallback(async () => {

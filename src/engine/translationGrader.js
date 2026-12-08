@@ -10,7 +10,8 @@ import {
   stripToneMarks
 } from '../utils/mandarinHelpers.js';
 import { TONE_VOWEL_MAP } from '../data/curriculumData.js';
-import { getActiveGrammarSchemas, generateParagraphClozeItem } from './grammarEngine.js';
+import { getActiveGrammarSchemas } from './grammarEngine.js';
+import { getCorpusReadinessStats } from './corpusMiner.js';
 import {
   buildUnlockedPoolMap,
   getParticleEntry,
@@ -91,6 +92,8 @@ function areSyllableListsPhonologicallyEquivalent(userSyls, targetSyls, targetHa
 
     const nextTarget = targetSyls[i + 1];
     const curChar = targetHanziChars[i] || '';
+    const prevChar = i > 0 ? targetHanziChars[i - 1] || '' : '';
+    const nextChar = targetHanziChars[i + 1] || '';
     const prevTarget = i > 0 ? targetSyls[i - 1] : null;
 
     // 3rd + 3rd -> 2nd + 3rd sandhi
@@ -103,8 +106,11 @@ function areSyllableListsPhonologicallyEquivalent(userSyls, targetSyls, targetHa
       }
     }
 
-    // 一 (yi1 <-> yi2 before 4th tone; yi1 <-> yi4 before 1st/2nd/3rd tone, symmetric for pre-sandhied entries)
-    if ((curChar === '一' || (!curChar && t.base === 'yi')) && nextTarget) {
+    // 一 (yi1 <-> yi2 before 4th tone; yi1 <-> yi4 before 1st/2nd/3rd tone, excluding ordinals & calendar dates)
+    const isOrdinalOrCalendarYi =
+      curChar === '一' &&
+      (prevChar === '第' || nextChar === '月' || nextChar === '号' || nextChar === '日');
+    if ((curChar === '一' || (!curChar && t.base === 'yi')) && nextTarget && !isOrdinalOrCalendarYi) {
       if (
         nextTarget.tone === 4 &&
         ((t.tone === 1 && u.tone === 2) || (t.tone === 2 && u.tone === 1))
@@ -119,8 +125,7 @@ function areSyllableListsPhonologicallyEquivalent(userSyls, targetSyls, targetHa
       }
     }
 
-    // Neutral tone flexibility on neutral particles (de, ma, ne, le, ba, guo, zhe) or reduplicated 2nd syllables
-    if (t.tone === 5 && NEUTRAL_ONLY_PARTICLES.has(curChar)) continue;
+    // Neutral tone flexibility on reduplicated 2nd syllables (neutral-only particles require tone 5 when target is tone 5)
     if (u.tone === 5 && prevTarget && prevTarget.base === t.base) continue;
     if (t.tone === 5 && prevTarget && prevTarget.base === t.base && u.tone === prevTarget.tone) continue;
 
@@ -135,9 +140,9 @@ function areSyllableListsPhonologicallyEquivalent(userSyls, targetSyls, targetHa
 // ============================================================================
 
 const EQUIVALENT_PAIR_SWAPS = [
-  { aHanzi: '哪儿', bHanzi: '哪里', aPinyin: 'nǎr', bPinyin: 'nǎlǐ' },
-  { aHanzi: '这儿', bHanzi: '这里', aPinyin: 'zhèr', bPinyin: 'zhèlǐ' },
-  { aHanzi: '那儿', bHanzi: '那里', aPinyin: 'nàr', bPinyin: 'nàlǐ' },
+  { aHanzi: '哪儿', bHanzi: '哪里', aPinyin: 'nǎr', bPinyin: 'nǎlǐ', bPinyinRegex: /nǎl[ǐi]/gi },
+  { aHanzi: '这儿', bHanzi: '这里', aPinyin: 'zhèr', bPinyin: 'zhèlǐ', bPinyinRegex: /zhèl[ǐi]/gi },
+  { aHanzi: '那儿', bHanzi: '那里', aPinyin: 'nàr', bPinyin: 'nàlǐ', bPinyinRegex: /nàl[ǐi]/gi },
   {
     aHanzi: '一点儿',
     bHanzi: '一点',
@@ -148,11 +153,23 @@ const EQUIVALENT_PAIR_SWAPS = [
   }
 ];
 
-const PRONOUN_PINYIN_REGEX = {
-  我: /\bw[ōóǒòo](?=\s|$)/i,
-  你: /\bn[īíǐìi](?=\s|$)/i,
-  他: /\bt[āáǎàa](?=\s|$)/i,
-  她: /\bt[āáǎàa](?=\s|$)/i
+const PRONOUN_PINYIN_PATTERN = {
+  我: 'w[ōóǒòo]',
+  你: 'n[īíǐìi]',
+  他: 't[āáǎàa]',
+  她: 't[āáǎàa]'
+};
+
+const CLOSE_FAMILY_SCHOOL_NOUN_PINYIN = {
+  爸爸: 'b[āáǎàa]\\s*b[āáǎàa]',
+  妈妈: 'm[āáǎàa]\\s*m[āáǎàa]',
+  哥哥: 'g[ēéěèe]\\s*g[ēéěèe]',
+  姐姐: 'j[īíǐìi][ēéěèe]\\s*j[īíǐìi][ēéěèe]',
+  弟弟: 'd[īíǐìi]\\s*d[īíǐìi]',
+  妹妹: 'm[ēéěèe][īíǐìi]\\s*m[ēéěèe][īíǐìi]',
+  老师: 'l[āáǎàa]o\\s*sh[īíǐìi]',
+  朋友: 'p[ēéěèe]ng\\s*y[ōóǒòo]u',
+  家: 'ji[āáǎàa]'
 };
 
 function applyPairEquivalents(variants) {
@@ -206,20 +223,34 @@ function applyPairEquivalents(variants) {
   const deAdditions = [];
   for (const v of current) {
     for (const pron of ['我', '你', '他', '她']) {
+      const pronPat = PRONOUN_PINYIN_PATTERN[pron];
       for (const noun of CLOSE_FAMILY_SCHOOL_NOUNS) {
+        const nounPat = CLOSE_FAMILY_SCHOOL_NOUN_PINYIN[noun];
         const withDe = `${pron}的${noun}`;
         const withoutDe = `${pron}${noun}`;
         if (v.hanzi.includes(withDe)) {
+          let reducedPinyin = '';
+          if (v.pinyin && pronPat && nounPat) {
+            const pairWithDeRe = new RegExp(`\\b(${pronPat})\\s+de\\s+(${nounPat})`, 'i');
+            if (pairWithDeRe.test(v.pinyin)) {
+              reducedPinyin = v.pinyin.replace(pairWithDeRe, '$1 $2').replace(/\s+/g, ' ').trim();
+            }
+          }
           deAdditions.push({
             hanzi: v.hanzi.replace(withDe, withoutDe),
-            pinyin: v.pinyin ? v.pinyin.replace(/\bde\b/i, '').replace(/\s+/g, ' ').trim() : '',
+            pinyin: reducedPinyin,
             isPrimary: false
           });
         } else if (v.hanzi.includes(withoutDe)) {
-          const pronRegex = PRONOUN_PINYIN_REGEX[pron];
           let expandedPinyin = '';
-          if (v.pinyin && pronRegex && pronRegex.test(v.pinyin)) {
-            expandedPinyin = v.pinyin.replace(pronRegex, (m) => `${m} de`).replace(/\s+/g, ' ').trim();
+          if (v.pinyin && pronPat && nounPat) {
+            const pairWithoutDeRe = new RegExp(`\\b(${pronPat})\\s+(${nounPat})`, 'i');
+            if (pairWithoutDeRe.test(v.pinyin)) {
+              expandedPinyin = v.pinyin
+                .replace(pairWithoutDeRe, '$1 de $2')
+                .replace(/\s+/g, ' ')
+                .trim();
+            }
           }
           deAdditions.push({
             hanzi: v.hanzi.replace(withoutDe, withDe),
@@ -970,9 +1001,10 @@ export function getGenerativeEngineReadiness(enrichedUnlockedWords = []) {
       unlockedWordsCount >= 20 &&
       (unlockedSeparableCount >= 2 || unlockedAspectModalCount >= 4);
     const microReadingUnlocked = unlockedWordsCount >= 25 && activeSchemasCount >= 6;
-    const paragraphClozeSample =
-      unlockedWordsCount >= 12 ? generateParagraphClozeItem(safePool) : null;
-    const paragraphClozeUnlocked = unlockedWordsCount >= 12 && Boolean(paragraphClozeSample);
+    const corpusStats = getCorpusReadinessStats(safePool);
+    const paragraphClozeUnlocked =
+      unlockedWordsCount >= 12 &&
+      (activeSchemasCount >= 2 || (corpusStats?.i0Count || 0) >= 2);
     const paragraphClozeTierHint =
       unlockedWordsCount >= 80
         ? '4 discourse blanks'

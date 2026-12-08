@@ -228,16 +228,14 @@ export function speakMandarinGlobal(text, overrideRate = undefined, callbacks = 
     onStart?.(cleanText, resolvedRate);
 
     utterance.onend = () => {
-      if (activeUtteranceRef === utterance) {
-        activeUtteranceRef = null;
-      }
+      if (activeUtteranceRef !== utterance) return;
+      activeUtteranceRef = null;
       onEnd?.(cleanText, resolvedRate);
     };
 
     utterance.onerror = () => {
-      if (activeUtteranceRef === utterance) {
-        activeUtteranceRef = null;
-      }
+      if (activeUtteranceRef !== utterance) return;
+      activeUtteranceRef = null;
       onError?.(cleanText, resolvedRate);
     };
 

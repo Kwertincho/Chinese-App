@@ -10,8 +10,11 @@ import {
   getSrsTrackForModality,
   writeWordSrsEntry,
   computeDualSrsBreakdown,
-  diagnoseWeakestStudyTarget
+  diagnoseWeakestStudyTarget,
+  buildDynamicModalityQueue,
+  getWordSkillTelemetry
 } from '../utils/mandarinHelpers.js';
+import { normalizeLessonDialogueQuestions } from '../components/PracticeAndExamModals.jsx';
 import { CURRENT_SCHEMA_VERSION } from '../data/curriculumData.js';
 
 describe('extractPrimaryMeaning', () => {
@@ -446,5 +449,133 @@ describe('diagnoseWeakestStudyTarget', () => {
     expect(['sentence_builder', 'translation_prod', 'open_cloze', 'contextual_writing']).not.toContain(
       diag.modalityKey
     );
+  });
+});
+
+describe('normalizeLessonDialogueQuestions isCorrect preservation & deterministic shuffle', () => {
+  it('maps opt.isCorrect === true accurately at positions 0, 1, and 2 after deterministic shuffling', () => {
+    const rawQuestions = [
+      {
+        id: 'q_pos_0',
+        question: 'What does speaker A order?',
+        options: [
+          { text: 'Green tea', isCorrect: true },
+          { text: 'Black coffee', isCorrect: false },
+          { text: 'Cold water', isCorrect: false }
+        ]
+      },
+      {
+        id: 'q_pos_1',
+        question: 'Where are they meeting?',
+        options: [
+          { text: 'At the hospital', isCorrect: false },
+          { text: 'At the school library', isCorrect: true },
+          { text: 'At the train station', isCorrect: false }
+        ]
+      },
+      {
+        id: 'q_pos_2',
+        question: 'When does class start?',
+        options: [
+          { text: '7:00 AM', isCorrect: false },
+          { text: '8:00 AM', isCorrect: false },
+          { text: '9:30 AM', isCorrect: true }
+        ]
+      }
+    ];
+
+    const normalizedA = normalizeLessonDialogueQuestions(rawQuestions, 'test_dlg');
+    const normalizedB = normalizeLessonDialogueQuestions(rawQuestions, 'test_dlg');
+
+    expect(normalizedA).toHaveLength(3);
+    expect(normalizedA[0].options[normalizedA[0].correctIndex]).toBe('Green tea');
+    expect(normalizedA[1].options[normalizedA[1].correctIndex]).toBe('At the school library');
+    expect(normalizedA[2].options[normalizedA[2].correctIndex]).toBe('9:30 AM');
+
+    // Deterministic order across repeated calls
+    expect(normalizedA.map((q) => q.options)).toEqual(normalizedB.map((q) => q.options));
+    expect(normalizedA.map((q) => q.correctIndex)).toEqual(normalizedB.map((q) => q.correctIndex));
+  });
+});
+
+describe('buildDynamicModalityQueue session cap & getWordSkillTelemetry completeness', () => {
+  const sample12Words = [
+    { id: 'w1', hanzi: '我', pinyin: 'wǒ', meaning: 'I' },
+    { id: 'w2', hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+    { id: 'w3', hanzi: '他', pinyin: 'tā', meaning: 'he' },
+    { id: 'w4', hanzi: '好', pinyin: 'hǎo', meaning: 'good' },
+    { id: 'w5', hanzi: '是', pinyin: 'shì', meaning: 'to be' },
+    { id: 'w6', hanzi: '茶', pinyin: 'chá', meaning: 'tea' },
+    { id: 'w7', hanzi: '水', pinyin: 'shuǐ', meaning: 'water' },
+    { id: 'w8', hanzi: '书', pinyin: 'shū', meaning: 'book' },
+    { id: 'w9', hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' },
+    { id: 'w10', hanzi: '学生', pinyin: 'xuésheng', meaning: 'student' },
+    { id: 'w11', hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' },
+    { id: 'w12', hanzi: '中国', pinyin: 'zhōngguó', meaning: 'China' }
+  ];
+
+  it('respects explicit maxSteps (5, 10, 20) without doubling the session length', () => {
+    const q5 = buildDynamicModalityQueue(
+      sample12Words.slice(0, 5),
+      ['listening', 'cloze', 'sentence_builder'],
+      'Review 5',
+      0,
+      [],
+      0,
+      sample12Words,
+      undefined,
+      { maxSteps: 5 }
+    );
+    expect(q5.length).toBeLessThanOrEqual(5);
+    expect(q5.length).toBe(5);
+
+    const q10 = buildDynamicModalityQueue(
+      sample12Words.slice(0, 10),
+      ['listening', 'cloze', 'sentence_builder'],
+      'Review 10',
+      0,
+      [],
+      0,
+      sample12Words,
+      undefined,
+      { maxSteps: 10 }
+    );
+    expect(q10.length).toBeLessThanOrEqual(10);
+    expect(q10.length).toBe(10);
+
+    const q20 = buildDynamicModalityQueue(
+      sample12Words,
+      ['listening', 'cloze', 'sentence_builder'],
+      'Review 20',
+      0,
+      [],
+      0,
+      sample12Words,
+      undefined,
+      { maxSteps: 20 }
+    );
+    expect(q20.length).toBeLessThanOrEqual(20);
+  });
+
+  it('exposes meaning_mc, reverse_meaning_mc, and dictation keys in getWordSkillTelemetry', () => {
+    const telemetry = getWordSkillTelemetry(
+      {
+        朋友: {
+          meaning_mc: { mistakes: 2, completions: 5 },
+          reverse_meaning_mc: { mistakes: 1, completions: 3 },
+          dictation: { mistakes: 4, completions: 2 }
+        }
+      },
+      { id: 'w11', hanzi: '朋友' }
+    );
+
+    expect(telemetry.meaning_mc).toEqual({ mistakes: 2, completions: 5 });
+    expect(telemetry.reverse_meaning_mc).toEqual({ mistakes: 1, completions: 3 });
+    expect(telemetry.dictation).toEqual({ mistakes: 4, completions: 2 });
+
+    const emptyTelemetry = getWordSkillTelemetry({}, { id: 'w1', hanzi: '我' });
+    expect(emptyTelemetry.meaning_mc).toEqual({ mistakes: 0, completions: 0 });
+    expect(emptyTelemetry.reverse_meaning_mc).toEqual({ mistakes: 0, completions: 0 });
+    expect(emptyTelemetry.dictation).toEqual({ mistakes: 0, completions: 0 });
   });
 });

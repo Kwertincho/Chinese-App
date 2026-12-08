@@ -185,10 +185,11 @@ export function OfflineIndicator() {
 }
 
 const UPDATE_CHECK_THROTTLE_MS = 30 * 60 * 1000;
+let updateBannerDismissed = false;
 
 export function PWAUpdateBanner() {
   const [waitingWorker, setWaitingWorker] = useState(null);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(updateBannerDismissed);
   const hasReloadedRef = useRef(false);
   const lastUpdateCheckRef = useRef(0);
   const regRef = useRef(null);
@@ -199,21 +200,31 @@ export function PWAUpdateBanner() {
     let isMounted = true;
     let activeReg = null;
     let installingWorkerRef = null;
+    let installingStateChangeHandler = null;
+
+    const detachInstallingListener = () => {
+      if (installingWorkerRef && installingStateChangeHandler) {
+        installingWorkerRef.removeEventListener('statechange', installingStateChangeHandler);
+      }
+      installingWorkerRef = null;
+      installingStateChangeHandler = null;
+    };
 
     const attachInstallingListener = (worker) => {
+      detachInstallingListener();
       if (!worker) return;
       installingWorkerRef = worker;
-      const handleStateChange = () => {
+      installingStateChangeHandler = () => {
         if (!isMounted) return;
         if (worker.state === 'installed' && navigator.serviceWorker.controller) {
           setWaitingWorker(worker);
-          setDismissed(false);
+          setDismissed(updateBannerDismissed);
         }
       };
-      worker.addEventListener('statechange', handleStateChange);
+      worker.addEventListener('statechange', installingStateChangeHandler);
       if (worker.state === 'installed' && navigator.serviceWorker.controller) {
         setWaitingWorker(worker);
-        setDismissed(false);
+        setDismissed(updateBannerDismissed);
       }
     };
 
@@ -240,7 +251,7 @@ export function PWAUpdateBanner() {
 
         if (reg.waiting) {
           setWaitingWorker(reg.waiting);
-          setDismissed(false);
+          setDismissed(updateBannerDismissed);
         }
         if (reg.installing) {
           attachInstallingListener(reg.installing);
@@ -270,7 +281,7 @@ export function PWAUpdateBanner() {
       if (activeReg) {
         activeReg.removeEventListener('updatefound', handleUpdateFound);
       }
-      installingWorkerRef = null;
+      detachInstallingListener();
     };
   }, []);
 
@@ -310,7 +321,10 @@ export function PWAUpdateBanner() {
         </button>
         <button
           type="button"
-          onClick={() => setDismissed(true)}
+          onClick={() => {
+            updateBannerDismissed = true;
+            setDismissed(true);
+          }}
           aria-label="Dismiss update notification"
           className="p-1 rounded-[2px] bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 hover:text-white"
         >

@@ -24,7 +24,7 @@ import {
   PHONOLOGY_RULES_QUIZ_ITEMS,
   SANDBOX_INITIALS,
   SANDBOX_FINALS,
-  PINYIN_TONE_HANZI_MAP,
+  UNIQUE_MANDARIN_SYLLABLE_COUNT,
   QUIZ_ATTESTED_4_TONE_SYLLABLES,
   isValidMandarinSyllable,
   registerCourseWordsForPhonetics,
@@ -183,7 +183,7 @@ const PHONETICS_HUB_MODULES = [
     hanzi: '拼音与声调',
     subtitle: 'Pīnyīn • Syllable Builder',
     description: 'Initial × Final Sandbox + 4-Tone Ear Drill.',
-    learnBadge: `${Object.keys(PINYIN_TONE_HANZI_MAP).length} Syllables`,
+    learnBadge: `${UNIQUE_MANDARIN_SYLLABLE_COUNT} Syllables`,
     practiceBadge: '4-Tone Ear Drill',
     icon: Sliders,
     accentBorder: 'border-emerald-500/60 hover:border-emerald-400',
@@ -413,7 +413,7 @@ export function PhoneticsStudioView({
 
   const handleToggleGlobalSpeed = () => {
     soundFX.playPop();
-    onSetSlowMode?.(!isSlowMode);
+    onSetSlowMode?.(!isSlowMode, '');
   };
 
   const handleSelectGlobalTone = (nextTone) => {
@@ -643,7 +643,7 @@ export function PhoneticsStudioView({
         <div className="rounded-[2px] bg-gradient-to-br from-slate-800 via-slate-900 to-slate-950 border-2 border-sky-500/60 p-4 space-y-2.5 shadow-xl">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-[2px] bg-sky-500/20 text-sky-300 border border-sky-400/50">
-              Mandarin Phonetics &amp; IPA Lab • {Object.keys(PINYIN_TONE_HANZI_MAP).length} Syllables
+              Mandarin Phonetics &amp; IPA Lab • {UNIQUE_MANDARIN_SYLLABLE_COUNT} Syllables
             </span>
             <button
               type="button"
@@ -2006,7 +2006,7 @@ export function PhoneticsStudioView({
             </div>
 
             {/* Category filter bar */}
-            <div className="grid grid-cols-5 gap-1 bg-slate-950 p-1 rounded-[2px] border border-slate-800">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-slate-950 p-1 rounded-[2px] border border-slate-800">
               {PHONOLOGY_RULE_CATEGORIES.map((cat) => {
                 const active = activeRuleCategory === cat.id;
                 return (
@@ -2017,7 +2017,7 @@ export function PhoneticsStudioView({
                       soundFX.playPop();
                       setActiveRuleCategory(cat.id);
                     }}
-                    className={`py-1.5 px-1 rounded-[2px] text-[10px] font-black transition-all truncate ${
+                    className={`shrink-0 whitespace-nowrap py-1.5 px-2.5 rounded-[2px] text-[10px] font-black transition-all ${
                       active
                         ? 'bg-amber-600 text-white border border-amber-300 shadow'
                         : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -2188,7 +2188,7 @@ export function PhoneticsStudioView({
             </div>
 
             {/* Category Filter Bar */}
-            <div className="grid grid-cols-5 gap-1 bg-slate-950 p-1 rounded-[2px] border border-slate-800">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-slate-950 p-1 rounded-[2px] border border-slate-800">
               {PHONOLOGY_RULE_CATEGORIES.map((cat) => {
                 const active = ruleQuizCategory === cat.id;
                 return (
@@ -2196,7 +2196,7 @@ export function PhoneticsStudioView({
                     key={cat.id}
                     type="button"
                     onClick={() => handleChangeRuleQuizCategory(cat.id)}
-                    className={`py-1.5 px-1 rounded-[2px] text-[10px] font-black transition-all truncate ${
+                    className={`shrink-0 whitespace-nowrap py-1.5 px-2.5 rounded-[2px] text-[10px] font-black transition-all ${
                       active
                         ? 'bg-amber-600 text-white border border-amber-300 shadow'
                         : 'text-slate-400 hover:text-slate-200 border border-transparent'

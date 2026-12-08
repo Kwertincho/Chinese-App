@@ -154,7 +154,7 @@ export function ShadowingAudioModal({
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const [ttsWarning, setTtsWarning] = useState('');
 
-  useSessionTimer(Boolean(isOpen && isPlaying), onRecordStudySeconds);
+  const { flushSessionTime } = useSessionTimer(Boolean(isOpen && isPlaying), onRecordStudySeconds);
 
   const cycleRunIdRef = useRef(0);
   const activeTimersRef = useRef([]);
@@ -284,6 +284,8 @@ export function ShadowingAudioModal({
   }, [enrichedByHanzi, safeLessonWords, safeSrsSchedule, progress, openedAtMs]);
 
   const playlist = deckLists[deckFilter] || [];
+  const playlistRef = useRef(playlist);
+  playlistRef.current = playlist;
 
   // Refresh SRS timestamp and default to a non-empty deck filter when opening the modal
   useEffect(() => {
@@ -335,16 +337,18 @@ export function ShadowingAudioModal({
   // Cleanup on modal close or unmount
   useEffect(() => {
     if (!isOpen) {
+      flushSessionTime();
       clearTimersAndSpeech();
       releaseWakeLock();
       setIsPlaying(false);
       setActivePhase('idle');
     }
     return () => {
+      flushSessionTime();
       clearTimersAndSpeech();
       releaseWakeLock();
     };
-  }, [isOpen, clearTimersAndSpeech, releaseWakeLock]);
+  }, [isOpen, flushSessionTime, clearTimersAndSpeech, releaseWakeLock]);
 
   const waitCancelable = useCallback((ms, runId) => {
     return new Promise((resolve) => {
@@ -396,8 +400,12 @@ export function ShadowingAudioModal({
             utterance.voice = voice;
           }
 
-          // Safety watchdog in case a mobile WebView fails to emit onend
-          const maxWaitMs = Math.max(4500, Math.min(18000, cleanText.length * 360 + 2500));
+          // Safety watchdog in case a mobile WebView fails to emit onend (scaled for 0.65x slow playback)
+          const safeRate = Math.max(0.5, Number(rate) || 1.0);
+          const maxWaitMs = Math.max(
+            4500,
+            Math.min(24000, Math.round((cleanText.length * 360) / safeRate + 2500))
+          );
           const watchdogId = setTimeout(() => {
             activeTimersRef.current = activeTimersRef.current.filter((t) => t !== watchdogId);
             if (activeUtteranceRef.current === utterance) {
@@ -475,14 +483,15 @@ export function ShadowingAudioModal({
   // Core Hands-Free Playback Cycle Effect
   useEffect(() => {
     if (!isOpen || !isPlaying) return;
-    if (playlist.length === 0) {
+    const activePlaylist = playlistRef.current;
+    if (activePlaylist.length === 0) {
       setIsPlaying(false);
       setActivePhase('idle');
       return;
     }
 
-    const safeIdx = currentIndex % playlist.length;
-    const card = playlist[safeIdx];
+    const safeIdx = currentIndex % activePlaylist.length;
+    const card = activePlaylist[safeIdx];
     if (!card) return;
 
     clearTimersAndSpeech();
@@ -562,7 +571,8 @@ export function ShadowingAudioModal({
       const okEndGap = await waitCancelable(650, runId);
       if (!okEndGap || cycleRunIdRef.current !== runId) return;
 
-      if (safeIdx + 1 < playlist.length) {
+      const latestPlaylistLength = playlistRef.current.length;
+      if (safeIdx + 1 < latestPlaylistLength) {
         setCurrentIndex(safeIdx + 1);
       } else if (loopPlaylistRef.current) {
         setCurrentIndex(0);
@@ -581,7 +591,8 @@ export function ShadowingAudioModal({
     isOpen,
     isPlaying,
     currentIndex,
-    playlist,
+    playlist.length,
+    deckFilter,
     speechRate,
     selectedVoiceURI,
     clearTimersAndSpeech,
@@ -603,6 +614,7 @@ export function ShadowingAudioModal({
     if (playlist.length === 0) return;
     if (isPlaying) {
       soundFX.playPop();
+      flushSessionTime();
       clearTimersAndSpeech();
       setIsPlaying(false);
       setActivePhase('idle');
@@ -628,6 +640,7 @@ export function ShadowingAudioModal({
 
   const handleChangeFilter = (nextFilter) => {
     soundFX.playPop();
+    flushSessionTime();
     clearTimersAndSpeech();
     setIsPlaying(false);
     setActivePhase('idle');
@@ -636,6 +649,7 @@ export function ShadowingAudioModal({
   };
 
   const handleClose = () => {
+    flushSessionTime();
     clearTimersAndSpeech();
     releaseWakeLock();
     setIsPlaying(false);
@@ -942,7 +956,7 @@ export function ShadowingAudioModal({
                 No cards in &ldquo;{DECK_FILTERS.find((d) => d.id === deckFilter)?.label}&rdquo; yet
               </p>
               <p className="font-clarity text-xs text-slate-400">
-                Switch to &ldquo;Current Lesson&rdquo; or &ldquo;All Unlocked&rdquo; above to start hands-free audio shadowing.
+                Switch to &ldquo;Current Lesson&rdquo; or &ldquo;All Studied&rdquo; above to start hands-free audio shadowing.
               </p>
             </div>
           )}
@@ -1017,6 +1031,7 @@ export function ShadowingAudioModal({
                 : 1.0
             }
             onBeforeRecord={() => {
+              flushSessionTime();
               clearTimersAndSpeech();
               setIsPlaying(false);
               setActivePhase('idle');

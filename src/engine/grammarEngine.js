@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { enrichWordEntry } from './lexiconEnricher.js';
+import { getMasterLexiconMap } from './linguisticDataLoader.js';
 import {
   GRAMMAR_SCHEMAS,
   buildUnlockedPoolMap,
@@ -109,6 +110,41 @@ function safeSlotFilter(slotDef, word, chosen, poolMap) {
   }
 }
 
+function createMulberry32(seed) {
+  let state = (Math.floor(seed) >>> 0) || 1;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleCopyWithRng(arr = [], rng = Math.random) {
+  const copy = [...arr];
+  const nextRand = typeof rng === 'function' ? rng : Math.random;
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(nextRand() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function scoreDeterministicCandidate(word) {
+  const priorityWeight = getWordPriorityWeight(word);
+  const feats = word?.features || word?.linguistics?.features || [];
+  const cls = word?.classifiers || word?.linguistics?.classifiers || [];
+  const hasValence = Boolean(word?.valence || word?.linguistics?.valence);
+  return (
+    priorityWeight * 10 +
+    (hasValence ? 4 : 0) +
+    (Array.isArray(feats) ? Math.min(feats.length, 6) * 1.5 : 0) +
+    (Array.isArray(cls) ? Math.min(cls.length, 4) * 1.2 : 0)
+  );
+}
+
 /**
  * Backtracking slot solver that finds a semantically valid slot assignment for
  * a schema strictly from `pool`, optionally locking `targetWord` into one of
@@ -122,7 +158,8 @@ function findSlotAssignment(
     targetWord = null,
     fixedSlots = null,
     focusSet = null,
-    srsSet = null
+    srsSet = null,
+    deterministic = false
   } = {}
 ) {
   if (!schema || !Array.isArray(pool) || pool.length === 0) return null;
@@ -134,10 +171,12 @@ function findSlotAssignment(
 
   const slotDefs = Array.isArray(schema.slots) ? schema.slots : [];
   const chosen = fixedSlots ? { ...fixedSlots } : {};
+  const maxSteps = deterministic ? 800 : MAX_BACKTRACK_STEPS;
+  const branchCap = deterministic ? 24 : 8;
   let steps = 0;
 
   const solve = (slotIdx, targetPlaced) => {
-    if (steps >= MAX_BACKTRACK_STEPS) return false;
+    if (steps >= maxSteps) return false;
     steps += 1;
 
     if (slotIdx >= slotDefs.length) {
@@ -159,20 +198,26 @@ function findSlotAssignment(
     let candidates = pool.filter((w) => safeSlotFilter(slotDef, w, chosen, poolMap));
     if (candidates.length === 0) return false;
 
-    // Prioritize targetWord first if it fits this slot, then focus/SRS words + light randomness
+    // Prioritize targetWord first if it fits this slot, then deterministic valence/priority or focus/SRS + light randomness
     candidates = candidates
       .map((w) => ({
         w,
         score:
           (targetHanzi && w.hanzi === targetHanzi && !targetPlaced ? 100 : 0) +
-          scoreCandidateWord(w, { focusSet, srsSet })
+          (deterministic
+            ? scoreDeterministicCandidate(w)
+            : scoreCandidateWord(w, { focusSet, srsSet }))
       }))
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) =>
+        b.score !== a.score
+          ? b.score - a.score
+          : String(a.w?.hanzi || '').localeCompare(String(b.w?.hanzi || ''))
+      )
       .map((entry) => entry.w);
 
-    const maxBranch = Math.min(candidates.length, 8);
+    const maxBranch = Math.min(candidates.length, branchCap);
     for (let i = 0; i < maxBranch; i++) {
-      if (steps >= MAX_BACKTRACK_STEPS) return false;
+      if (steps >= maxSteps) return false;
       const cand = candidates[i];
       chosen[role] = cand;
       const nowPlaced = targetPlaced || (targetHanzi && cand.hanzi === targetHanzi);
@@ -244,7 +289,7 @@ export function getActiveGrammarSchemas(enrichedUnlockedWords = []) {
     return GRAMMAR_SCHEMAS.filter((schema) => {
       try {
         if (!checkRequiredParticlesUnlocked(schema, poolMap)) return false;
-        return Boolean(findSlotAssignment(schema, pool, poolMap));
+        return Boolean(findSlotAssignment(schema, pool, poolMap, { deterministic: true }));
       } catch (err) {
         console.warn('[GrammarEngine] Active schema check failed:', schema?.id, err);
         return false;
@@ -1216,6 +1261,27 @@ function buildComprehensionQuestionFromSentence(
     };
   }
 
+  if (schemaId === 'past_neg_mei' && slots?.object && slots?.verb) {
+    const ans = slots.object;
+    const verbBase = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, { subjectType: '1pl' });
+    const distractors = pickDistractorWords(ans, pool, (w) => getWordPos(w) === getWordPos(ans));
+    if (distractors.length < 3) return null;
+    return {
+      id: `mr_q_${qIndex}_${schemaId}`,
+      prompt: `What did ${displayProtagonist} NOT ${verbBase} in the passage?`,
+      options: shuffleCopy([
+        { id: `mr_opt_ok_${qIndex}`, text: realizeEnglishNoun(ans.enGloss || ans.meaning, { count: 1 }), hanzi: ans.hanzi, isCorrect: true },
+        ...distractors.map((d, idx) => ({
+          id: `mr_opt_d_${qIndex}_${idx}`,
+          text: realizeEnglishNoun(d.enGloss || d.meaning, { count: 1 }),
+          hanzi: d.hanzi,
+          isCorrect: false
+        }))
+      ]),
+      explanation: `${sentence.hanzi} (${sentence.pinyin}) — "${sentence.english}"`
+    };
+  }
+
   if (slots?.object && slots?.verb) {
     const ans = slots.object;
     const verbBase = realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, { subjectType: '1pl' });
@@ -1455,8 +1521,8 @@ const PARAGRAPH_CLOZE_DISCOURSE_SCHEMA_IDS = [
   'bu_a_bu_b',
   'degree_complement_extreme',
   'directional_complement',
-  'causal_yinwei_suoyi',
-  'concessive_suiran_danshi',
+  'cause_yinwei_suoyi',
+  'concession_suiran_danshi',
   'choice_haishi_q',
   'choice_huozhe_stmt',
   'progressive_zhengzai',
@@ -1506,7 +1572,11 @@ function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
     });
   }
 
+  const masterLexicon = getMasterLexiconMap() || {};
+  const hasMasterLexicon = Object.keys(masterLexicon).length > 0;
+
   const effectiveMaxLen = Math.max(
+    4,
     maxWordLen,
     ...Array.from(localTokenMap.keys()).map((k) => k.length)
   );
@@ -1533,7 +1603,7 @@ function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
       continue;
     }
 
-    // Greedy longest-match against studied poolMap first, then localTokenMap
+    // Greedy longest-match against studied poolMap first, then localTokenMap, then master lexicon
     let matched = null;
     let matchedStudied = false;
     let matchedWord = null;
@@ -1556,6 +1626,18 @@ function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
           matched = cand;
           matchedStudied = poolMap.has(cand);
           matchedWord = poolMap.get(cand) || localTokenMap.get(cand);
+          break;
+        }
+      }
+    }
+
+    if (!matched && hasMasterLexicon) {
+      for (let len = upper; len >= 2; len--) {
+        const cand = rawHanzi.slice(idx, idx + len);
+        if (Object.prototype.hasOwnProperty.call(masterLexicon, cand)) {
+          matched = cand;
+          matchedStudied = false;
+          matchedWord = masterLexicon[cand];
           break;
         }
       }
@@ -1585,12 +1667,13 @@ function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
   return tokens;
 }
 
-function scoreBlankCandidate(token, tier) {
+function scoreBlankCandidate(token, tier, rng = Math.random) {
   const h = token.hanzi;
   const pos = token.pos || '';
   const isDiscourse = PARAGRAPH_CLOZE_DISCOURSE_SET.has(h);
   const isParticle = PARAGRAPH_CLOZE_PARTICLE_SET.has(h);
-  let score = 5 + Math.random() * 6;
+  const nextRand = typeof rng === 'function' ? rng : Math.random;
+  let score = 5 + nextRand() * 6;
 
   if (tier === 3) {
     if (isDiscourse) score += 70;
@@ -1631,6 +1714,8 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
       ? options.customSentences.filter((s) => s && typeof s.hanzi === 'string' && s.hanzi.trim())
       : null;
     const isCustom = Boolean(customSentences && customSentences.length >= 2);
+    const hasSeed = typeof options?.seed === 'number' && Number.isFinite(options.seed);
+    const rng = hasSeed ? createMulberry32(options.seed) : Math.random;
 
     if (!isCustom && pool.length < 12) {
       return null;
@@ -1647,37 +1732,43 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
     }
 
     const n = pool.length;
+    const MAX_CUSTOM_LINES = 6;
     let tier = 1;
     let targetSentences = 2;
     let targetBlanks = 2;
     let distractorCount = 2;
-    let tierLabel = 'HSK 1–2 • 2 Blanks';
+    let activeCustomWindow = null;
 
     if (isCustom) {
-      const lineCount = Math.min(4, customSentences.length);
+      if (customSentences.length > MAX_CUSTOM_LINES) {
+        const maxStart = customSentences.length - MAX_CUSTOM_LINES;
+        const startIdx = hasSeed
+          ? Math.abs(Math.floor(options.seed)) % (maxStart + 1)
+          : Math.floor(rng() * (maxStart + 1));
+        activeCustomWindow = customSentences.slice(startIdx, startIdx + MAX_CUSTOM_LINES);
+      } else {
+        activeCustomWindow = customSentences;
+      }
+      const lineCount = activeCustomWindow.length;
       targetSentences = lineCount;
-      targetBlanks = Math.min(4, Math.max(2, lineCount >= 4 ? 4 : lineCount));
+      targetBlanks = Math.min(5, Math.max(2, lineCount >= 4 ? Math.min(5, lineCount) : lineCount));
       distractorCount = 2;
       tier = lineCount >= 4 ? 3 : lineCount === 3 ? 2 : 1;
-      tierLabel = `Lesson Reading • ${targetBlanks} Blanks`;
     } else if (n >= 80) {
       tier = 3;
       targetSentences = 4;
       targetBlanks = 4;
       distractorCount = 2;
-      tierLabel = 'HSK 3–9 • 4 Discourse Blanks';
     } else if (n >= 35) {
       tier = 2;
       targetSentences = 3;
       targetBlanks = 3;
       distractorCount = 2;
-      tierLabel = 'HSK 2–3 • 3 Blanks';
     } else {
       tier = 1;
       targetSentences = n >= 20 ? 3 : 2;
       targetBlanks = 2;
       distractorCount = n >= 16 ? 2 : 1;
-      tierLabel = 'HSK 1–2 • 2 Blanks';
     }
 
     const candidateSentences = [];
@@ -1703,7 +1794,7 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
     };
 
     if (isCustom) {
-      customSentences.slice(0, 4).forEach((line) => pushCandidate(line, 'custom_dialogue'));
+      activeCustomWindow.forEach((line) => pushCandidate(line, 'custom_dialogue'));
     } else {
       // 1. Mine strictly i+0 natural corpus sentences
       try {
@@ -1715,13 +1806,13 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
         console.warn('[GrammarEngine] ParagraphCloze corpus mining skipped:', err);
       }
 
-      // 2. For Tier 3 (80+ words), proactively generate HSK 2-4+ discourse schemas first
+      // 2. For Tier 2-3, proactively generate HSK 2-4+ discourse schemas first
       if (tier >= 2) {
-        const discourseSchemas = shuffleCopy(PARAGRAPH_CLOZE_DISCOURSE_SCHEMA_IDS);
+        const discourseSchemas = shuffleCopyWithRng(PARAGRAPH_CLOZE_DISCOURSE_SCHEMA_IDS, rng);
         for (let i = 0; i < discourseSchemas.length && candidateSentences.length < 14; i++) {
           const schema = SCHEMA_BY_ID.get(discourseSchemas[i]);
           if (!schema || !checkRequiredParticlesUnlocked(schema, poolMap)) continue;
-          const slots = findSlotAssignment(schema, pool, poolMap);
+          const slots = findSlotAssignment(schema, pool, poolMap, { deterministic: hasSeed });
           if (!slots) continue;
           const realized = finalizeGeneratedSentence(schema, slots, poolMap);
           if (realized) pushCandidate(realized, 'procedural');
@@ -1729,7 +1820,7 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
       }
 
       // 3. Supplement with diverse schema-generated sentences from the studied pool
-      const shuffledPool = weightedShuffleWords(pool);
+      const shuffledPool = hasSeed ? shuffleCopyWithRng(pool, rng) : weightedShuffleWords(pool);
       const usedSchemas = [];
       for (let i = 0; i < shuffledPool.length && candidateSentences.length < 12; i++) {
         const sent = generateSentenceForWord(shuffledPool[i], pool, {
@@ -1757,12 +1848,12 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
       ? candidateSentences
       : tier === 3
         ? [
-            ...shuffleCopy(candidateSentences.filter((s) => s.hasDiscourse)),
-            ...shuffleCopy(candidateSentences.filter((s) => !s.hasDiscourse))
+            ...shuffleCopyWithRng(candidateSentences.filter((s) => s.hasDiscourse), rng),
+            ...shuffleCopyWithRng(candidateSentences.filter((s) => !s.hasDiscourse), rng)
           ]
-        : shuffleCopy(candidateSentences);
+        : shuffleCopyWithRng(candidateSentences, rng);
 
-    // Pick initial passage sentences (2-4)
+    // Pick initial passage sentences (2-4, or up to 6 for custom dialogues)
     const selectedSentences = orderedCandidates.slice(0, Math.min(targetSentences, orderedCandidates.length));
 
     // Helper to pick unique blanks from a sentence list
@@ -1792,7 +1883,7 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
               tokenIdx: tIdx,
               answerHanzi: tok.hanzi,
               posHint: tok.pos || 'word',
-              score: scoreBlankCandidate(tok, tier) + studiedBonus
+              score: scoreBlankCandidate(tok, tier, rng) + studiedBonus
             });
           });
         });
@@ -1836,9 +1927,14 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
 
     let chosenBlanks = pickBlanksForSentences(selectedSentences, targetBlanks);
 
-    // If not enough blanks yet and more candidate sentences exist, append up to 4 sentences
+    // If not enough blanks yet and more candidate sentences exist, append up to limit
+    const maxPassageLines = isCustom ? MAX_CUSTOM_LINES : 4;
     let extraIdx = selectedSentences.length;
-    while (chosenBlanks.length < targetBlanks && extraIdx < orderedCandidates.length && selectedSentences.length < 4) {
+    while (
+      chosenBlanks.length < targetBlanks &&
+      extraIdx < orderedCandidates.length &&
+      selectedSentences.length < maxPassageLines
+    ) {
       selectedSentences.push(orderedCandidates[extraIdx]);
       extraIdx += 1;
       chosenBlanks = pickBlanksForSentences(selectedSentences, targetBlanks);
@@ -1850,22 +1946,33 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
       if (chosenBlanks.length < 2) return null;
     }
 
+    const actualBlankCount = chosenBlanks.length;
+    const tierLabel = isCustom
+      ? `Lesson Reading • ${actualBlankCount} Blanks`
+      : tier === 3
+        ? `HSK 3–9 • ${actualBlankCount} Discourse Blanks`
+        : tier === 2
+          ? `HSK 2–3 • ${actualBlankCount} Blanks`
+          : `HSK 1–2 • ${actualBlankCount} Blanks`;
+
     // Build Word Bank strictly from blank answers + studied distractors from `pool`
     const answerSet = new Set(chosenBlanks.map((b) => b.answerHanzi));
     const blankPosHints = new Set(chosenBlanks.map((b) => b.posHint));
 
     const distractorCandidates = pool.filter((w) => !answerSet.has(w.hanzi));
-    const matchedPosDistractors = shuffleCopy(
+    const matchedPosDistractors = shuffleCopyWithRng(
       distractorCandidates.filter((w) => {
         const hint = getPosHintLabel(w, w.hanzi);
         return (
           blankPosHints.has(hint) ||
           (tier === 3 && PARAGRAPH_CLOZE_DISCOURSE_SET.has(w.hanzi))
         );
-      })
+      }),
+      rng
     );
-    const otherDistractors = shuffleCopy(
-      distractorCandidates.filter((w) => !matchedPosDistractors.some((m) => m.hanzi === w.hanzi))
+    const otherDistractors = shuffleCopyWithRng(
+      distractorCandidates.filter((w) => !matchedPosDistractors.some((m) => m.hanzi === w.hanzi)),
+      rng
     );
     const chosenDistractors = [...matchedPosDistractors, ...otherDistractors].slice(0, distractorCount);
 
@@ -1888,7 +1995,9 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
         : Array.from(finalSourceTypes)[0] || 'procedural';
 
     return {
-      id: `pcloze_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+      id: hasSeed
+        ? `pcloze_seed_${Math.floor(options.seed)}_${Math.floor(rng() * 10000)}`
+        : `pcloze_${Date.now()}_${Math.floor(rng() * 10000)}`,
       title:
         options?.title ||
         (isCustom
@@ -1909,7 +2018,7 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
         }))
       })),
       blanks: chosenBlanks,
-      wordBank: shuffleCopy(rawWordBank),
+      wordBank: shuffleCopyWithRng(rawWordBank, rng),
       sourceType
     };
   } catch (err) {

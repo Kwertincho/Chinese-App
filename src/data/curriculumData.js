@@ -305,6 +305,11 @@ export const MODALITY_META = {
     shortLabel: 'Listening',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
   },
+  dictation: {
+    label: 'Audio Dictation',
+    shortLabel: 'Dictation',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+  },
   speaking: {
     label: 'Oral Speaking',
     shortLabel: 'Speaking',
@@ -516,7 +521,7 @@ export const KNOWN_CHARACTER_INFO = {
   做: { pinyin: 'zuò', meaning: 'to do / make', radical: '亻 (Person, 2 strokes)' },
   作: { pinyin: 'zuò', meaning: 'to work / do / compose', radical: '亻 (Person, 2 strokes)' },
   睡: { pinyin: 'shuì', meaning: 'to sleep', radical: '目 (Eye, 5 strokes)' },
-  觉: { pinyin: 'jiào', meaning: 'sleep (睡觉) / feel (jué)', radical: '见 (See, 4 strokes)' },
+  觉: { pinyin: 'jué', meaning: 'to feel / sense (jué); sleep (jiào in 睡觉)', radical: '见 (See, 4 strokes)' },
   气: { pinyin: 'qì', meaning: 'air / gas / weather / spirit', radical: '气 (Steam, 4 strokes)' },
   冷: { pinyin: 'lěng', meaning: 'cold', radical: '冫 (Ice, 2 strokes)' },
   热: { pinyin: 'rè', meaning: 'hot / warm', radical: '灬 (Fire, 4 strokes)' },
@@ -615,7 +620,7 @@ export const SEMANTIC_RADICALS_25 = [
     variants: ['口'],
     pinyinName: 'kǒuzìpáng',
     meaning: 'mouth / speech / eating / call',
-    commonChars: ['口', '叫', '吃', '喝', '吗', '呢', '吧', '听', '唱', '号', '同', '名', '问', '回', '国', '喜', '欢', '和', '哥', '哪', '喂', '咖', '啡'],
+    commonChars: ['口', '叫', '吃', '喝', '吗', '呢', '吧', '听', '唱', '号', '同', '名', '问', '喜', '和', '哥', '哪', '喂', '咖', '啡'],
     exampleChars: [
       { char: '吃', pinyin: 'chī', meaning: 'to eat' },
       { char: '喝', pinyin: 'hē', meaning: 'to drink' },
@@ -680,7 +685,7 @@ export const SEMANTIC_RADICALS_25 = [
     variants: ['日'],
     pinyinName: 'rìzìpáng',
     meaning: 'sun / time / day / brightness',
-    commonChars: ['日', '明', '早', '是', '时', '星', '期', '晚', '昨', '晴', '暖', '春', '景'],
+    commonChars: ['日', '明', '早', '是', '时', '星', '晚', '昨', '晴', '暖', '春', '景'],
     exampleChars: [
       { char: '日', pinyin: 'rì', meaning: 'sun / day' },
       { char: '明', pinyin: 'míng', meaning: 'bright / tomorrow' },
@@ -745,7 +750,7 @@ export const SEMANTIC_RADICALS_25 = [
     variants: ['辶'],
     pinyinName: 'zǒuzhīpáng',
     meaning: 'movement / walking / distance',
-    commonChars: ['这', '那', '进', '远', '近', '送', '还', '过', '边', '道', '选', '通', '连', '迎', '追'],
+    commonChars: ['这', '进', '远', '近', '送', '还', '过', '边', '道', '选', '通', '连', '迎', '追'],
     exampleChars: [
       { char: '这', pinyin: 'zhè', meaning: 'this' },
       { char: '远', pinyin: 'yuǎn', meaning: 'far' },
@@ -1184,9 +1189,9 @@ export const WRITING_MASTERY_STAGES = [
     title: 'Stage 1 — Guided Stroke-by-Stroke',
     badgeClass: 'bg-sky-500/20 text-sky-300 border-sky-400/50',
     showOutline: true,
-    showHintAfterMisses: 1,
+    showHintAfterMisses: false,
     autoHighlightNextStroke: true,
-    instruction: 'Follow the flashing stroke guide step-by-step (hint after 1 miss).'
+    instruction: 'Follow the flashing stroke guide step-by-step (3-strike touch buffer; hint on 3rd off-path miss).'
   },
   {
     stage: 2,
@@ -1194,9 +1199,9 @@ export const WRITING_MASTERY_STAGES = [
     title: 'Stage 2 — Ghost Outline Trace',
     badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-400/50',
     showOutline: true,
-    showHintAfterMisses: 2,
+    showHintAfterMisses: false,
     autoHighlightNextStroke: false,
-    instruction: 'Trace the full character guided only by the gray ghost silhouette (hint after 2 misses).'
+    instruction: 'Trace the full character guided only by the gray ghost silhouette (3-strike touch buffer; hint on 3rd off-path miss).'
   },
   {
     stage: 3,
@@ -1204,9 +1209,9 @@ export const WRITING_MASTERY_STAGES = [
     title: 'Stage 3 — Blind Memory Freehand',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50',
     showOutline: false,
-    showHintAfterMisses: 3,
+    showHintAfterMisses: false,
     autoHighlightNextStroke: false,
-    instruction: 'Blank 米字格 grid! Write from memory recall (hint after 3 consecutive misses).'
+    instruction: 'Blank 米字格 grid! Write from memory recall (3-strike touch buffer; hint on 3rd off-path miss).'
   }
 ];
 

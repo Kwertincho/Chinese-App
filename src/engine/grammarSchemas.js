@@ -669,6 +669,30 @@ export function getParticleEntry(hanzi, poolMap) {
       sourceWord: yue
     };
   }
+  // Allow composite 得很 when both 得 and 很 are unlocked
+  if (hanzi === '得很' && poolMap.has('得') && poolMap.has('很')) {
+    const de = poolMap.get('得');
+    return {
+      hanzi: '得很',
+      pinyin: 'de hěn',
+      meaning: 'extremely; very much',
+      pos: 'adv',
+      features: ['degree', 'extreme'],
+      sourceWord: de
+    };
+  }
+  // Allow composite 坏了 when both 坏 and 了 are unlocked
+  if (hanzi === '坏了' && poolMap.has('坏') && poolMap.has('了')) {
+    const huai = poolMap.get('坏');
+    return {
+      hanzi: '坏了',
+      pinyin: 'huài le',
+      meaning: 'extremely; terribly',
+      pos: 'adv',
+      features: ['degree', 'extreme'],
+      sourceWord: huai
+    };
+  }
   return null;
 }
 
@@ -915,6 +939,19 @@ function tokenFromWord(word, role, idx, { isTarget = false, isBlankCandidate = t
   });
 }
 
+function joinPinyinParts(...parts) {
+  return parts
+    .map((p) => String(p || '').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+function stripVariantHanziKey(str = '') {
+  return String(str || '')
+    .replace(/[，。！？、；：“”‘’《》【】（）,.!?;:'"()\s]+/g, '')
+    .trim();
+}
+
 function buildResult({
   schema,
   tokens = [],
@@ -935,6 +972,10 @@ function buildResult({
         .map((t, idx) => (idx === clauseBreakAfterIndex ? `${t.hanzi || ''}，` : t.hanzi || ''))
         .join('')}${punctuation}`
     : compactHanzi;
+  const compactPinyin = safeTokens
+    .map((t) => t.pinyin || '')
+    .filter(Boolean)
+    .join(' ');
   const pinyin = safeTokens
     .map((t, idx) => {
       if (!t.pinyin) return '';
@@ -942,13 +983,32 @@ function buildResult({
     })
     .filter(Boolean)
     .join(' ');
-  const variants = Array.from(
-    new Set([
-      hanzi,
-      ...(hasClauseBreak ? [compactHanzi] : []),
-      ...(Array.isArray(acceptedVariants) ? acceptedVariants.filter(Boolean) : [])
-    ])
-  );
+
+  const variantMap = new Map();
+  const addVariant = (entry) => {
+    if (!entry) return;
+    const isObj = typeof entry === 'object' && typeof entry.hanzi === 'string';
+    const h = isObj ? entry.hanzi.trim() : typeof entry === 'string' ? entry.trim() : '';
+    if (!h) return;
+    const p = isObj ? String(entry.pinyin || '').trim() : '';
+    const key = stripVariantHanziKey(h);
+    if (!key) return;
+    const existing = variantMap.get(key);
+    if (!existing) {
+      variantMap.set(key, p ? { hanzi: h, pinyin: p } : h);
+    } else if (p && (typeof existing === 'string' || !existing.pinyin)) {
+      variantMap.set(key, { hanzi: h, pinyin: p });
+    }
+  };
+
+  addVariant(hanzi);
+  if (hasClauseBreak) {
+    addVariant(compactPinyin ? { hanzi: compactHanzi, pinyin: compactPinyin } : compactHanzi);
+  }
+  if (Array.isArray(acceptedVariants)) {
+    acceptedVariants.forEach(addVariant);
+  }
+  const variants = Array.from(variantMap.values());
 
   return {
     tokens: safeTokens,
@@ -975,8 +1035,29 @@ function buildDistractors(list = []) {
   }));
 }
 
+function getContextualVerbGloss(verbWord, objWord) {
+  const v = verbWord?.hanzi || '';
+  if (v === '坐') {
+    if (hasFeature(objWord, 'vehicle')) return 'take';
+    if (hasFeature(objWord, 'furniture')) return 'sit on';
+  }
+  if (v === '做' && hasFeature(objWord, 'food')) {
+    return 'make';
+  }
+  if (v === '看') {
+    if (hasFeature(objWord, 'readable')) return 'read';
+    if (hasFeature(objWord, 'watchable')) return 'watch';
+  }
+  if (v === '开') {
+    if (hasFeature(objWord, 'device')) return 'turn on';
+    if (hasFeature(objWord, 'vehicle')) return 'drive';
+  }
+  return verbWord.enGloss || verbWord.meaning || verbWord.hanzi;
+}
+
 function realizeVerbObjectEnglish(verbWord, objWord, verbOpts = {}, objOpts = {}) {
-  const verbEn = realizeEnglishVerb(verbWord.enGloss || verbWord.meaning || verbWord.hanzi, verbOpts);
+  const verbGloss = getContextualVerbGloss(verbWord, objWord);
+  const verbEn = realizeEnglishVerb(verbGloss, verbOpts);
   const objEn =
     getWordPos(objWord) === 'place'
       ? realizeGoPlaceEnglish(objWord)
@@ -989,6 +1070,63 @@ function realizeVerbObjectEnglish(verbWord, objWord, verbOpts = {}, objOpts = {}
     return `${verbEn.slice(0, -3)} ${objEn}`;
   }
   return `${verbEn} ${objEn}`;
+}
+
+function getClauseSemanticDomains(verbWord, objWord) {
+  const domains = new Set();
+  const v = verbWord?.hanzi || '';
+  if (
+    ['吃', '喝', '做', '买', '卖'].includes(v) &&
+    hasAnyFeature(objWord, ['food', 'drink', 'fruit'])
+  ) {
+    domains.add('consumption');
+  }
+  if (
+    ['学', '学习', '读', '写', '听', '说', '问', '教', '看'].includes(v) &&
+    hasAnyFeature(objWord, ['language', 'learnable', 'readable', 'writable', 'askable'])
+  ) {
+    domains.add('study');
+  }
+  if (
+    ['去', '来', '回', '坐', '开', '住'].includes(v) ||
+    hasAnyFeature(objWord, ['place', 'vehicle', 'country', 'city', 'transport'])
+  ) {
+    domains.add('travel');
+  }
+  if (
+    ['看', '听', '买', '穿', '喜欢', '爱', '开'].includes(v) &&
+    hasAnyFeature(objWord, ['media', 'watchable', 'readable', 'wearable', 'device', 'object'])
+  ) {
+    domains.add('daily_media');
+  }
+  if (
+    ['认识', '找', '等', '帮助', '问', '看', '喜欢', '爱'].includes(v) &&
+    hasFeature(objWord, 'human')
+  ) {
+    domains.add('social');
+  }
+  return domains;
+}
+
+function areClausesPragmaticallyCoherent(v1, o1, v2, o2) {
+  if (!v1 || !o1 || !v2 || !o2) return false;
+  const d1 = getClauseSemanticDomains(v1, o1);
+  const d2 = getClauseSemanticDomains(v2, o2);
+  for (const dom of d1) {
+    if (d2.has(dom)) return true;
+  }
+  // Compatible cross-domain sequences (e.g., going to a place -> eating/drinking/studying/buying,
+  // or liking/buying something -> consuming/reading/watching/wearing it)
+  if (d1.has('travel') && (d2.has('consumption') || d2.has('study') || d2.has('social'))) {
+    return true;
+  }
+  if (
+    ['买', '喜欢', '爱'].includes(v1.hanzi) &&
+    (d2.has('consumption') || d2.has('study') || d2.has('daily_media'))
+  ) {
+    return true;
+  }
+  return false;
 }
 
 // ============================================================================
@@ -1650,7 +1788,15 @@ export const GRAMMAR_SCHEMAS = [
         { count: 1 }
       );
 
-      const altVariant = `${slots.time.hanzi}${slots.subject.hanzi}${slots.verb.hanzi}${slots.object.hanzi}。`;
+      const altVariant = {
+        hanzi: `${slots.time.hanzi}${slots.subject.hanzi}${slots.verb.hanzi}${slots.object.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.time.pinyin,
+          slots.subject.pinyin,
+          slots.verb.pinyin,
+          slots.object.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -1745,7 +1891,17 @@ export const GRAMMAR_SCHEMAS = [
         { count: 1 }
       );
 
-      const altVariant = `${slots.time.hanzi}${slots.subject.hanzi}在${slots.place.hanzi}${slots.verb.hanzi}${slots.object.hanzi}。`;
+      const altVariant = {
+        hanzi: `${slots.time.hanzi}${slots.subject.hanzi}在${slots.place.hanzi}${slots.verb.hanzi}${slots.object.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.time.pinyin,
+          slots.subject.pinyin,
+          zai?.pinyin || 'zài',
+          slots.place.pinyin,
+          slots.verb.pinyin,
+          slots.object.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -1975,7 +2131,18 @@ export const GRAMMAR_SCHEMAS = [
       });
       const phraseEn = realizeClassifierPhraseEnglish(slots.number, slots.classifier, slots.noun);
 
-      const altVariant = `${slots.timePast.hanzi}${slots.subject.hanzi}${slots.verb.hanzi}了${slots.number.hanzi}${slots.classifier.hanzi}${slots.noun.hanzi}。`;
+      const altVariant = {
+        hanzi: `${slots.timePast.hanzi}${slots.subject.hanzi}${slots.verb.hanzi}了${slots.number.hanzi}${slots.classifier.hanzi}${slots.noun.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.timePast.pinyin,
+          slots.subject.pinyin,
+          slots.verb.pinyin,
+          le?.pinyin || 'le',
+          slots.number.pinyin,
+          slots.classifier.pinyin,
+          slots.noun.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -2024,7 +2191,16 @@ export const GRAMMAR_SCHEMAS = [
         { count: 1 }
       );
 
-      const altVariant = `${slots.timePast.hanzi}${slots.subject.hanzi}没${slots.verb.hanzi}${slots.object.hanzi}。`;
+      const altVariant = {
+        hanzi: `${slots.timePast.hanzi}${slots.subject.hanzi}没${slots.verb.hanzi}${slots.object.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.timePast.pinyin,
+          slots.subject.pinyin,
+          mei?.pinyin || 'méi',
+          slots.verb.pinyin,
+          slots.object.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -2283,7 +2459,16 @@ export const GRAMMAR_SCHEMAS = [
         { subjectType: subj.subjectType, tense: 'past' }
       );
 
-      const altVariant = `${slots.timePast.hanzi}${slots.subject.hanzi}${parts.v1}了${parts.v2}。`;
+      const altVariant = {
+        hanzi: `${slots.timePast.hanzi}${slots.subject.hanzi}${parts.v1}了${parts.v2}。`,
+        pinyin: joinPinyinParts(
+          slots.timePast.pinyin,
+          slots.subject.pinyin,
+          parts.v1Pinyin,
+          le?.pinyin || 'le',
+          parts.v2Pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -2885,7 +3070,16 @@ export const GRAMMAR_SCHEMAS = [
             tokenFromWord(le, 'aspect', 4)
           ];
 
-      const simpleLeVariant = `${slots.subject.hanzi}把${slots.object.hanzi}${slots.verb.hanzi}了。`;
+      const simpleLeVariant = {
+        hanzi: `${slots.subject.hanzi}把${slots.object.hanzi}${slots.verb.hanzi}了。`,
+        pinyin: joinPinyinParts(
+          slots.subject.pinyin,
+          ba?.pinyin || 'bǎ',
+          slots.object.pinyin,
+          slots.verb.pinyin,
+          le?.pinyin || 'le'
+        )
+      };
       const englishSentence = canUseWan
         ? `${subj.text} finished ${gerundEn} ${objEn}`
         : `${subj.text} ${pastEn} ${objEn}`;
@@ -3003,7 +3197,17 @@ export const GRAMMAR_SCHEMAS = [
         { subjectType: subj.subjectType, tense: 'past' },
         { count: 1, definite: true }
       );
-      const objAfterDeVariant = `${slots.subject.hanzi}是${slots.timePast.hanzi}${slots.verb.hanzi}的${slots.object.hanzi}。`;
+      const objAfterDeVariant = {
+        hanzi: `${slots.subject.hanzi}是${slots.timePast.hanzi}${slots.verb.hanzi}的${slots.object.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.subject.pinyin,
+          shi?.pinyin || 'shì',
+          slots.timePast.pinyin,
+          slots.verb.pinyin,
+          de?.pinyin || 'de',
+          slots.object.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -3194,8 +3398,26 @@ export const GRAMMAR_SCHEMAS = [
       const aEn = realizeSubjectEnglish(slots.nounA).text;
       const bEn = realizeSubjectEnglish(slots.nounB).text;
       const adjEn = realizeAdjEnglish(slots.adj);
-      const nameVariant = `${slots.nounA.hanzi}没有${slots.nounB.hanzi}那么${slots.adj.hanzi}。`;
-      const zhemeVariant = `${slots.nounA.hanzi}没有${slots.nounB.hanzi}这么${slots.adj.hanzi}。`;
+      const nameVariant = {
+        hanzi: `${slots.nounA.hanzi}没有${slots.nounB.hanzi}那么${slots.adj.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.nounA.pinyin,
+          meiyou?.pinyin || 'méiyǒu',
+          slots.nounB.pinyin,
+          'nàme',
+          slots.adj.pinyin
+        )
+      };
+      const zhemeVariant = {
+        hanzi: `${slots.nounA.hanzi}没有${slots.nounB.hanzi}这么${slots.adj.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.nounA.pinyin,
+          meiyou?.pinyin || 'méiyǒu',
+          slots.nounB.pinyin,
+          'zhème',
+          slots.adj.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -3427,7 +3649,22 @@ export const GRAMMAR_SCHEMAS = [
           tokenFromWord(slots.timeUnit, 'time_unit', isHour ? 5 : 4),
           v2Tok
         ];
-        acceptedVariants.push(`${slots.subject.hanzi}${split.v1}了${durationStr}的${split.v2}。`);
+        const durationPinyin = joinPinyinParts(
+          slots.number.pinyin,
+          isHour ? ge?.pinyin || 'gè' : '',
+          slots.timeUnit.pinyin
+        );
+        acceptedVariants.push({
+          hanzi: `${slots.subject.hanzi}${split.v1}了${durationStr}的${split.v2}。`,
+          pinyin: joinPinyinParts(
+            slots.subject.pinyin,
+            split.v1Pinyin,
+            le?.pinyin || 'le',
+            durationPinyin,
+            'de',
+            split.v2Pinyin
+          )
+        });
       } else {
         tokens = [
           tokenFromWord(slots.subject, 'subject', 0),
@@ -3780,7 +4017,17 @@ export const GRAMMAR_SCHEMAS = [
         verbBase.endsWith(' to') && objEn.startsWith('to ')
           ? `${verbBase} ${objEn.slice(3)}`
           : `${verbBase} ${objEn}`;
-      const yeVariant = `${slots.subject.hanzi}连${slots.object.hanzi}也没${slots.verb.hanzi}。`;
+      const yeVariant = {
+        hanzi: `${slots.subject.hanzi}连${slots.object.hanzi}也没${slots.verb.hanzi}。`,
+        pinyin: joinPinyinParts(
+          slots.subject.pinyin,
+          lian?.pinyin || 'lián',
+          slots.object.pinyin,
+          'yě',
+          mei?.pinyin || 'méi',
+          slots.verb.pinyin
+        )
+      };
 
       return buildResult({
         schema: this,
@@ -3847,10 +4094,16 @@ export const GRAMMAR_SCHEMAS = [
       },
       {
         role: 'adj2',
-        filter: (w, chosen) =>
-          getWordPos(w) === 'adj' &&
-          w.hanzi !== chosen.pred1?.hanzi &&
-          doesAdjMatchSubject(w, chosen.topic)
+        filter: (w, chosen) => {
+          if (getWordPos(w) !== 'adj' || w.hanzi === chosen.pred1?.hanzi) return false;
+          if (!doesAdjMatchSubject(w, chosen.topic)) return false;
+          if (hasFeature(chosen.topic, 'human')) {
+            return ['高兴', '开心', '累', '忙', '好', '快', '舒服', '聪明', '健康', '瘦', '胖'].includes(
+              w.hanzi
+            );
+          }
+          return true;
+        }
       }
     ],
     realize(slots, poolMap) {
@@ -3860,12 +4113,14 @@ export const GRAMMAR_SCHEMAS = [
       const topicSubj = realizeSubjectEnglish(slots.topic);
       const pred1Pos = getWordPos(slots.pred1);
       const adj2Comp = realizeComparativeAdjEnglish(slots.adj2);
-      const pred1En =
-        pred1Pos === 'adj'
-          ? `the ${realizeComparativeAdjEnglish(slots.pred1)} ${topicSubj.text} ${getBeForm(topicSubj.subjectType)}`
-          : hasFeature(slots.topic, 'human')
-          ? `the more ${topicSubj.text} ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: topicSubj.subjectType })}`
-          : `the more you ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: '2sg' })} ${topicSubj.text}`;
+      const isRainWeather = slots.topic.hanzi === '雨' && slots.pred1.hanzi === '下';
+      const pred1En = isRainWeather
+        ? 'the harder it rains'
+        : pred1Pos === 'adj'
+        ? `the ${realizeComparativeAdjEnglish(slots.pred1)} ${topicSubj.text} ${getBeForm(topicSubj.subjectType)}`
+        : hasFeature(slots.topic, 'human')
+        ? `the more ${topicSubj.text} ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: topicSubj.subjectType })}`
+        : `the more you ${realizeEnglishVerb(slots.pred1.enGloss || slots.pred1.meaning, { subjectType: '2sg' })} ${topicSubj.text}`;
       const resultClause = hasFeature(slots.topic, 'human')
         ? `the ${adj2Comp} ${topicSubj.text} ${getBeForm(topicSubj.subjectType)}`
         : `the ${adj2Comp} it becomes`;
@@ -3908,7 +4163,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'obj2',
         filter: (w, chosen) =>
-          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+          doesVerbMatchObject(chosen.verb2, w) &&
+          w.hanzi !== chosen.object?.hanzi &&
+          areClausesPragmaticallyCoherent(chosen.verb, chosen.object, chosen.verb2, w)
       }
     ],
     realize(slots, poolMap) {
@@ -3973,7 +4230,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'obj2',
         filter: (w, chosen) =>
-          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+          doesVerbMatchObject(chosen.verb2, w) &&
+          w.hanzi !== chosen.object?.hanzi &&
+          areClausesPragmaticallyCoherent(chosen.verb, chosen.object, chosen.verb2, w)
       }
     ],
     realize(slots, poolMap) {
@@ -4104,7 +4363,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'obj2',
         filter: (w, chosen) =>
-          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+          doesVerbMatchObject(chosen.verb2, w) &&
+          w.hanzi !== chosen.object?.hanzi &&
+          areClausesPragmaticallyCoherent(chosen.verb, chosen.object, chosen.verb2, w)
       }
     ],
     realize(slots, poolMap) {
@@ -4173,7 +4434,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'obj2',
         filter: (w, chosen) =>
-          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+          doesVerbMatchObject(chosen.verb2, w) &&
+          w.hanzi !== chosen.object?.hanzi &&
+          areClausesPragmaticallyCoherent(chosen.verb, chosen.object, chosen.verb2, w)
       }
     ],
     realize(slots, poolMap) {
@@ -4237,7 +4500,9 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'obj2',
         filter: (w, chosen) =>
-          doesVerbMatchObject(chosen.verb2, w) && w.hanzi !== chosen.object?.hanzi
+          doesVerbMatchObject(chosen.verb2, w) &&
+          w.hanzi !== chosen.object?.hanzi &&
+          areClausesPragmaticallyCoherent(chosen.verb, chosen.object, chosen.verb2, w)
       }
     ],
     realize(slots, poolMap) {
@@ -4362,13 +4627,17 @@ export const GRAMMAR_SCHEMAS = [
       },
       {
         role: 'topic',
-        filter: (w) =>
-          (getWordPos(w) === 'noun' ||
+        filter: (w, chosen) => {
+          if (hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])) return false;
+          if (chosen.degreeComp?.hanzi === '坏了') {
+            return hasFeature(w, 'human') && (getWordPos(w) === 'noun' || getWordPos(w) === 'pron');
+          }
+          return (
+            getWordPos(w) === 'noun' ||
             getWordPos(w) === 'place' ||
-            (getWordPos(w) === 'pron' &&
-              hasFeature(w, 'human') &&
-              !hasAnyFeature(w, ['interrogative', 'demonstrative']))) &&
-          !hasAnyFeature(w, ['interrogative', 'demonstrative', 'location'])
+            (getWordPos(w) === 'pron' && hasFeature(w, 'human'))
+          );
+        }
       },
       {
         role: 'adj',
@@ -4420,8 +4689,11 @@ export const GRAMMAR_SCHEMAS = [
       {
         role: 'verb',
         filter: (w, chosen) => {
-          if (getWordPos(w) !== 'verb' || w.isSeparable || w.linguistics?.isSeparable) return false;
           const comp = chosen.dirComp?.hanzi;
+          if (comp === '下来' && w.hanzi === '慢' && getWordPos(w) === 'adj') {
+            return true;
+          }
+          if (getWordPos(w) !== 'verb' || w.isSeparable || w.linguistics?.isSeparable) return false;
           if (comp === '起来') {
             return ['笑', '唱', '跑', '学', '学习', '写', '说', '看', '读', '站'].includes(w.hanzi);
           }
@@ -4429,7 +4701,7 @@ export const GRAMMAR_SCHEMAS = [
             return ['学', '学习', '写', '说', '看', '读', '跑', '唱', '工作', '住'].includes(w.hanzi);
           }
           if (comp === '下来') {
-            return ['坐', '停', '写', '留', '慢', '住'].includes(w.hanzi);
+            return ['坐', '停', '写', '留', '住'].includes(w.hanzi);
           }
           return false;
         }
@@ -4452,12 +4724,18 @@ export const GRAMMAR_SCHEMAS = [
       } else if (comp === '下去') {
         englishText = `${subj.text} ${subj.subjectType === '3sg' ? 'keeps' : 'keep'} ${verbGerund}`;
       } else {
-        englishText =
-          slots.verb.hanzi === '坐'
-            ? `${subj.text} sat down`
-            : slots.verb.hanzi === '停'
-            ? `${subj.text} stopped`
-            : `${subj.text} ${realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, { subjectType: subj.subjectType, tense: 'past' })} down`;
+        const xialaiIdioms = {
+          坐: 'sat down',
+          停: 'stopped',
+          住: 'settled down',
+          留: 'stayed behind',
+          写: 'wrote down',
+          慢: 'slowed down'
+        };
+        const xialaiPhrase =
+          xialaiIdioms[slots.verb.hanzi] ||
+          `${realizeEnglishVerb(slots.verb.enGloss || slots.verb.meaning, { subjectType: subj.subjectType, tense: 'past' })} down`;
+        englishText = `${subj.text} ${xialaiPhrase}`;
       }
 
       const tokens = [

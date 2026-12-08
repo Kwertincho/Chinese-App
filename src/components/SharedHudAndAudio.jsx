@@ -353,7 +353,7 @@ export function MasterySegmentedBar({ level = 0, compact = false, showTier = tru
           );
         })}
       </div>
-      <div className="flex items-center justify-between gap-1 text-[9px] font-black leading-none">
+      <div className="font-clarity flex items-center justify-between gap-1 text-[9px] font-black leading-none">
         <span className={meta.textClass}>Lv.{meta.level}/10</span>
         {showTier && (
           <span className={`truncate ${meta.textClass} opacity-95`}>
@@ -392,21 +392,30 @@ export function ChaoToneVisualizer({ pinyin = '', hanzi = '', compact = false })
     for (let i = 0; i < syllables.length - 1; i++) {
       const ch = alignedHanzi[i] || '';
       const prevCh = i > 0 ? alignedHanzi[i - 1] || '' : '';
+      const nextCh = alignedHanzi[i + 1] || '';
       const cleanBase = stripToneMarks(syllables[i].syllable);
+      const currTone = syllables[i].tone;
       const nextTone = syllables[i + 1].tone;
 
-      if (syllables[i].tone === 3 && nextTone === 3) {
+      if (currTone === 3 && nextTone === 3) {
         return 'Tone Sandhi: 3rd + 3rd spoken as 2nd + 3rd (2 + 3)';
       }
       const isBuChar = hasHanzi ? ch === '不' : cleanBase === 'bu';
-      if (isBuChar && nextTone === 4) {
+      if (isBuChar && currTone !== 5 && nextTone === 4) {
         return 'Tone Sandhi: 不 (bù) shifts to 2nd tone (bú) before 4th tone';
       }
-      const isYiChar = hasHanzi ? ch === '一' && prevCh !== '第' : cleanBase === 'yi';
-      if (isYiChar && nextTone === 4) {
+      const isOrdinalOrCalendarYi =
+        ch === '一' &&
+        (prevCh === '第' ||
+          nextCh === '月' ||
+          nextCh === '号' ||
+          nextCh === '日' ||
+          (i >= 2 && alignedHanzi[i - 2] === '星' && alignedHanzi[i - 1] === '期'));
+      const isYiChar = hasHanzi ? ch === '一' && !isOrdinalOrCalendarYi : cleanBase === 'yi';
+      if (isYiChar && currTone !== 5 && nextTone === 4) {
         return 'Tone Sandhi: 一 (yī) shifts to 2nd tone (yí) before 4th tone';
       }
-      if (isYiChar && (nextTone === 1 || nextTone === 2 || nextTone === 3)) {
+      if (isYiChar && currTone !== 5 && (nextTone === 1 || nextTone === 2 || nextTone === 3)) {
         return 'Tone Sandhi: 一 (yī) shifts to 4th tone (yì) before 1st, 2nd, or 3rd tone';
       }
     }

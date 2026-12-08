@@ -21,6 +21,8 @@ import {
   gradeMandarinProduction,
   gradeOpenClozeAnswer
 } from '../engine/translationGrader.js';
+import { getLexiconEntry } from '../engine/linguisticDataLoader.js';
+import { KNOWN_CHARACTER_INFO } from '../data/curriculumData.js';
 
 // ============================================================================
 // SHARED ANTI-SPOILER HELPERS & TILE BUILDERS
@@ -125,11 +127,17 @@ function shuffleWithVariation(list = [], ensureDifferentOrder = false) {
   return arr;
 }
 
-function buildShuffledBlockBank(tokens = [], distractorTokens = [], itemKey = 'item') {
+function buildShuffledBlockBank(
+  tokens = [],
+  distractorTokens = [],
+  itemKey = 'item',
+  studiedHanziSet = null
+) {
   const safeTokens = Array.isArray(tokens)
     ? tokens.filter((t) => t && typeof t.hanzi === 'string' && t.hanzi.trim())
     : [];
   const usedHanziSet = new Set(safeTokens.map((t) => t.hanzi.trim()));
+  const enforceStudiedOnly = Boolean(studiedHanziSet && studiedHanziSet.size > 0);
 
   const realTiles = safeTokens.map((tok, idx) => ({
     uid: `${itemKey}_tok_${idx}_${tok.hanzi}`,
@@ -145,15 +153,17 @@ function buildShuffledBlockBank(tokens = [], distractorTokens = [], itemKey = 'i
     const entry = rawDistractors[i];
     const h = typeof entry === 'string' ? entry.trim() : String(entry?.hanzi || '').trim();
     if (!h || usedHanziSet.has(h) || seenDistractorHanzi.has(h)) continue;
+    if (enforceStudiedOnly && !studiedHanziSet.has(h)) continue;
     seenDistractorHanzi.add(h);
     distractorCandidates.push(h);
     if (distractorCandidates.length >= 3) break;
   }
 
-  // Ensure at least 2 grammatical distractors when available
+  // Ensure at least 2 grammatical distractors when available (strictly studied-only when studiedHanziSet is provided)
   if (distractorCandidates.length < 2) {
     for (let i = 0; i < FALLBACK_GRAMMAR_DISTRACTORS.length; i++) {
       const candidate = FALLBACK_GRAMMAR_DISTRACTORS[i];
+      if (enforceStudiedOnly && !studiedHanziSet.has(candidate)) continue;
       if (!usedHanziSet.has(candidate) && !seenDistractorHanzi.has(candidate)) {
         seenDistractorHanzi.add(candidate);
         distractorCandidates.push(candidate);
@@ -310,6 +320,7 @@ export function TranslationExerciseCard({
   masteryLv = 0,
   masteryMap = {},
   courseWords = [],
+  studiedWords = [],
   nodeLevel = 0,
   isCompleted = false,
   cardAnim = 'idle',
@@ -323,21 +334,44 @@ export function TranslationExerciseCard({
   const defaultInputMode = masteryLv <= 5 && nodeLevel < 2 ? 'blocks' : 'keyboard';
   const itemKey = item?.id || item?.hanzi || 'trans_empty';
 
+  const studiedHanziSet = useMemo(
+    () =>
+      new Set(
+        (Array.isArray(studiedWords) ? studiedWords : [])
+          .map((w) => String(w?.hanzi || w?.simplified || '').trim())
+          .filter(Boolean)
+      ),
+    [studiedWords]
+  );
+
   const [inputMode, setInputMode] = useState(defaultInputMode);
   const [tileBank, setTileBank] = useState([]);
   const [selectedTileUids, setSelectedTileUids] = useState([]);
   const [typedInput, setTypedInput] = useState('');
   const [submittedGrade, setSubmittedGrade] = useState(null);
 
-  const latestInitRef = useRef({ item, masteryLv, nodeLevel, onInspectOpenChange });
-  latestInitRef.current = { item, masteryLv, nodeLevel, onInspectOpenChange };
+  const latestInitRef = useRef({
+    item,
+    masteryLv,
+    nodeLevel,
+    onInspectOpenChange,
+    studiedHanziSet
+  });
+  latestInitRef.current = {
+    item,
+    masteryLv,
+    nodeLevel,
+    onInspectOpenChange,
+    studiedHanziSet
+  };
 
   useEffect(() => {
     const {
       item: latestItem,
       masteryLv: latestMasteryLv,
       nodeLevel: latestNodeLevel,
-      onInspectOpenChange: latestOnInspect
+      onInspectOpenChange: latestOnInspect,
+      studiedHanziSet: latestStudiedSet
     } = latestInitRef.current;
     const nextMode = latestMasteryLv <= 5 && latestNodeLevel < 2 ? 'blocks' : 'keyboard';
     setInputMode(nextMode);
@@ -349,7 +383,12 @@ export function TranslationExerciseCard({
     }
     if (latestItem && Array.isArray(latestItem.tokens)) {
       setTileBank(
-        buildShuffledBlockBank(latestItem.tokens, latestItem.distractorTokens, itemKey)
+        buildShuffledBlockBank(
+          latestItem.tokens,
+          latestItem.distractorTokens,
+          itemKey,
+          latestStudiedSet
+        )
       );
     } else {
       setTileBank([]);
@@ -742,13 +781,27 @@ export function OpenClozeCard({
   const grammarRule = item.grammarPoint?.ruleSummary || item.ruleSummary || '';
   const grammarTitle = item.grammarPoint?.title || item.title || '';
 
+  const resolvedBlankPinyin =
+    blankToken.pinyin ||
+    getLexiconEntry(blankToken.hanzi)?.pinyin ||
+    KNOWN_CHARACTER_INFO[blankToken.hanzi]?.pinyin ||
+    '';
+  const effectiveBlankToken =
+    !blankToken.pinyin && resolvedBlankPinyin
+      ? { ...blankToken, pinyin: resolvedBlankPinyin }
+      : blankToken;
+
   const canSubmit = !isLocked && typedInput.trim().length > 0;
 
   const handleSubmit = (e) => {
     if (e) e.preventDefault();
     if (!canSubmit) return;
 
-    const gradeResult = gradeOpenClozeAnswer(typedInput.trim(), blankToken, acceptedAnswers);
+    const gradeResult = gradeOpenClozeAnswer(
+      typedInput.trim(),
+      effectiveBlankToken,
+      acceptedAnswers
+    );
 
     setSubmittedGrade(gradeResult);
     if (typeof onResult === 'function') {
@@ -756,7 +809,7 @@ export function OpenClozeCard({
         isCorrect: Boolean(gradeResult.isCorrect),
         gradeResult,
         item,
-        blankToken
+        blankToken: effectiveBlankToken
       });
     }
   };
@@ -890,7 +943,7 @@ export function OpenClozeCard({
               </div>
               <span className="px-2 py-0.5 rounded-[2px] bg-slate-950/80 border border-slate-700 font-clarity text-[11px] font-bold text-emerald-300">
                 <span className="font-hanzi text-white">{blankToken.hanzi}</span>
-                {blankToken.pinyin ? ` (${blankToken.pinyin})` : ''}
+                {resolvedBlankPinyin ? ` (${resolvedBlankPinyin})` : ''}
               </span>
             </div>
 
@@ -963,6 +1016,7 @@ export function SyntaxTransformCard({
   masteryLv = 0,
   masteryMap = {},
   courseWords = [],
+  studiedWords = [],
   nodeLevel = 0,
   isCompleted = false,
   cardAnim = 'idle',
@@ -978,6 +1032,16 @@ export function SyntaxTransformCard({
   const baseSentence = item?.baseSentence || null;
   const itemKey = item?.id || expectedSentence?.hanzi || 'xform_empty';
 
+  const studiedHanziSet = useMemo(
+    () =>
+      new Set(
+        (Array.isArray(studiedWords) ? studiedWords : [])
+          .map((w) => String(w?.hanzi || w?.simplified || '').trim())
+          .filter(Boolean)
+      ),
+    [studiedWords]
+  );
+
   const [inputMode, setInputMode] = useState(defaultInputMode);
   const [tileBank, setTileBank] = useState([]);
   const [selectedTileUids, setSelectedTileUids] = useState([]);
@@ -988,13 +1052,15 @@ export function SyntaxTransformCard({
     expectedSentence,
     masteryLv,
     nodeLevel,
-    onInspectOpenChange
+    onInspectOpenChange,
+    studiedHanziSet
   });
   latestInitRef.current = {
     expectedSentence,
     masteryLv,
     nodeLevel,
-    onInspectOpenChange
+    onInspectOpenChange,
+    studiedHanziSet
   };
 
   useEffect(() => {
@@ -1002,7 +1068,8 @@ export function SyntaxTransformCard({
       expectedSentence: latestExpected,
       masteryLv: latestMasteryLv,
       nodeLevel: latestNodeLevel,
-      onInspectOpenChange: latestOnInspect
+      onInspectOpenChange: latestOnInspect,
+      studiedHanziSet: latestStudiedSet
     } = latestInitRef.current;
     const nextMode = latestMasteryLv <= 5 && latestNodeLevel < 2 ? 'blocks' : 'keyboard';
     setInputMode(nextMode);
@@ -1017,7 +1084,8 @@ export function SyntaxTransformCard({
         buildShuffledBlockBank(
           latestExpected.tokens,
           latestExpected.distractorTokens,
-          itemKey
+          itemKey,
+          latestStudiedSet
         )
       );
     } else {
@@ -1382,10 +1450,8 @@ export function SyntaxTransformCard({
 // ============================================================================
 export function ErrorSpotterCard({
   item,
-  masteryLv = 0,
   masteryMap = {},
   courseWords = [],
-  nodeLevel = 0,
   isCompleted = false,
   cardAnim = 'idle',
   isSlowMode,

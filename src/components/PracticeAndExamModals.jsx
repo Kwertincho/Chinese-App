@@ -20,8 +20,7 @@ import {
   MessageSquare,
   BookOpen,
   Square,
-  Grid,
-  ChevronDown
+  Grid
 } from 'lucide-react';
 import { soundFX, speakMandarinGlobal } from '../audio/soundEngine.js';
 import { isMediaRecorderSupported } from '../audio/voiceRecorder.js';
@@ -916,16 +915,6 @@ function ConfusableCharsExerciseCard({
                 onInspectOpenChange={onInspectOpenChange}
               />
             </div>
-            {onContinue && (
-              <button
-                type="button"
-                onClick={onContinue}
-                className="game-btn-3d px-3 py-1.5 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 font-clarity text-xs font-black inline-flex items-center gap-1 shrink-0"
-              >
-                <span>Next</span>
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -1248,25 +1237,15 @@ export function ToneSandhiDrillModal({
 
         {isAnswered && (
           <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <p
-                className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                  wasCorrect ? 'text-emerald-300' : 'text-rose-300'
-                }`}
-              >
-                {wasCorrect
-                  ? `✓ ${drillData.correctPattern.label}`
-                  : `✗ Answer: ${drillData.correctPattern.label}`}
-              </p>
-              <MandarinAudioControls
-                text={currentWord.hanzi}
-                isSlowMode={isSlowMode}
-                onSetSlowMode={onSetSlowMode}
-                speakMandarin={speakMandarin}
-                speakingState={speakingState}
-                size="sm"
-              />
-            </div>
+            <p
+              className={`font-clarity text-xs font-extrabold break-words ${
+                wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+              }`}
+            >
+              {wasCorrect
+                ? `✓ ${drillData.correctPattern.label}`
+                : `✗ Answer: ${drillData.correctPattern.label}`}
+            </p>
             <button
               type="button"
               onClick={handleAdvanceToneSandhiNow}
@@ -1805,6 +1784,7 @@ export function HskMockExamModal({
 // DYNAMIC MULTI-MODALITY SESSION MODAL
 // ============================================================================
 export function AdaptiveMixedSessionModal({
+  stageId = null,
   sessionConfig,
   courseWords,
   distractorContext,
@@ -1832,6 +1812,7 @@ export function AdaptiveMixedSessionModal({
   const [xpPopupKey, setXpPopupKey] = useState(0);
   const [xpPopupAmount, setXpPopupAmount] = useState(5);
   const [stepCompleted, setStepCompleted] = useState(false);
+  const [stepResultStatus, setStepResultStatus] = useState(null); // null | 'correct' | 'wrong' | 'skipped'
   const [cardAnim, setCardAnim] = useState('idle');
 
   // Sub-state for 'recognition' modality
@@ -1896,6 +1877,7 @@ export function AdaptiveMixedSessionModal({
   const writerStageTransitionTimerRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const charMissCountRef = useRef(0);
+  const writingFailedOnWordRef = useRef(false);
   const passedWordsRef = useRef(new window.Map());
   const failedWordKeysRef = useRef(new Set());
 
@@ -2002,14 +1984,18 @@ export function AdaptiveMixedSessionModal({
     queue.forEach((q) => {
       if (q.word?.hanzi) map.set(q.word.hanzi, q.word);
     });
-    UNIT_1_WORDS.forEach((w) => {
-      if (!map.has(w.hanzi)) map.set(w.hanzi, w);
-    });
+    if (map.size === 0) {
+      UNIT_1_WORDS.forEach((w) => {
+        if (!map.has(w.hanzi)) map.set(w.hanzi, w);
+      });
+    }
     return Array.from(map.values());
   }, [queue]);
 
   // Store volatile parent props in refs updated on render so answering a step (which updates
   // progress/discoveredWords/distractorContext) NEVER reshuffles options or regenerates prompts mid-step.
+  const stageIdRef = useRef(stageId);
+  stageIdRef.current = stageId;
   const distractorContextRef = useRef(distractorContext);
   distractorContextRef.current = distractorContext;
   const courseWordsRef = useRef(courseWords);
@@ -2039,8 +2025,10 @@ export function AdaptiveMixedSessionModal({
         ? enrichedUnlockedWordsRef.current
         : activeWordsRef.current;
 
-    const isSmartReview =
-      sessionConfig?.stageId === null || sessionConfig?.stageId === undefined;
+    const isMapStage =
+      (stageIdRef.current !== null && stageIdRef.current !== undefined) ||
+      (sessionConfig?.stageId !== null && sessionConfig?.stageId !== undefined);
+    const isSmartReview = !isMapStage;
     let sentenceBuilderPool = rawPool;
     if (isSmartReview) {
       const discoveredPool = rawPool.filter((w) =>
@@ -2224,8 +2212,7 @@ export function AdaptiveMixedSessionModal({
     );
   }, [baseStepMemoKey]);
 
-  const normalizedCurrentModality =
-    currentModality === 'dictation' ? 'listening' : currentModality;
+  const normalizedCurrentModality = currentModality;
 
   const effectiveModality =
     normalizedCurrentModality === 'paragraph_cloze' && !activeGenerativeItem
@@ -2507,6 +2494,7 @@ export function AdaptiveMixedSessionModal({
     } = liveSessionRef.current;
 
     setStepCompleted(false);
+    setStepResultStatus(null);
     setIsInspectingExample(false);
     setPauseAutoAdvance(false);
     setCharLoadError(false);
@@ -2522,6 +2510,7 @@ export function AdaptiveMixedSessionModal({
     setWordWritingXpAwarded(false);
     liveSessionRef.current.wordWritingXpAwarded = false;
     charMissCountRef.current = 0;
+    writingFailedOnWordRef.current = false;
     setCharMissCount(0);
     setTouchNudgeMessage('');
     setStrokeStats({
@@ -2552,10 +2541,11 @@ export function AdaptiveMixedSessionModal({
 
     // FUTURE-PROOF ANTI-SPOILER GUARDRAIL:
     // Always check canExposeAudioBeforeAnswer(...) on effectiveModality before auto-playing audio on mount.
-    // Writing also plays word audio on mount (essential for Lv. 7+ Blind Recall).
+    // Writing and dictation also play word audio on mount (essential for Blind Recall & Audio Dictation).
     // Reading, meaning_mc, recognition, cloze, and sentence_builder MUST remain silent until answered.
     if (
       liveModality === 'writing' ||
+      liveModality === 'dictation' ||
       canExposeAudioBeforeAnswer(liveModality, liveOptionsHavePinyin)
     ) {
       speakFn(liveWord.hanzi);
@@ -2640,6 +2630,7 @@ export function AdaptiveMixedSessionModal({
           setTouchNudgeMessage('');
           registerMistakeFeedback();
           if (nextCharMiss === 3) {
+            writingFailedOnWordRef.current = true;
             const { currentWord: liveWord, onRecordSkillEvent: recordEvt } = liveSessionRef.current;
             recordEvt?.(liveWord, 'writing', { mistakesDelta: 1, completionsDelta: 0 });
             recordStepOutcome(liveWord, false);
@@ -2742,14 +2733,20 @@ export function AdaptiveMixedSessionModal({
               if (!liveSessionRef.current.wordWritingXpAwarded) {
                 liveSessionRef.current.wordWritingXpAwarded = true;
                 setWordWritingXpAwarded(true);
-                recordEvt?.(liveWord, 'writing', {
-                  mistakesDelta: 0,
-                  completionsDelta: 1
-                });
-                recordStepOutcome(liveWord, true);
-                const res = awardComboXp(5);
-                updatedBonus = res.nextBonus;
-                updatedMax = res.nextMax;
+                if (writingFailedOnWordRef.current) {
+                  recordStepOutcome(liveWord, false);
+                  setStepResultStatus('wrong');
+                } else {
+                  recordEvt?.(liveWord, 'writing', {
+                    mistakesDelta: 0,
+                    completionsDelta: 1
+                  });
+                  recordStepOutcome(liveWord, true);
+                  setStepResultStatus('correct');
+                  const res = awardComboXp(5);
+                  updatedBonus = res.nextBonus;
+                  updatedMax = res.nextMax;
+                }
               }
               scheduleNextQueueItem(1200, updatedBonus, updatedMax);
             }
@@ -2901,6 +2898,7 @@ export function AdaptiveMixedSessionModal({
         : 'recognition';
 
     if (opt.isCorrect) {
+      setStepResultStatus('correct');
       setCardAnim('correct');
       setTimeout(() => setCardAnim('idle'), 500);
       onRecordSkillEvent?.(currentWord, recogSkillKey, { mistakesDelta: 0, completionsDelta: 1 });
@@ -2909,6 +2907,7 @@ export function AdaptiveMixedSessionModal({
       speakMandarin(currentWord.hanzi);
       scheduleNextQueueItem(1400, nextBonus, nextMax);
     } else {
+      setStepResultStatus('wrong');
       registerMistakeFeedback();
       onRecordSkillEvent?.(currentWord, recogSkillKey, { mistakesDelta: 1, completionsDelta: 0 });
       recordStepOutcome(currentWord, false);
@@ -2922,18 +2921,21 @@ export function AdaptiveMixedSessionModal({
     const res = validateDictationInput(dictationInput, currentWord, dictationSubMode, masteryLv);
     setDictationResult(res);
     setStepCompleted(true);
+    const dictationSkillKey = effectiveModality === 'dictation' ? 'dictation' : 'listening';
 
     if (res.isValid) {
+      setStepResultStatus('correct');
       setCardAnim('correct');
       setTimeout(() => setCardAnim('idle'), 500);
-      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 0, completionsDelta: 1 });
+      onRecordSkillEvent?.(currentWord, dictationSkillKey, { mistakesDelta: 0, completionsDelta: 1 });
       recordStepOutcome(currentWord, true);
       const { nextBonus, nextMax } = awardComboXp(5);
       speakMandarin(currentWord.hanzi);
       scheduleNextQueueItem(1400, nextBonus, nextMax);
     } else {
+      setStepResultStatus('wrong');
       registerMistakeFeedback();
-      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 1, completionsDelta: 0 });
+      onRecordSkillEvent?.(currentWord, dictationSkillKey, { mistakesDelta: 1, completionsDelta: 0 });
       recordStepOutcome(currentWord, false);
       scheduleNextQueueItem(1800, bonusXp, maxCombo);
     }
@@ -2946,6 +2948,7 @@ export function AdaptiveMixedSessionModal({
       setStepCompleted(true);
 
       if (builtString === sentencePuzzle.cleanSentence) {
+        setStepResultStatus('correct');
         setSentenceCheckStatus('correct');
         setCardAnim('correct');
         setTimeout(() => setCardAnim('idle'), 550);
@@ -2958,6 +2961,7 @@ export function AdaptiveMixedSessionModal({
         speakMandarin(sentencePuzzle.cleanSentence);
         scheduleNextQueueItem(1400, nextBonus, nextMax);
       } else {
+        setStepResultStatus('wrong');
         setSentenceCheckStatus('wrong');
         registerMistakeFeedback();
         onRecordSkillEvent?.(currentWord, 'sentence_builder', {
@@ -3034,6 +3038,7 @@ export function AdaptiveMixedSessionModal({
         setStepCompleted(true);
 
         if (computed.score >= 50) {
+          setStepResultStatus('correct');
           setCardAnim('correct');
           setTimeout(() => setCardAnim('idle'), 500);
           onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 0, completionsDelta: 1 });
@@ -3041,6 +3046,7 @@ export function AdaptiveMixedSessionModal({
           const { nextBonus, nextMax } = awardComboXp(5);
           scheduleNextQueueItem(1400, nextBonus, nextMax);
         } else {
+          setStepResultStatus('wrong');
           registerMistakeFeedback();
           onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
           recordStepOutcome(currentWord, false);
@@ -3083,6 +3089,7 @@ export function AdaptiveMixedSessionModal({
       matchedText: currentWord.hanzi,
       feedback: 'Self-check passed! Great oral recall.'
     });
+    setStepResultStatus('correct');
     setStepCompleted(true);
     setCardAnim('correct');
     setTimeout(() => setCardAnim('idle'), 500);
@@ -3135,6 +3142,7 @@ export function AdaptiveMixedSessionModal({
             effectiveModality === 'grammar_lab'));
 
       if (skippedOffline) {
+        setStepResultStatus('skipped');
         setPauseAutoAdvance(true);
         scheduleNextQueueItem(wrongDelayMs, bonusXp, maxCombo);
         return;
@@ -3145,6 +3153,7 @@ export function AdaptiveMixedSessionModal({
       }
 
       if (isCorrect) {
+        setStepResultStatus('correct');
         setCardAnim('correct');
         setTimeout(() => setCardAnim('idle'), 500);
         onRecordSkillEvent?.(telemetryWord, effectiveModality, {
@@ -3158,6 +3167,7 @@ export function AdaptiveMixedSessionModal({
         }
         scheduleNextQueueItem(correctDelayMs, nextBonus, nextMax);
       } else {
+        setStepResultStatus('wrong');
         registerMistakeFeedback();
         onRecordSkillEvent?.(telemetryWord, effectiveModality, {
           mistakesDelta: 1,
@@ -3185,7 +3195,9 @@ export function AdaptiveMixedSessionModal({
     ]
   );
 
-  const modalityInfo = MODALITY_META[effectiveModality] || MODALITY_META.recognition;
+  const modalityInfo =
+    MODALITY_META[effectiveModality] ||
+    (effectiveModality === 'dictation' ? MODALITY_META.listening : MODALITY_META.recognition);
   const currentWritingStageMeta = getWritingStageMeta(charStage);
   const isCurrentWritingCharDone =
     (charStage === 3 && writerModeStatus === 'completed') ||
@@ -3216,43 +3228,11 @@ export function AdaptiveMixedSessionModal({
   const mixedStickyFeedbackTone =
     effectiveModality === 'speaking' && selfCheckPracticeMarked && !stepCompleted
       ? 'amber'
-      : (effectiveModality === 'recognition' ||
-          effectiveModality === 'meaning_mc' ||
-          effectiveModality === 'reverse_meaning_mc')
-      ? recogSelectedOption === 'correct'
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'listening'
-      ? dictationResult?.isValid
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'speaking'
-      ? speakingSkipped
-        ? 'amber'
-        : similarityData?.score >= 50
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'sentence_builder'
-      ? sentenceCheckStatus === 'correct'
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'cloze'
-      ? clozeData?.options?.find((o) => o.id === clozeSelectedId)?.isCorrect
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'classifier_drill'
-      ? classifierData?.options?.find((o) => o.id === classifierSelectedId)?.isCorrect
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'dialogue_qa'
-      ? dialogueData?.options?.find((o) => o.id === dialogueSelectedId)?.isCorrect
-        ? 'emerald'
-        : 'rose'
-      : effectiveModality === 'confusable_chars'
-      ? activeConfusableItem?.options?.find((o) => o.hanzi === confusableSelectedHanzi)?.isCorrect
-        ? 'emerald'
-        : 'rose'
-      : cardAnim === 'wrong'
+      : stepResultStatus === 'correct'
+      ? 'emerald'
+      : stepResultStatus === 'skipped'
+      ? 'amber'
+      : stepResultStatus === 'wrong'
       ? 'rose'
       : 'emerald';
 
@@ -3852,8 +3832,8 @@ export function AdaptiveMixedSessionModal({
           </div>
         )}
 
-        {/* MODALITY 3: LISTENING (DICTATION) */}
-        {effectiveModality === 'listening' && (
+        {/* MODALITY 3: LISTENING / PRODUCTIVE DICTATION */}
+        {(effectiveModality === 'listening' || effectiveModality === 'dictation') && (
           <div
             className={`my-auto rounded-3xl bg-slate-800/90 border p-4 space-y-3.5 shadow-xl ${
               cardAnim === 'wrong'
@@ -4119,7 +4099,7 @@ export function AdaptiveMixedSessionModal({
             )}
 
             <VoiceCompareBar
-              itemKey={`mixed_speak_${stepIndex}_${currentWord.id || currentWord.hanzi}`}
+              itemKey={`mixed_speak_${stepIdx}_${currentWord.id || currentWord.hanzi}`}
               targetText={currentWord.hanzi}
               speakMandarin={speakMandarin}
               playRate={isSlowMode ? 0.65 : 1.0}
@@ -4198,6 +4178,7 @@ export function AdaptiveMixedSessionModal({
                 onClick={() => {
                   soundFX.playPop();
                   setSpeakingSkipped(true);
+                  setStepResultStatus('skipped');
                   setStepCompleted(true);
                   scheduleNextQueueItem(1400, bonusXp, maxCombo);
                 }}
@@ -4418,6 +4399,7 @@ export function AdaptiveMixedSessionModal({
               setClozeSelectedId(opt.id);
               setStepCompleted(true);
               if (opt.isCorrect) {
+                setStepResultStatus('correct');
                 setCardAnim('correct');
                 setTimeout(() => setCardAnim('idle'), 500);
                 onRecordSkillEvent?.(currentWord, 'cloze', {
@@ -4429,6 +4411,7 @@ export function AdaptiveMixedSessionModal({
                 speakMandarin(selectedClozeData.mandarinSentence);
                 scheduleNextQueueItem(1400, nextBonus, nextMax);
               } else {
+                setStepResultStatus('wrong');
                 registerMistakeFeedback();
                 onRecordSkillEvent?.(currentWord, 'cloze', {
                   mistakesDelta: 1,
@@ -4468,6 +4451,7 @@ export function AdaptiveMixedSessionModal({
               setClassifierSelectedId(opt.id);
               setStepCompleted(true);
               if (opt.isCorrect) {
+                setStepResultStatus('correct');
                 setCardAnim('correct');
                 setTimeout(() => setCardAnim('idle'), 500);
                 onRecordSkillEvent?.(currentWord, 'classifier_drill', {
@@ -4479,6 +4463,7 @@ export function AdaptiveMixedSessionModal({
                 speakMandarin(selectedClassifierData.fullPhraseHanzi);
                 scheduleNextQueueItem(1600, nextBonus, nextMax);
               } else {
+                setStepResultStatus('wrong');
                 registerMistakeFeedback();
                 onRecordSkillEvent?.(currentWord, 'classifier_drill', {
                   mistakesDelta: 1,
@@ -4520,6 +4505,7 @@ export function AdaptiveMixedSessionModal({
               setDialogueSelectedId(opt.id);
               setStepCompleted(true);
               if (opt.isCorrect) {
+                setStepResultStatus('correct');
                 setCardAnim('correct');
                 setTimeout(() => setCardAnim('idle'), 500);
                 onRecordSkillEvent?.(currentWord, 'dialogue_qa', {
@@ -4531,6 +4517,7 @@ export function AdaptiveMixedSessionModal({
                 speakMandarin(selectedDialogueData.correctReply.hanzi);
                 scheduleNextQueueItem(1700, nextBonus, nextMax);
               } else {
+                setStepResultStatus('wrong');
                 registerMistakeFeedback();
                 onRecordSkillEvent?.(currentWord, 'dialogue_qa', {
                   mistakesDelta: 1,
@@ -4561,7 +4548,6 @@ export function AdaptiveMixedSessionModal({
             onSetSlowMode={onSetSlowMode}
             speakMandarin={speakMandarin}
             speakingState={speakingState}
-            onContinue={advanceMixedStepNow}
             onInspectOpenChange={setIsInspectingExample}
             onSelectOption={(opt, confItem) => {
               if (stepCompleted) return;
@@ -4572,6 +4558,7 @@ export function AdaptiveMixedSessionModal({
                 confItem?.options?.find((o) => o.isCorrect)?.hanzi ||
                 opt.hanzi;
               if (opt.isCorrect) {
+                setStepResultStatus('correct');
                 setCardAnim('correct');
                 setTimeout(() => setCardAnim('idle'), 500);
                 onRecordSkillEvent?.(currentWord, 'confusable_chars', {
@@ -4583,6 +4570,7 @@ export function AdaptiveMixedSessionModal({
                 speakMandarin(spokenTarget);
                 scheduleNextQueueItem(3000, nextBonus, nextMax);
               } else {
+                setStepResultStatus('wrong');
                 registerMistakeFeedback();
                 onRecordSkillEvent?.(currentWord, 'confusable_chars', {
                   mistakesDelta: 1,
@@ -4607,6 +4595,7 @@ export function AdaptiveMixedSessionModal({
                 ? courseWords
                 : lessonWordPool
             }
+            studiedWords={enrichedUnlockedWords}
             nodeLevel={nodeLevel}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
@@ -4653,6 +4642,7 @@ export function AdaptiveMixedSessionModal({
                 ? courseWords
                 : lessonWordPool
             }
+            studiedWords={enrichedUnlockedWords}
             nodeLevel={nodeLevel}
             isCompleted={stepCompleted}
             cardAnim={cardAnim}
@@ -4783,31 +4773,21 @@ export function AdaptiveMixedSessionModal({
 
         {showMixedStickyFooter && (
           <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <p
-                className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                  mixedStickyFeedbackTone === 'emerald'
-                    ? 'text-emerald-300'
-                    : mixedStickyFeedbackTone === 'amber'
-                    ? 'text-amber-300'
-                    : 'text-rose-300'
-                }`}
-              >
-                {effectiveModality === 'speaking' && selfCheckPracticeMarked && !stepCompleted
-                  ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
-                  : mixedStickyFeedbackTone === 'emerald'
-                  ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
-                  : `${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`}
-              </p>
-              <MandarinAudioControls
-                text={currentWord.hanzi}
-                isSlowMode={isSlowMode}
-                onSetSlowMode={onSetSlowMode}
-                speakMandarin={speakMandarin}
-                speakingState={speakingState}
-                size="sm"
-              />
-            </div>
+            <p
+              className={`font-clarity text-xs font-extrabold break-words ${
+                mixedStickyFeedbackTone === 'emerald'
+                  ? 'text-emerald-300'
+                  : mixedStickyFeedbackTone === 'amber'
+                  ? 'text-amber-300'
+                  : 'text-rose-300'
+              }`}
+            >
+              {effectiveModality === 'speaking' && selfCheckPracticeMarked && !stepCompleted
+                ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
+                : mixedStickyFeedbackTone === 'emerald'
+                ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
+                : `${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`}
+            </p>
             <button
               type="button"
               onClick={advanceMixedStepNow}
@@ -4863,6 +4843,7 @@ export function BlitzMatchModal({
   const [mismatchPair, setMismatchPair] = useState(null);
   const redealTimerRef = useRef(null);
   const mismatchTimerRef = useRef(null);
+  const failedWordKeysRef = useRef(new Set());
 
   const clearBlitzTimers = useCallback(() => {
     if (redealTimerRef.current) {
@@ -4987,6 +4968,12 @@ export function BlitzMatchModal({
           }, 320);
         }
       } else {
+        const leftItem = leftCards.find((c) => c.pairId === leftId);
+        const rightItem = rightCards.find((c) => c.pairId === rightId);
+        [leftItem?.word, rightItem?.word].forEach((w) => {
+          if (w?.hanzi) failedWordKeysRef.current.add(w.hanzi);
+          if (w?.id) failedWordKeysRef.current.add(w.id);
+        });
         soundFX.playMistake();
         setCombo(0);
         setTimeLeft((t) => Math.max(0, t - 2));
@@ -5002,7 +4989,7 @@ export function BlitzMatchModal({
         }, 460);
       }
     },
-    [clearedPairIds, combo, dealFourPairsBoard, leftCards, speakMandarin]
+    [clearedPairIds, combo, dealFourPairsBoard, leftCards, rightCards, speakMandarin]
   );
 
   const handleSelectLeft = (pairId) => {
@@ -5189,6 +5176,7 @@ export function BlitzMatchModal({
                 type="button"
                 onClick={() => {
                   clearBlitzTimers();
+                  failedWordKeysRef.current = new Set();
                   setTimeLeft(60);
                   setCombo(0);
                   setMaxCombo(0);
@@ -5208,13 +5196,18 @@ export function BlitzMatchModal({
                 onClick={() => {
                   clearBlitzTimers();
                   flushSessionTime();
-                  const claimableXp = totalPairsMatched > 0 ? Math.max(25, scoreXp) : 0;
-                  onComplete(matchedWordsHistory, claimableXp, maxCombo);
+                  const claimableXp = totalPairsMatched > 0 ? scoreXp : 0;
+                  onComplete(
+                    matchedWordsHistory,
+                    claimableXp,
+                    maxCombo,
+                    Array.from(failedWordKeysRef.current)
+                  );
                 }}
                 className="game-btn-3d flex-1 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 text-white font-black text-xs border-b-4 border-rose-800"
               >
                 {totalPairsMatched > 0
-                  ? `Claim +${Math.max(25, scoreXp)} XP`
+                  ? `Claim +${scoreXp} XP`
                   : 'Finish (0 XP)'}
               </button>
             </div>
@@ -5244,11 +5237,13 @@ export function BlitzMatchModal({
 export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [scriptStatus, setScriptStatus] = useState('loading');
+  const [charLoadError, setCharLoadError] = useState(false);
   const [strokeCount, setStrokeCount] = useState(null);
   const containerRef = useRef(null);
   const writerRef = useRef(null);
 
   const currentExample = rule.learnedChars[selectedIdx] || rule.learnedChars[0];
+  const isOfflineUnavailable = scriptStatus === 'error' || charLoadError;
 
   useEffect(() => {
     let mounted = true;
@@ -5265,6 +5260,8 @@ export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
   }, []);
 
   useEffect(() => {
+    setCharLoadError(false);
+    setStrokeCount(null);
     if (
       scriptStatus !== 'ready' ||
       !containerRef.current ||
@@ -5291,7 +5288,13 @@ export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
       strokeColor: '#f8fafc',
       radicalColor: '#dc2626',
       outlineColor: '#334155',
+      onLoadCharDataError: () => {
+        if (!writerRef.current || writerRef.current === writer) {
+          setCharLoadError(true);
+        }
+      },
       onLoadCharDataSuccess: (data) => {
+        setCharLoadError(false);
         setStrokeCount(Array.isArray(data.strokes) ? data.strokes.length : null);
         setTimeout(() => {
           if (writerRef.current === writer) {
@@ -5334,11 +5337,12 @@ export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
 
         <button
           type="button"
+          disabled={scriptStatus !== 'ready' || charLoadError}
           onClick={() => {
             soundFX.playPop();
             writerRef.current?.animateCharacter();
           }}
-          className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-[11px] font-bold flex items-center gap-1"
+          className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-400/40 text-amber-300 text-[11px] font-bold flex items-center gap-1"
         >
           <Play className="w-3 h-3 fill-current" />
           <span>Replay</span>
@@ -5357,7 +5361,18 @@ export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
             <line x1="4" y1="4" x2="164" y2="164" stroke="#f59e0b" strokeWidth="1" strokeDasharray="4 4" />
             <line x1="4" y1="164" x2="164" y2="4" stroke="#f59e0b" strokeWidth="1" strokeDasharray="4 4" />
           </svg>
-          <div ref={containerRef} className="relative z-10 w-[164px] h-[164px]" />
+          {isOfflineUnavailable ? (
+            <div className="relative z-20 flex flex-col items-center justify-center text-center px-3 space-y-1.5">
+              <span className="font-hanzi text-6xl font-black text-white leading-none">
+                {currentExample.char}
+              </span>
+              <span className="font-clarity text-[10px] font-bold text-rose-300 leading-tight">
+                Offline — stroke animation unavailable
+              </span>
+            </div>
+          ) : (
+            <div ref={containerRef} className="relative z-10 w-[164px] h-[164px]" />
+          )}
         </div>
 
         <div className="space-y-1.5 text-xs min-w-0">
@@ -5367,7 +5382,11 @@ export function RuleExampleMiniPlayer({ rule, speakMandarin }) {
           </div>
           <p className="text-emerald-300 font-bold">{currentExample.meaning}</p>
           <p className="text-[11px] text-slate-400">
-            {strokeCount ? `${strokeCount} strokes total` : 'Loading strokes...'}
+            {isOfflineUnavailable
+              ? 'Offline mode'
+              : strokeCount
+              ? `${strokeCount} strokes total`
+              : 'Loading strokes...'}
           </p>
           <p className="text-[10px] text-amber-300/90 leading-snug">
             Notice how <strong className="font-hanzi">{rule.chineseRule}</strong> guides the stroke sequence.
@@ -6470,25 +6489,15 @@ export function NumbersTimeLabModal({
         {!showBatchSummary && (isAnswered || answeredCount >= 3) && (
           <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
             {isAnswered && (
-              <div className="flex items-center justify-between gap-2">
-                <p
-                  className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                    wasCorrect ? 'text-emerald-300' : 'text-rose-300'
-                  }`}
-                >
-                  {wasCorrect
-                    ? `✓ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`
-                    : `✗ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`}
-                </p>
-                <MandarinAudioControls
-                  text={challenge.hanzi}
-                  isSlowMode={isSlowMode}
-                  onSetSlowMode={onSetSlowMode}
-                  speakMandarin={speakMandarin}
-                  speakingState={speakingState}
-                  size="sm"
-                />
-              </div>
+              <p
+                className={`font-clarity text-xs font-extrabold break-words ${
+                  wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {wasCorrect
+                  ? `✓ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`
+                  : `✗ ${challenge.numericDisplay} = ${challenge.hanzi} (${challenge.pinyin})`}
+              </p>
             )}
             <div className="flex items-center justify-end gap-2">
               {isAnswered ? (
@@ -6585,6 +6594,7 @@ function formatPairBadge(pairKey) {
 /** @param {any} props */
 export function TonePairDrillModal({
   words = UNIT_1_WORDS,
+  courseWords = [],
   tonePairStats = {},
   initialPairFilter = null,
   isSlowMode = false,
@@ -6621,11 +6631,21 @@ export function TonePairDrillModal({
     return grouped;
   }, [disyllabicEntries]);
 
+  const activeFocusedPairKey =
+    focusedPairKey && Array.isArray(entriesByPair[focusedPairKey]) && entriesByPair[focusedPairKey].length > 0
+      ? focusedPairKey
+      : null;
+
+  useEffect(() => {
+    if (focusedPairKey && !activeFocusedPairKey) {
+      setFocusedPairKey(null);
+    }
+  }, [focusedPairKey, activeFocusedPairKey]);
+
   const drillQueue = useMemo(() => {
-    const sourceEntries =
-      focusedPairKey && Array.isArray(entriesByPair[focusedPairKey]) && entriesByPair[focusedPairKey].length > 0
-        ? entriesByPair[focusedPairKey]
-        : disyllabicEntries;
+    const sourceEntries = activeFocusedPairKey
+      ? entriesByPair[activeFocusedPairKey]
+      : disyllabicEntries;
 
     if (sourceEntries.length === 0) return [];
 
@@ -6642,7 +6662,7 @@ export function TonePairDrillModal({
 
     // Spread distinct pairs first when not filtering to a single pair
     const ordered = [];
-    if (!focusedPairKey) {
+    if (!activeFocusedPairKey) {
       const usedPairs = new Set();
       const rest = [];
       for (const item of scored) {
@@ -6658,13 +6678,9 @@ export function TonePairDrillModal({
       ordered.push(...scored.map((s) => s.entry));
     }
 
-    const SESSION_LEN = 8;
-    const queue = [];
-    for (let i = 0; i < SESSION_LEN; i++) {
-      queue.push(ordered[i % ordered.length]);
-    }
-    return queue;
-  }, [disyllabicEntries, entriesByPair, focusedPairKey, sessionSeed]);
+    const SESSION_LEN = Math.min(8, ordered.length);
+    return ordered.slice(0, SESSION_LEN);
+  }, [disyllabicEntries, entriesByPair, activeFocusedPairKey, sessionSeed]);
 
   const [stepIdx, setStepIdx] = useState(0);
   const [firstTone, setFirstTone] = useState(null);
@@ -6869,13 +6885,13 @@ export function TonePairDrillModal({
               </button>
             </div>
 
-            {focusedPairKey && (
+            {activeFocusedPairKey && (
               <button
                 type="button"
                 onClick={handleClearFilter}
                 className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-[10px] font-extrabold text-amber-200 flex items-center gap-1"
               >
-                <span>{formatPairBadge(focusedPairKey)}</span>
+                <span>{formatPairBadge(activeFocusedPairKey)}</span>
                 <X className="w-3 h-3" />
                 <span>Clear Filter</span>
               </button>
@@ -7001,6 +7017,11 @@ export function TonePairDrillModal({
                     <InteractiveExampleText
                       sentence={currentWord.exampleHanzi || currentWord.hanzi}
                       speakMandarin={speakMandarin}
+                      courseWords={
+                        Array.isArray(courseWords) && courseWords.length > 0
+                          ? courseWords
+                          : words
+                      }
                       charClassName="font-hanzi text-base font-bold text-white"
                     />
                     {currentWord.exampleEnglish && (
@@ -7203,25 +7224,15 @@ export function TonePairDrillModal({
           <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
             {viewMode === 'drill' && isAnswered && currentEntry ? (
               <>
-                <div className="flex items-center justify-between gap-2">
-                  <p
-                    className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                      wasCorrect ? 'text-emerald-300' : 'text-rose-300'
-                    }`}
-                  >
-                    {wasCorrect
-                      ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) • ${formatPairBadge(currentEntry.citationPair)}`
-                      : `✗ ${currentWord.hanzi} (${currentWord.pinyin}) • Expected ${formatPairBadge(currentEntry.citationPair)}`}
-                  </p>
-                  <MandarinAudioControls
-                    text={currentWord.hanzi}
-                    isSlowMode={isSlowMode}
-                    onSetSlowMode={onSetSlowMode}
-                    speakMandarin={speakMandarin}
-                    speakingState={speakingState}
-                    size="sm"
-                  />
-                </div>
+                <p
+                  className={`font-clarity text-xs font-extrabold break-words ${
+                    wasCorrect ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                >
+                  {wasCorrect
+                    ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) • ${formatPairBadge(currentEntry.citationPair)}`
+                    : `✗ ${currentWord.hanzi} (${currentWord.pinyin}) • Expected ${formatPairBadge(currentEntry.citationPair)}`}
+                </p>
                 <button
                   type="button"
                   onClick={handleAdvanceNext}
@@ -7321,11 +7332,83 @@ export function deterministicShuffleDialogueOptions(rawOptions = [], rawCorrectI
   };
 }
 
+export function normalizeLessonDialogueQuestions(rawQuestions = [], idPrefix = 'dlg') {
+  const safeRaw = Array.isArray(rawQuestions) ? rawQuestions : [];
+  return safeRaw
+    .map((q, qIdx) => {
+      const prompt = String(q?.question || q?.prompt || '').trim();
+      const rawOpts = Array.isArray(q?.options)
+        ? q.options
+        : Array.isArray(q?.choices)
+        ? q.choices
+        : [];
+      const normalizedEntries = rawOpts
+        .map((o) => {
+          if (typeof o === 'object' && o !== null) {
+            const text = String(o.text || o.label || o.hanzi || '').trim();
+            return text ? { text, isCorrect: o.isCorrect === true } : null;
+          }
+          const text = String(o ?? '').trim();
+          return text ? { text, isCorrect: false } : null;
+        })
+        .filter(Boolean);
+
+      if (!prompt || normalizedEntries.length < 2) return null;
+
+      const opts = normalizedEntries.map((entry) => entry.text);
+      let baseCorrectIndex = normalizedEntries.findIndex((entry) => entry.isCorrect === true);
+
+      if (baseCorrectIndex < 0) {
+        if (
+          typeof q?.correctIndex === 'number' &&
+          q.correctIndex >= 0 &&
+          q.correctIndex < opts.length
+        ) {
+          baseCorrectIndex = q.correctIndex;
+        } else if (
+          typeof q?.answerIndex === 'number' &&
+          q.answerIndex >= 0 &&
+          q.answerIndex < opts.length
+        ) {
+          baseCorrectIndex = q.answerIndex;
+        } else {
+          const answerText = String(q?.answer ?? q?.correct ?? '').trim();
+          if (answerText) {
+            baseCorrectIndex = opts.findIndex((o) => o === answerText);
+            if (baseCorrectIndex < 0) {
+              const letterIdx = ['A', 'B', 'C', 'D', 'E'].indexOf(answerText.toUpperCase());
+              if (letterIdx >= 0 && letterIdx < opts.length) {
+                baseCorrectIndex = letterIdx;
+              }
+            }
+          }
+        }
+      }
+
+      const questionId = String(q?.id || `${idPrefix}_q_${qIdx}`).trim();
+      const shuffled = deterministicShuffleDialogueOptions(
+        opts,
+        baseCorrectIndex >= 0 ? baseCorrectIndex : 0,
+        questionId
+      );
+
+      return {
+        id: questionId,
+        question: prompt,
+        options: shuffled.options,
+        correctIndex: shuffled.correctIndex,
+        explanation: String(q?.explanation || '').trim()
+      };
+    })
+    .filter(Boolean);
+}
+
 /** @param {any} props */
 export function LessonDialogueReaderModal({
   courseName = '',
   lesson,
   lessonWords = UNIT_1_WORDS,
+  studiedWords = [],
   corpusSentences = [],
   masteryMap = {},
   courseWords = [],
@@ -7430,54 +7513,10 @@ export function LessonDialogueReaderModal({
             })
             .filter(Boolean);
 
-          const rawQuestions = Array.isArray(dlg?.questions) ? dlg.questions : [];
-          const questions = rawQuestions
-            .map((q, qIdx) => {
-              const prompt = String(q?.question || q?.prompt || '').trim();
-              const rawOpts = Array.isArray(q?.options)
-                ? q.options
-                : Array.isArray(q?.choices)
-                ? q.choices
-                : [];
-              const opts = rawOpts
-                .map((o) => (typeof o === 'object' && o !== null ? String(o.text || o.label || '') : String(o)))
-                .filter(Boolean);
-              if (!prompt || opts.length < 2) return null;
-
-              let baseCorrectIndex =
-                typeof q?.correctIndex === 'number'
-                  ? q.correctIndex
-                  : typeof q?.answerIndex === 'number'
-                  ? q.answerIndex
-                  : opts.findIndex((o) => o === String(q?.answer || q?.correct || ''));
-
-              if (baseCorrectIndex < 0 && typeof (q?.answer || q?.correct) === 'string') {
-                const letter = String(q?.answer || q?.correct).trim().toUpperCase();
-                const letterIdx = ['A', 'B', 'C', 'D', 'E'].indexOf(letter);
-                if (letterIdx >= 0 && letterIdx < opts.length) {
-                  baseCorrectIndex = letterIdx;
-                }
-              }
-
-              const questionId = String(
-                q?.id || `${lesson?.id || 'lesson'}_${dlg?.id || `dlg_${dIdx}`}_q_${qIdx}`
-              ).trim();
-
-              const shuffled = deterministicShuffleDialogueOptions(
-                opts,
-                baseCorrectIndex >= 0 ? baseCorrectIndex : 0,
-                questionId
-              );
-
-              return {
-                id: questionId,
-                question: prompt,
-                options: shuffled.options,
-                correctIndex: shuffled.correctIndex,
-                explanation: String(q?.explanation || '').trim()
-              };
-            })
-            .filter(Boolean);
+          const questions = normalizeLessonDialogueQuestions(
+            dlg?.questions,
+            `${lesson?.id || 'lesson'}_${dlg?.id || `dlg_${dIdx}`}`
+          );
 
           return {
             id: String(dlg?.id || `dlg_${dIdx}`),
@@ -7601,12 +7640,8 @@ export function LessonDialogueReaderModal({
 
     // 3. Fallback via mineCorpusSentences or character overlap so there is never an empty state
     if (collectedLines.length === 0) {
-      const mined = mineCorpusSentences(safeWords, { maxResults: 6 });
-      const minedPool = Array.isArray(mined?.i0) && mined.i0.length > 0
-        ? mined.i0
-        : Array.isArray(mined?.i1)
-        ? mined.i1
-        : [];
+      const mined = mineCorpusSentences(safeWords, { mode: 'i0_or_i1', limit: 6 });
+      const minedPool = Array.isArray(mined) ? mined : [];
       for (const m of minedPool) {
         if (collectedLines.length >= 6) break;
         addLineIfValid({
@@ -7672,18 +7707,26 @@ export function LessonDialogueReaderModal({
 
   const dialogueClozeItem = useMemo(() => {
     if (effectiveMode !== 'cloze' || activeLines.length < 2) return null;
-    const vocabPool =
-      Array.isArray(courseWords) && courseWords.length > 0
-        ? courseWords
-        : Array.isArray(lessonWords)
-        ? lessonWords
-        : [];
+    const poolMap = new window.Map();
+    const appendWords = (list) => {
+      if (!Array.isArray(list)) return;
+      for (let i = 0; i < list.length; i++) {
+        const w = list[i];
+        const key = String(w?.hanzi || w?.simplified || '').trim();
+        if (key && !poolMap.has(key)) {
+          poolMap.set(key, w);
+        }
+      }
+    };
+    appendWords(lessonWords);
+    appendWords(studiedWords);
+    const vocabPool = Array.from(poolMap.values());
     return generateParagraphClozeItem(vocabPool, {
       customSentences: activeLines,
       title: activeDialogue?.title ? `${activeDialogue.title} • 短文填空` : 'Lesson Cloze • 短文填空',
       seed: clozeSeed
     });
-  }, [effectiveMode, activeLines, courseWords, lessonWords, activeDialogue?.title, clozeSeed]);
+  }, [effectiveMode, activeLines, lessonWords, studiedWords, activeDialogue?.title, clozeSeed]);
 
   // Map distinct speakers to consistent color badges
   const speakerStyleMap = useMemo(() => {

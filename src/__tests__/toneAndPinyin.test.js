@@ -9,6 +9,7 @@ import {
   computeSpeechSimilarity,
   extractDisyllabicTonePairWords
 } from '../utils/mandarinHelpers.js';
+import { resolveSyllableToneHanzi } from '../data/pinyinToneHanziMap.ts';
 
 describe('deriveWordTonePattern & tone sandhi rules', () => {
   it('applies 3+3 tone sandhi to 你好 (nǐ hǎo -> spoken [2, 3])', () => {
@@ -227,6 +228,28 @@ describe('isPhonologicallyEquivalentPinyin & dictation validation', () => {
     const bushiTarget = parsePinyinToBaseAndToneList('bu4 shi4');
     expect(isPhonologicallyEquivalentPinyin(bushiUser, bushiTarget, ['不', '是'])).toBe(true);
   });
+
+  it('validates dictation input cleanly for hybrid alphanumeric words (AI眼镜, 3D打印机)', () => {
+    const aiGlassesWord = {
+      hanzi: 'AI眼镜',
+      pinyin: 'AI yǎnjìng',
+      pinyinNum: 'AI yan3 jing4',
+      meaning: 'AI glasses'
+    };
+    expect(validateDictationInput('AI yan3 jing4', aiGlassesWord).isValid).toBe(true);
+    expect(validateDictationInput('yan3 jing4', aiGlassesWord).isValid).toBe(true);
+    expect(validateDictationInput('AI眼镜', aiGlassesWord).isValid).toBe(true);
+
+    const printerWord = {
+      hanzi: '3D打印机',
+      pinyin: '3D dǎyìnjī',
+      pinyinNum: '3D da3 yin4 ji1',
+      meaning: '3D printer'
+    };
+    expect(validateDictationInput('3D da3 yin4 ji1', printerWord).isValid).toBe(true);
+    expect(validateDictationInput('da3 yin4 ji1', printerWord).isValid).toBe(true);
+    expect(validateDictationInput('3D打印机', printerWord).isValid).toBe(true);
+  });
 });
 
 describe('computeSpeechSimilarity', () => {
@@ -263,5 +286,13 @@ describe('extractDisyllabicTonePairWords', () => {
     expect(hanziList).not.toContain('AA制');
     expect(hanziList).not.toContain('APP');
     expect(hanziList).toEqual(['你好', '中国', '谢谢']);
+  });
+});
+
+describe('resolveSyllableToneHanzi phonotactic & diacritic resolution', () => {
+  it('resolves dei3 -> 得, zhei4 -> 这, and pre-marked gē (empty final) -> 哥', () => {
+    expect(resolveSyllableToneHanzi('d', 'ei', 3).hanzi).toBe('得');
+    expect(resolveSyllableToneHanzi('zh', 'ei', 4).hanzi).toBe('这');
+    expect(resolveSyllableToneHanzi('gē', '', 1).hanzi).toBe('哥');
   });
 });

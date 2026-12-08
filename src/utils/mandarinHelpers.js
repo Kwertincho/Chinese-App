@@ -700,21 +700,29 @@ export function validateDictationInput(
   const candidateVariants = Array.from(
     new Set(rawCandidates.flatMap((c) => splitPinyinVariants(c)))
   );
+  const strippedCandidateVariants = Array.from(
+    new Set(
+      candidateVariants
+        .map((cand) => stripEmbeddedNonCjkTokens(cand, targetWord.hanzi) || cand)
+        .filter(Boolean)
+    )
+  );
+  const strippedUserRaw = stripEmbeddedNonCjkTokens(raw, targetWord.hanzi) || raw;
 
-  const hanziChars = Array.from(cleanTargetHanzi);
+  const hanziChars = Array.from(cleanTargetHanzi).filter((ch) => /[\u4e00-\u9fff]/.test(ch));
   const isNeutralOnlyParticle =
     hanziChars.length > 0 && hanziChars.every((ch) => NEUTRAL_TONE_PARTICLE_CHARS.has(ch));
-  const hasAllNeutralTargetVariant = candidateVariants.some((cand) => {
+  const hasAllNeutralTargetVariant = strippedCandidateVariants.some((cand) => {
     const syls = parsePinyinToBaseAndToneList(cand);
     return syls.length > 0 && syls.every((s) => s.tone === 5);
   });
 
   // Mandatory Tones Check in Pinyin mode: require tone marks or tone numbers UNLESS every target syllable is neutral (tone 5)
-  const hasToneMark = Array.from(raw).some((ch) => {
+  const hasToneMark = Array.from(strippedUserRaw).some((ch) => {
     const entry = TONE_VOWEL_MAP[ch.toLowerCase()];
     return Boolean(entry && entry.tone !== 5);
   });
-  const hasToneNumber = /[0-5]/.test(raw);
+  const hasToneNumber = /[0-5]/.test(strippedUserRaw);
 
   if (!hasToneMark && !hasToneNumber && !hasAllNeutralTargetVariant && !isNeutralOnlyParticle) {
     return {
@@ -733,9 +741,12 @@ export function validateDictationInput(
       .replace(/['’\s\p{P}]/gu, '');
 
   const userToneMarked = normalizeKeepTones(raw);
-  const matchesDirectToneMarked = pinyinVariants.some(
-    (variant) => normalizeKeepTones(variant) === userToneMarked
-  );
+  const userStrippedToneMarked = normalizeKeepTones(strippedUserRaw);
+  const matchesDirectToneMarked =
+    pinyinVariants.some((variant) => normalizeKeepTones(variant) === userToneMarked) ||
+    strippedCandidateVariants.some(
+      (variant) => normalizeKeepTones(variant) === userStrippedToneMarked
+    );
 
   if (matchesDirectToneMarked) {
     return {
@@ -745,9 +756,9 @@ export function validateDictationInput(
     };
   }
 
-  const userSyls = parsePinyinToBaseAndToneList(raw);
+  const userSyls = parsePinyinToBaseAndToneList(strippedUserRaw);
 
-  for (const cand of candidateVariants) {
+  for (const cand of strippedCandidateVariants) {
     const targetSyls = parsePinyinToBaseAndToneList(cand);
     if (isPhonologicallyEquivalentPinyin(userSyls, targetSyls, hanziChars)) {
       return {
@@ -763,11 +774,14 @@ export function validateDictationInput(
   }
 
   const userToneless = stripToneMarks(raw);
-  const matchesAnyTonelessVariant = pinyinVariants.some(
-    (variant) => stripToneMarks(variant) === userToneless
-  );
+  const userStrippedToneless = stripToneMarks(strippedUserRaw);
+  const matchesAnyTonelessVariant =
+    pinyinVariants.some((variant) => stripToneMarks(variant) === userToneless) ||
+    strippedCandidateVariants.some(
+      (variant) => stripToneMarks(variant) === userStrippedToneless
+    );
 
-  if (userToneless && matchesAnyTonelessVariant) {
+  if ((userToneless || userStrippedToneless) && matchesAnyTonelessVariant) {
     return {
       isValid: false,
       matchType: 'Tone Mismatch',
@@ -1287,7 +1301,7 @@ export function buildSentenceBuilderPuzzle(
       .filter(Boolean);
   };
 
-  // Build knownSet of Hanzi strings from knownWordsPool (+ basic single-char function words when >= 10)
+  // Build knownSet strictly from target word + knownWordsPool (no unstudied function-word injection)
   const knownSet = new Set();
   const poolPinyinMap = new Map();
   if (norm.hanzi) {
@@ -1306,9 +1320,6 @@ export function buildSentenceBuilderPuzzle(
         poolPinyinMap.set(h, entry.pinyin);
       }
     }
-  }
-  if (safePool.length >= 10) {
-    SENTENCE_BUILDER_BASE_FUNCTION_WORDS.forEach((fw) => knownSet.add(fw));
   }
 
   let rawHanzi = '';
@@ -1396,9 +1407,7 @@ export function buildSentenceBuilderPuzzle(
           if (knownSet.has(cjkTokens[i])) knownCount += 1;
         }
         const unknownCount = cjkTokens.length - knownCount;
-        const knownRatio = knownCount / cjkTokens.length;
-        const maxUnknownAllowed = segTokens.length <= 5 ? 0 : 1;
-        isComprehensible = knownRatio >= 0.85 && unknownCount <= maxUnknownAllowed;
+        isComprehensible = unknownCount === 0;
       }
     }
 
@@ -1982,16 +1991,26 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
 
   const pickDistractors = (targetWord, count = 3, seed = 0) => {
     const picked = [];
+    const targetPrimaryMeaning = extractPrimaryMeaning(
+      targetWord.meaning || targetWord.english
+    ).toLowerCase();
+    const usedPrimaryMeanings = new Set(targetPrimaryMeaning ? [targetPrimaryMeaning] : []);
+
     for (let i = 0; i < distractorPool.length && picked.length < count; i++) {
       const cand = normalizeWordEntry(
         distractorPool[(i + seed) % distractorPool.length],
         i
       );
+      const candPrimaryMeaning = extractPrimaryMeaning(
+        cand.meaning || cand.english
+      ).toLowerCase();
       if (
         cand.hanzi !== targetWord.hanzi &&
-        !picked.some((p) => p.hanzi === cand.hanzi)
+        !picked.some((p) => p.hanzi === cand.hanzi) &&
+        (!candPrimaryMeaning || !usedPrimaryMeanings.has(candPrimaryMeaning))
       ) {
         picked.push(cand);
+        if (candPrimaryMeaning) usedPrimaryMeanings.add(candPrimaryMeaning);
       }
     }
     return picked;
@@ -2078,7 +2097,7 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
       const cloze = buildClozeExerciseData(word, basePool, j + 5);
       const options = cloze.options.map((opt) => ({
         id: `read_${qNum}_${opt.id}`,
-        label: `${opt.hanzi} (${opt.pinyin})`,
+        label: opt.hanzi,
         isCorrect: opt.isCorrect
       }));
       const correctOption = options.find((o) => o.isCorrect) || options[0];
@@ -2403,6 +2422,14 @@ export function getWordSkillTelemetry(telemetryMap = {}, word = {}) {
       mistakes: entry.recognition?.mistakes || 0,
       completions: entry.recognition?.completions || 0
     },
+    meaning_mc: {
+      mistakes: entry.meaning_mc?.mistakes || 0,
+      completions: entry.meaning_mc?.completions || 0
+    },
+    reverse_meaning_mc: {
+      mistakes: entry.reverse_meaning_mc?.mistakes || 0,
+      completions: entry.reverse_meaning_mc?.completions || 0
+    },
     writing: {
       mistakes: entry.writing?.mistakes || 0,
       completions: entry.writing?.completions || 0
@@ -2410,6 +2437,10 @@ export function getWordSkillTelemetry(telemetryMap = {}, word = {}) {
     listening: {
       mistakes: entry.listening?.mistakes || 0,
       completions: entry.listening?.completions || 0
+    },
+    dictation: {
+      mistakes: entry.dictation?.mistakes || 0,
+      completions: entry.dictation?.completions || 0
     },
     speaking: {
       mistakes: entry.speaking?.mistakes || 0,
@@ -3121,7 +3152,8 @@ export function buildDynamicModalityQueue(
   pastLessonWords = [],
   nodeLevel = 0,
   unlockedWordsPool = [],
-  generativeReadiness
+  generativeReadiness,
+  options = {}
 ) {
   const cleanNodeLevel = Math.max(0, Math.floor(Number(nodeLevel) || 0));
   const speechRecAvailable =
@@ -3228,7 +3260,8 @@ export function buildDynamicModalityQueue(
     'error_spotter',
     'contextual_writing',
     'grammar_lab',
-    'micro_reading'
+    'micro_reading',
+    'paragraph_cloze'
   ]);
   const gatedModes = baseModes.filter((m) => {
     if (m === 'classifier_drill') return lessonIndex >= 1 && classifierGate.unlocked;
@@ -3297,11 +3330,15 @@ export function buildDynamicModalityQueue(
       : shuffleArrayWithGuarantee(normalizedSafeWords, cleanNodeLevel + 1);
   const permutedWordsSequence = [...pass1Words, ...pass2Words];
 
-  // Guarantee thorough per-word practice: at least 2 passes across a 3-word group (6 items)
-  const targetSteps = Math.max(
-    totalWords * 2,
-    Math.min(8, totalWords * 2)
-  );
+  // Guarantee thorough per-word practice for 2–4 word Adventure Map micro-groups (2 passes),
+  // while capping larger pools cleanly and honoring explicit session caps (`options.maxSteps`).
+  const rawMaxSteps = Number(options?.maxSteps);
+  const hasExplicitMaxSteps = Number.isFinite(rawMaxSteps) && rawMaxSteps > 0;
+  const targetSteps = hasExplicitMaxSteps
+    ? Math.max(1, Math.min(totalWords, Math.floor(rawMaxSteps)))
+    : totalWords <= 4
+    ? totalWords * 2
+    : Math.min(8, totalWords);
   const coreQueue = [];
   const usedClassifierIds = new Set();
   const usedDialogueIds = new Set();
@@ -4024,37 +4061,124 @@ export function loadHanziWriterScript() {
   if (typeof window !== 'undefined' && window['HanziWriter']) {
     return Promise.resolve(window['HanziWriter']);
   }
+  if (typeof document === 'undefined') {
+    return Promise.reject(new Error('HanziWriter requires a browser DOM environment.'));
+  }
   if (hanziWriterLoadPromise) {
     return hanziWriterLoadPromise;
   }
 
+  const LOAD_TIMEOUT_MS = 3500;
+
   hanziWriterLoadPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    let timeoutId = null;
+    let offlineTickId = null;
+
     const existingScript = document.querySelector(`script[src="${HANZI_WRITER_CDN}"]`);
-    if (existingScript) {
-      if (window['HanziWriter']) {
+    let targetScript = existingScript;
+    let createdNewScript = false;
+
+    // Replace a previously failed script tag on manual retry
+    if (targetScript && targetScript.getAttribute('data-hw-failed') === 'true') {
+      try {
+        targetScript.remove();
+      } catch {
+        // Ignore removal errors
+      }
+      targetScript = null;
+    }
+
+    const cleanupListeners = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (offlineTickId !== null) {
+        clearTimeout(offlineTickId);
+        offlineTickId = null;
+      }
+      if (targetScript) {
+        targetScript.removeEventListener('load', onLoad);
+        targetScript.removeEventListener('error', onError);
+      }
+    };
+
+    const failLoad = (message, removeScript = false) => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      if (targetScript) {
+        try {
+          targetScript.setAttribute('data-hw-failed', 'true');
+          if (removeScript) targetScript.remove();
+        } catch {
+          // Ignore DOM cleanup errors
+        }
+      }
+      hanziWriterLoadPromise = null;
+      reject(new Error(message));
+    };
+
+    const succeedLoad = () => {
+      if (settled) return;
+      if (typeof window !== 'undefined' && window['HanziWriter']) {
+        settled = true;
+        cleanupListeners();
         resolve(window['HanziWriter']);
+      } else {
+        failLoad('HanziWriter loaded but global object was not found.', createdNewScript);
+      }
+    };
+
+    const onLoad = () => succeedLoad();
+    const onError = () => failLoad('Failed to load hanzi-writer from CDN.', createdNewScript);
+
+    if (targetScript) {
+      if (typeof window !== 'undefined' && window['HanziWriter']) {
+        succeedLoad();
         return;
       }
-      existingScript.addEventListener('load', () => resolve(window['HanziWriter']));
-      existingScript.addEventListener('error', (err) => reject(err));
+      targetScript.addEventListener('load', onLoad, { once: true });
+      targetScript.addEventListener('error', onError, { once: true });
+
+      // If the page is offline and the defer tag already failed before mount, fail fast cleanly
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        offlineTickId = setTimeout(() => {
+          if (typeof window !== 'undefined' && window['HanziWriter']) {
+            succeedLoad();
+          } else {
+            failLoad('HanziWriter unavailable while offline.', false);
+          }
+        }, 120);
+      }
+
+      timeoutId = setTimeout(() => {
+        if (typeof window !== 'undefined' && window['HanziWriter']) {
+          succeedLoad();
+        } else {
+          failLoad('Timed out waiting for hanzi-writer script.', false);
+        }
+      }, LOAD_TIMEOUT_MS);
       return;
     }
 
-    const script = document.createElement('script');
-    script.src = HANZI_WRITER_CDN;
-    script.async = true;
-    script.onload = () => {
-      if (window['HanziWriter']) {
-        resolve(window['HanziWriter']);
+    createdNewScript = true;
+    targetScript = document.createElement('script');
+    targetScript.src = HANZI_WRITER_CDN;
+    targetScript.async = true;
+    targetScript.addEventListener('load', onLoad, { once: true });
+    targetScript.addEventListener('error', onError, { once: true });
+
+    timeoutId = setTimeout(() => {
+      if (typeof window !== 'undefined' && window['HanziWriter']) {
+        succeedLoad();
       } else {
-        reject(new Error('HanziWriter loaded but global object was not found.'));
+        failLoad('Timed out loading hanzi-writer from CDN.', true);
       }
-    };
-    script.onerror = () => {
-      hanziWriterLoadPromise = null;
-      reject(new Error('Failed to load hanzi-writer from CDN.'));
-    };
-    document.head.appendChild(script);
+    }, LOAD_TIMEOUT_MS);
+
+    document.head.appendChild(targetScript);
   });
 
   return hanziWriterLoadPromise;
@@ -4668,13 +4792,17 @@ export function diagnoseWeakestStudyTarget({
   }
 
   // Priority 4 — Weakest Telemetry Modality (attempts >= 4, acc < 78%, unlocked for studiedWords.length)
+  const speechRecAvailable =
+    isSpeechRecognitionSupported() &&
+    (typeof navigator === 'undefined' || navigator.onLine !== false);
   const unlockedModalitySet = new Set([
     'recognition',
+    'meaning_mc',
     'writing',
     'listening',
     'dictation',
     'reverse_meaning_mc',
-    'speaking'
+    ...(speechRecAvailable ? ['speaking'] : [])
   ]);
   if (studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.cloze ?? 6)) {
     unlockedModalitySet.add('cloze');
@@ -5655,8 +5783,7 @@ export function getUnlockedClassifierItems(unlockedWords = []) {
     const matchedWord = unlockedHanziMap.get(phrase.nounHanzi) || null;
     if (!matchedWord) return;
 
-    const hasClassifier =
-      unlockedHanziMap.has(phrase.classifier) || unlockedCharSet.has(phrase.classifier);
+    const hasClassifier = unlockedHanziMap.has(phrase.classifier);
     if (!hasClassifier) return;
 
     if (!seenIds.has(phrase.id)) {
@@ -5707,28 +5834,30 @@ export function buildClassifierExerciseData(classifierItem, seed = 0, unlockedCl
     )
   );
   const fallbackPool = allClassifiers.filter((clf) => !accepted.has(clf));
-  const primaryPool = validUnlockedPool.length >= 3 ? validUnlockedPool : fallbackPool;
+  const useStrictUnlockedOnly = validUnlockedPool.length >= 2;
+  const maxDistractors = useStrictUnlockedOnly ? Math.min(3, validUnlockedPool.length) : 3;
 
   const chosenDistractors = [];
-  if (validUnlockedPool.length > 0 && validUnlockedPool.length < 3) {
+  if (useStrictUnlockedOnly) {
+    for (let i = 0; i < validUnlockedPool.length && chosenDistractors.length < maxDistractors; i++) {
+      const pick =
+        validUnlockedPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % validUnlockedPool.length];
+      if (!chosenDistractors.includes(pick)) {
+        chosenDistractors.push(pick);
+      }
+    }
+  } else {
     validUnlockedPool.forEach((clf) => {
       if (chosenDistractors.length < 3 && !chosenDistractors.includes(clf)) {
         chosenDistractors.push(clf);
       }
     });
-  }
-  for (let i = 0; i < primaryPool.length && chosenDistractors.length < 3; i++) {
-    const pick =
-      primaryPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % primaryPool.length];
-    if (!chosenDistractors.includes(pick)) {
-      chosenDistractors.push(pick);
-    }
-  }
-  for (let i = 0; i < fallbackPool.length && chosenDistractors.length < 3; i++) {
-    const pick =
-      fallbackPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % fallbackPool.length];
-    if (!chosenDistractors.includes(pick)) {
-      chosenDistractors.push(pick);
+    for (let i = 0; i < fallbackPool.length && chosenDistractors.length < 3; i++) {
+      const pick =
+        fallbackPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % fallbackPool.length];
+      if (!chosenDistractors.includes(pick)) {
+        chosenDistractors.push(pick);
+      }
     }
   }
 
@@ -6416,7 +6545,7 @@ export function getUnlockedDialoguePairs(unlockedWords = []) {
     for (let i = 0; i < chars.length; i++) {
       if (studiedCharSet.has(chars[i])) known += 1;
     }
-    return known / chars.length >= 0.8;
+    return known / chars.length >= 0.95;
   };
 
   const matched = [];
@@ -6469,10 +6598,10 @@ export function buildDialogueQaExerciseData(dialoguePair, seed = 0, unlockedPair
   const chosenDistractors = [];
   const usedReplyHanzi = new Set([String(pair.correctReply?.hanzi || '').trim()]);
 
-  // When >= 3 studied dialogue pairs are unlocked, pull distractors from other studied pairs first
+  // When >= 2 studied dialogue pairs are unlocked, pull distractors from other studied pairs first
   // (preferring different grammarTag and distinct replies) to prevent unstudied distractor leaks.
   const safeUnlockedPairs = Array.isArray(unlockedPairs) ? unlockedPairs : [];
-  if (safeUnlockedPairs.length >= 3) {
+  if (safeUnlockedPairs.length >= 2) {
     const others = safeUnlockedPairs.filter(
       (p) =>
         p &&

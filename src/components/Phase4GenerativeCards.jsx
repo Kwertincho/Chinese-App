@@ -10,7 +10,8 @@ import {
   FlaskConical,
   AlertTriangle,
   Lock,
-  RefreshCw
+  RefreshCw,
+  Eye
 } from 'lucide-react';
 import { soundFX } from '../audio/soundEngine.js';
 import { KNOWN_CHARACTER_INFO } from '../data/curriculumData.js';
@@ -74,8 +75,7 @@ export function splitSentenceAroundTarget(sentence = '', targetHanzi = '') {
   const safeSentence = String(sentence || '').trim();
   const safeTarget = String(targetHanzi || '').trim();
   if (!safeSentence) return [{ type: 'text', value: '' }];
-  const matchIdx = safeTarget ? safeSentence.indexOf(safeTarget) : -1;
-  if (!safeTarget || matchIdx === -1) {
+  if (!safeTarget || !safeSentence.includes(safeTarget)) {
     return [
       { type: 'text', value: safeSentence },
       { type: 'blank', value: safeTarget }
@@ -83,11 +83,20 @@ export function splitSentenceAroundTarget(sentence = '', targetHanzi = '') {
   }
 
   const segments = [];
-  const before = safeSentence.slice(0, matchIdx);
-  const after = safeSentence.slice(matchIdx + safeTarget.length);
-  if (before) segments.push({ type: 'text', value: before });
-  segments.push({ type: 'blank', value: safeTarget });
-  if (after) segments.push({ type: 'text', value: after });
+  let cursor = 0;
+  while (cursor < safeSentence.length) {
+    const matchIdx = safeSentence.indexOf(safeTarget, cursor);
+    if (matchIdx === -1) {
+      const tail = safeSentence.slice(cursor);
+      if (tail) segments.push({ type: 'text', value: tail });
+      break;
+    }
+    if (matchIdx > cursor) {
+      segments.push({ type: 'text', value: safeSentence.slice(cursor, matchIdx) });
+    }
+    segments.push({ type: 'blank', value: safeTarget });
+    cursor = matchIdx + safeTarget.length;
+  }
   return segments;
 }
 
@@ -135,6 +144,7 @@ export function ContextualWritingCard({
     radStrokes: []
   });
   const [quizResetKey, setQuizResetKey] = useState(0);
+  const [isPeeking, setIsPeeking] = useState(false);
 
   const writerTargetRef = useRef(null);
   const writerInstanceRef = useRef(null);
@@ -144,8 +154,8 @@ export function ContextualWritingCard({
   const transitionTimerRef = useRef(null);
   const feedbackTimerRef = useRef(null);
 
-  const liveCallbacksRef = useRef({ onResult, item });
-  liveCallbacksRef.current = { onResult, item };
+  const liveCallbacksRef = useRef({ onResult, item, onInspectOpenChange });
+  liveCallbacksRef.current = { onResult, item, onInspectOpenChange };
 
   const clearTimers = useCallback(() => {
     if (transitionTimerRef.current) {
@@ -225,13 +235,14 @@ export function ContextualWritingCard({
     setTotalMistakes(0);
     setStrokeStats({ completedStrokes: 0, totalStrokes: 0, hintTriggered: false });
     setCharStrokeMeta({ strokeCount: null, radStrokes: [] });
+    setIsPeeking(false);
     charMissCountRef.current = 0;
     totalMistakesRef.current = 0;
     resultEmittedRef.current = false;
-    if (typeof onInspectOpenChange === 'function') {
-      onInspectOpenChange(false);
+    if (typeof liveCallbacksRef.current.onInspectOpenChange === 'function') {
+      liveCallbacksRef.current.onInspectOpenChange(false);
     }
-  }, [itemKey, clearTimers, onInspectOpenChange]);
+  }, [itemKey, clearTimers]);
 
   const currentChar = targetChars[charIndex] || '';
   const isLocked = Boolean(isCompleted || isWordFinished);
@@ -270,6 +281,7 @@ export function ContextualWritingCard({
     setCharMissCount(0);
     setTouchNudgeMessage('');
     setCharLoadError(false);
+    setIsPeeking(false);
     setCharStrokeMeta({ strokeCount: null, radStrokes: [] });
     setStrokeStats({ completedStrokes: 0, totalStrokes: 0, hintTriggered: false });
 
@@ -391,7 +403,7 @@ export function ContextualWritingCard({
                 if (!resultEmittedRef.current) {
                   resultEmittedRef.current = true;
                   const finalMistakes = totalMistakesRef.current;
-                  const isCorrect = finalMistakes <= 1;
+                  const isCorrect = finalMistakes === 0;
                   if (typeof liveCallbacksRef.current.onResult === 'function') {
                     liveCallbacksRef.current.onResult({
                       isCorrect,
@@ -448,7 +460,35 @@ export function ContextualWritingCard({
     extractGlossString(targetWord.enGloss);
   const knownCharMeta = KNOWN_CHARACTER_INFO[currentChar] || null;
   const grammarTitle = item.grammarPoint?.title || item.title || '';
-  const passedCleanly = totalMistakes <= 1;
+  const passedCleanly = totalMistakes === 0;
+
+  const handlePeekAnimation = () => {
+    const writer = writerInstanceRef.current;
+    if (!writer || scriptStatus !== 'ready' || charLoadError || isLocked || isPeeking) return;
+    soundFX.playPop();
+    setIsPeeking(true);
+    setTouchNudgeMessage('');
+    totalMistakesRef.current += 1;
+    setTotalMistakes(totalMistakesRef.current);
+    try {
+      if (typeof writer.cancelQuiz === 'function') {
+        writer.cancelQuiz();
+      }
+      if (typeof writer.showOutline === 'function') {
+        writer.showOutline();
+      }
+      writer.animateCharacter({
+        onComplete: () => {
+          if (writerInstanceRef.current !== writer) return;
+          setIsPeeking(false);
+          setQuizResetKey((k) => k + 1);
+        }
+      });
+    } catch (e) {
+      setIsPeeking(false);
+      setQuizResetKey((k) => k + 1);
+    }
+  };
 
   return (
     <div
@@ -549,18 +589,31 @@ export function ContextualWritingCard({
               })}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.playPop();
-                setQuizResetKey((k) => k + 1);
-              }}
-              disabled={scriptStatus !== 'ready'}
-              className="game-btn-3d px-2.5 py-1.5 rounded-[2px] bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300 font-pixel-ui text-[9px] uppercase flex items-center gap-1 cursor-pointer disabled:opacity-40"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Retry</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handlePeekAnimation}
+                disabled={scriptStatus !== 'ready' || charLoadError || isPeeking}
+                title="Animate stroke order (counts as a hint)"
+                className="game-btn-3d px-2.5 py-1.5 rounded-[2px] bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/60 text-amber-200 font-pixel-ui text-[9px] uppercase flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <Eye className="w-3 h-3" />
+                <span>{isPeeking ? 'Watching' : 'Peek'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setIsPeeking(false);
+                  setQuizResetKey((k) => k + 1);
+                }}
+                disabled={scriptStatus !== 'ready' || isPeeking}
+                className="game-btn-3d px-2.5 py-1.5 rounded-[2px] bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300 font-pixel-ui text-[9px] uppercase flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            </div>
           </div>
 
           {/* Stroke Progress & Radical Strip */}
@@ -1056,7 +1109,11 @@ export function buildParticleContrastLabItem(sentenceItem, enrichedPool = []) {
   if (!sentenceItem || !Array.isArray(sentenceItem.tokens) || sentenceItem.tokens.length === 0) {
     return null;
   }
-  if (sentenceItem.schemaId === 'a_not_a_verb' || sentenceItem.schemaId === 'a_not_a_adj') {
+  if (
+    sentenceItem.schemaId === 'a_not_a_verb' ||
+    sentenceItem.schemaId === 'a_not_a_adj' ||
+    sentenceItem.schemaId === 'bu_a_bu_b'
+  ) {
     return null;
   }
 
@@ -1087,7 +1144,10 @@ export function buildParticleContrastLabItem(sentenceItem, enrichedPool = []) {
   const fallbackDistractors = info.distractors.filter(
     (d) => d !== targetTok.hanzi && !unlockedDistractors.includes(d)
   );
-  const chosenDistractors = [...unlockedDistractors, ...fallbackDistractors].slice(0, 3);
+  const chosenDistractors =
+    unlockedHanziSet.size > 0
+      ? unlockedDistractors.slice(0, 3)
+      : [...unlockedDistractors, ...fallbackDistractors].slice(0, 3);
   if (chosenDistractors.length < 2) return null;
 
   const rawOptions = [
@@ -1113,12 +1173,43 @@ export function buildParticleContrastLabItem(sentenceItem, enrichedPool = []) {
     rawOptions[j] = tmp;
   }
 
-  const templateTokens = tokens.map((tok, idx) => (idx === blankIdx ? '___' : tok.hanzi));
-  const trailingPunct = /[。！？?!.]$/.test(String(sentenceItem.hanzi || '').trim())
-    ? String(sentenceItem.hanzi).trim().slice(-1)
-    : '';
-  if (trailingPunct) {
-    templateTokens.push(trailingPunct);
+  const rawSentence = String(sentenceItem.hanzi || '').trim();
+  const templateTokens = [];
+  let resolvedBlankIndex = blankIdx;
+  let cursor = 0;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tokHanzi = String(tokens[i]?.hanzi || '').trim();
+    if (tokHanzi && rawSentence) {
+      const foundIdx = rawSentence.indexOf(tokHanzi, cursor);
+      if (foundIdx > cursor) {
+        const between = rawSentence.slice(cursor, foundIdx).trim();
+        if (between) {
+          templateTokens.push(between);
+        }
+      }
+      if (foundIdx >= cursor) {
+        cursor = foundIdx + tokHanzi.length;
+      }
+    }
+    if (i === blankIdx) {
+      resolvedBlankIndex = templateTokens.length;
+      templateTokens.push('___');
+    } else if (tokHanzi) {
+      templateTokens.push(tokHanzi);
+    }
+  }
+
+  if (rawSentence && cursor < rawSentence.length) {
+    const trailing = rawSentence.slice(cursor).trim();
+    if (trailing) {
+      templateTokens.push(trailing);
+    }
+  } else if (!rawSentence) {
+    const trailingPunct = /[。！？?!.]$/.test(rawSentence) ? rawSentence.slice(-1) : '';
+    if (trailingPunct) {
+      templateTokens.push(trailingPunct);
+    }
   }
 
   return {
@@ -1130,7 +1221,7 @@ export function buildParticleContrastLabItem(sentenceItem, enrichedPool = []) {
     ruleTitle: info.ruleTitle,
     ruleExplanation: info.ruleExplanation,
     templateTokens,
-    blankIndex: blankIdx,
+    blankIndex: resolvedBlankIndex,
     options: rawOptions,
     completedHanzi: sentenceItem.hanzi || '',
     completedPinyin: sentenceItem.pinyin || '',
@@ -1158,12 +1249,15 @@ export function GrammarLabCard({
   const itemKey = `${normalizedItem?.id || normalizedItem?.completedHanzi || 'glab'}_${normalizedItem?.blankIndex ?? 0}`;
   const [selectedOptionId, setSelectedOptionId] = useState(null);
 
+  const latestInspectRef = useRef(onInspectOpenChange);
+  latestInspectRef.current = onInspectOpenChange;
+
   useEffect(() => {
     setSelectedOptionId(null);
-    if (typeof onInspectOpenChange === 'function') {
-      onInspectOpenChange(false);
+    if (typeof latestInspectRef.current === 'function') {
+      latestInspectRef.current(false);
     }
-  }, [itemKey, onInspectOpenChange]);
+  }, [itemKey]);
 
   const options = useMemo(
     () =>
@@ -1452,13 +1546,16 @@ export function MicroReadingCard({
   const [answersByQuestionId, setAnswersByQuestionId] = useState({});
   const resultEmittedRef = useRef(false);
 
+  const latestInspectRef = useRef(onInspectOpenChange);
+  latestInspectRef.current = onInspectOpenChange;
+
   useEffect(() => {
     setAnswersByQuestionId({});
     resultEmittedRef.current = false;
-    if (typeof onInspectOpenChange === 'function') {
-      onInspectOpenChange(false);
+    if (typeof latestInspectRef.current === 'function') {
+      latestInspectRef.current(false);
     }
-  }, [itemKey, onInspectOpenChange]);
+  }, [itemKey]);
 
   if (!item || typeof item !== 'object' || sentences.length === 0 || questions.length === 0) {
     return <EmptyPhase4Fallback label="Micro Reading" />;
@@ -1772,11 +1869,20 @@ export function ParagraphClozeCard({
   const [activeBlankId, setActiveBlankId] = useState(() => blanks[0]?.blankId || '');
   const [submitted, setSubmitted] = useState(false);
 
+  const itemKey =
+    item?.id || sentences.map((s) => String(s?.hanzi || '')).join('|') || 'pcloze_empty';
+  const latestResetRef = useRef({ blanks, onInspectOpenChange });
+  latestResetRef.current = { blanks, onInspectOpenChange };
+
   useEffect(() => {
+    const { blanks: latestBlanks, onInspectOpenChange: latestOnInspect } = latestResetRef.current;
     setPlacements({});
-    setActiveBlankId(blanks[0]?.blankId || '');
+    setActiveBlankId(latestBlanks[0]?.blankId || '');
     setSubmitted(false);
-  }, [item?.id, blanks]);
+    if (typeof latestOnInspect === 'function') {
+      latestOnInspect(false);
+    }
+  }, [itemKey]);
 
   const blankByCoord = useMemo(() => {
     const map = new Map();
@@ -2108,7 +2214,7 @@ export function ParagraphClozeCard({
                   </div>
                 </div>
                 {sent.pinyin ? (
-                  <p className="font-clarity text-xs font-bold text-amber-300 leading-snug">
+                  <p className="font-clarity text-xs font-bold text-rose-300 leading-snug">
                     {sent.pinyin}
                   </p>
                 ) : null}

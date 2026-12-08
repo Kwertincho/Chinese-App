@@ -11,6 +11,7 @@ import {
   findHanziInCourseWords,
   applyToneMarkToPinyin,
   resolveSyllableToneHanzi,
+  UNIQUE_MANDARIN_SYLLABLE_COUNT,
   QUIZ_ATTESTED_4_TONE_SYLLABLES
 } from './pinyinToneHanziMap.ts';
 import { UNIT_1_WORDS } from './curriculumData.js';
@@ -26,6 +27,7 @@ export {
   findHanziInCourseWords,
   applyToneMarkToPinyin,
   resolveSyllableToneHanzi,
+  UNIQUE_MANDARIN_SYLLABLE_COUNT,
   QUIZ_ATTESTED_4_TONE_SYLLABLES
 };
 
@@ -1919,12 +1921,12 @@ export const INITIAL_MINIMAL_PAIR_SETS = [
   },
   {
     id: 'imp_sshx_san',
-    contrastLabel: 'Dental vs. Retroflex vs. Palatal: s / sh / x',
-    tip: 'sān (三) is crisp and flat-tongued, shān (山) curls the tongue tip back, and xiān (先) glides through palatal -i- [ɕi̯ɛn].',
+    contrastLabel: 'Dental vs. Retroflex vs. Aspirated Affricate: s / sh / c',
+    tip: 'All three share the exact same -ān [an˥] final! sān (三) is a crisp dental fricative [s], shān (山) curls the tongue tip back [ʂ], and cān (餐) adds a sharp aspirated burst [tsʰ].',
     choices: [
       { pinyin: 'sān', hanzi: '三', ipa: '[san˥]', initial: 's' },
       { pinyin: 'shān', hanzi: '山', ipa: '[ʂan˥]', initial: 'sh' },
-      { pinyin: 'xiān', hanzi: '先', ipa: '[ɕi̯ɛn˥]', initial: 'x' }
+      { pinyin: 'cān', hanzi: '餐', ipa: '[tsʰan˥]', initial: 'c' }
     ]
   },
   {

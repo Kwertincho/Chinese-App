@@ -248,7 +248,7 @@ export const STARTER_BILINGUAL_CORPUS = [
   {
     id: 'corp_fam_04',
     hanzi: '他女儿今年五岁了。',
-    pinyin: 'Tā nǚér jīnnián wǔ suì le.',
+    pinyin: "Tā nǚ'ér jīnnián wǔ suì le.",
     english: 'His daughter is five years old this year.',
     tokens: ['他', '女儿', '今年', '五', '岁', '了'],
     hskLevel: 1,
@@ -527,10 +527,10 @@ export const STARTER_BILINGUAL_CORPUS = [
   },
   {
     id: 'corp_hlth_04',
-    hanzi: '我今天有点儿累，想早点儿睡觉。',
-    pinyin: 'Wǒ jīntiān yǒudiǎnr lèi, xiǎng zǎo diǎnr shuìjiào.',
+    hanzi: '我今天有点儿累，想早一点儿睡觉。',
+    pinyin: 'Wǒ jīntiān yǒudiǎnr lèi, xiǎng zǎo yìdiǎnr shuìjiào.',
     english: 'I am a little tired today and want to go to sleep early.',
-    tokens: ['我', '今天', '有点儿', '累', '想', '早', '点儿', '睡觉'],
+    tokens: ['我', '今天', '有点儿', '累', '想', '早', '一点儿', '睡觉'],
     hskLevel: 2,
     topic: 'health'
   },
@@ -680,8 +680,6 @@ let externalCorpusSentences = [];
 let activeCorpusSentences = [];
 /** @type {Map<string, number[]>} */
 let corpusTokenIndex = new Map();
-/** @type {Set<string>} */
-let corpusHanziSet = new Set();
 
 function normalizeCorpusKey(hanzi = '') {
   return String(hanzi || '')
@@ -730,13 +728,10 @@ function normalizeExternalCorpusEntry(raw) {
 export function rebuildCorpusIndex(sentences = []) {
   const safeList = Array.isArray(sentences) ? sentences : [];
   const nextIndex = new Map();
-  const nextHanziSet = new Set();
 
   for (let idx = 0; idx < safeList.length; idx++) {
     const sent = safeList[idx];
     if (!sent || !Array.isArray(sent.tokens)) continue;
-    const key = normalizeCorpusKey(sent.hanzi);
-    if (key) nextHanziSet.add(key);
 
     const seenInSentence = new Set();
     for (let t = 0; t < sent.tokens.length; t++) {
@@ -754,7 +749,6 @@ export function rebuildCorpusIndex(sentences = []) {
 
   activeCorpusSentences = safeList;
   corpusTokenIndex = nextIndex;
-  corpusHanziSet = nextHanziSet;
   return corpusTokenIndex;
 }
 
@@ -1290,10 +1284,24 @@ export function minedSentenceToTranslationItem(minedSentence, enrichedUnlockedWo
     const unlockedDistractors = TRANSLATION_DISTRACTOR_POOL.filter(
       (d) => !usedHanziSet.has(d) && unlockedHanziSet.has(d)
     );
-    const fallbackDistractors = TRANSLATION_DISTRACTOR_POOL.filter(
-      (d) => !usedHanziSet.has(d) && !unlockedDistractors.includes(d)
-    );
-    const distractorTokens = [...unlockedDistractors, ...fallbackDistractors].slice(0, 3);
+    const distractorTokens = [...unlockedDistractors];
+    if (distractorTokens.length < 2 && Array.isArray(enrichedUnlockedWords)) {
+      const functionPosSet = new Set(['particle', 'adv', 'prep', 'conj', 'modal']);
+      for (let i = 0; i < enrichedUnlockedWords.length && distractorTokens.length < 3; i++) {
+        const w = enrichedUnlockedWords[i];
+        const h = String(w?.hanzi || '').trim();
+        const pos = String(w?.pos || w?.linguistics?.pos || '').trim();
+        if (
+          h &&
+          functionPosSet.has(pos) &&
+          !usedHanziSet.has(h) &&
+          !distractorTokens.includes(h)
+        ) {
+          distractorTokens.push(h);
+        }
+      }
+    }
+    const finalDistractors = distractorTokens.slice(0, 3);
 
     const primaryContentTok =
       tokens.find((t) => t.isTarget) ||
@@ -1307,7 +1315,7 @@ export function minedSentenceToTranslationItem(minedSentence, enrichedUnlockedWo
       pinyin: minedSentence.pinyin || '',
       english: minedSentence.english,
       acceptedVariants: [minedSentence.hanzi],
-      distractorTokens,
+      distractorTokens: finalDistractors,
       targetWord: primaryContentTok?.sourceWord || null,
       grammarPoint: {
         title: 'Natural Sentence (Corpus)',
@@ -1381,11 +1389,34 @@ export function minedSentenceToMicroReadingPassage(unlockedWords = [], focusWord
       }
     }
 
-    // Fallback: pick 3 sentences across topics (at most one i+1)
+    // Fallback: require at least 2 of the 3 sentences to share a topic (and at most 1 i+1 overall)
     if (!selectedTrio) {
-      selectedTrio = pickValidTrio(candidates);
+      for (let i = 0; i < topicEntries.length; i++) {
+        const [topicKey, list] = topicEntries[i];
+        const i0Topic = list.filter((s) => s.inputLevel === 'i+0');
+        const i1Topic = list.filter((s) => s.inputLevel === 'i+1');
+        let pair = null;
+        if (i0Topic.length >= 2) {
+          pair = [i0Topic[0], i0Topic[1]];
+        } else if (i0Topic.length === 1 && i1Topic.length >= 1) {
+          pair = [i0Topic[0], i1Topic[0]];
+        }
+        if (!pair) continue;
+        const pairIds = new Set(pair.map((s) => s.id));
+        const pairHasI1 = pair.some((s) => s.inputLevel === 'i+1');
+        const third = candidates.find(
+          (s) =>
+            !pairIds.has(s.id) &&
+            (s.topic || 'general') !== topicKey &&
+            (!pairHasI1 || s.inputLevel === 'i+0')
+        );
+        if (third) {
+          selectedTrio = [...pair, third];
+          selectedTopic = topicKey;
+          break;
+        }
+      }
       if (!selectedTrio) return null;
-      selectedTopic = selectedTrio[0]?.topic || 'general';
     }
 
     const selectedIds = new Set(selectedTrio.map((s) => s.id));

@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
   mineCorpusSentences,
   annotateCorpusReadiness,
+  minedSentenceToTranslationItem,
   STARTER_BILINGUAL_CORPUS
 } from '../engine/corpusMiner.js';
 import { gradeMandarinProduction } from '../engine/translationGrader.js';
@@ -10,7 +11,9 @@ import {
   normalizeDialoguesPayload,
   loadStaticLinguisticData,
   getLessonDialogues,
-  getLinguisticDataStatus
+  getLinguisticDataStatus,
+  getLexiconEntry,
+  resetLinguisticDataForTesting
 } from '../engine/linguisticDataLoader.js';
 import { enrichWordEntry } from '../engine/lexiconEnricher.js';
 import {
@@ -18,6 +21,7 @@ import {
   generateSentenceForWord,
   generateParagraphClozeItem
 } from '../engine/grammarEngine.js';
+import { buildParticleContrastLabItem } from '../components/Phase4GenerativeCards.jsx';
 import { toTraditionalHanzi } from '../utils/mandarinHelpers.js';
 
 describe('corpusMiner i+0 strictness', () => {
@@ -164,6 +168,45 @@ describe('lexiconEnricher, polyphone prioritization & Traditional Chinese', () =
     const enrichedGeng = enrichWordEntry({ hanzi: '更', pinyin: 'gèng', meaning: 'more' });
     expect(enrichedGeng.hanzi).toBe('更');
     expect(enrichedGeng.pinyin).toBe('gèng');
+  });
+
+  it('synchronizes polyphone pinyinNum with preferred pinyin (便宜 -> pian2 yi5, 更 -> geng4)', async () => {
+    const pianyi = getPreferredPolyphoneEntry('便宜');
+    expect(pianyi?.pinyin).toBe('piányi');
+    expect(pianyi?.pinyinNum).toBe('pian2 yi5');
+
+    const geng = getPreferredPolyphoneEntry('更');
+    expect(geng?.pinyin).toBe('gèng');
+    expect(geng?.pinyinNum).toBe('geng4');
+
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('hsk_lexicon.json')) {
+          return {
+            ok: true,
+            headers: { get: () => 'application/json' },
+            text: async () =>
+              JSON.stringify({
+                便宜: { pinyin: 'biànyí', pinyinNum: 'bian4 yi2', meaning: 'convenient' },
+                更: { pinyin: 'gēng', pinyinNum: 'geng1', meaning: 'to change' }
+              })
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => 'text/plain' }, text: async () => 'Not Found' };
+      };
+
+      await loadStaticLinguisticData({ forceRefresh: true });
+      const lexPianyi = getLexiconEntry('便宜');
+      const lexGeng = getLexiconEntry('更');
+      expect(lexPianyi?.pinyin).toBe('piányi');
+      expect(lexPianyi?.pinyinNum).toBe('pian2 yi5');
+      expect(lexGeng?.pinyin).toBe('gèng');
+      expect(lexGeng?.pinyinNum).toBe('geng4');
+    } finally {
+      globalThis.fetch = originalFetch;
+      resetLinguisticDataForTesting();
+    }
   });
 
   it('converts simplified 汉语 to traditional 漢語', () => {
@@ -442,9 +485,109 @@ describe('generateParagraphClozeItem gradual scaling & strict i+0 gating', () =>
       expect(s.tokens.map((t) => t.hanzi).join('')).toBe(s.hanzi);
     });
   });
+
+  it('is deterministic when given an explicit seed and includes cause_yinwei_suoyi / concession_suiran_danshi discourse sentences', () => {
+    const first = generateParagraphClozeItem(large85Words, { seed: 42 });
+    const second = generateParagraphClozeItem(large85Words, { seed: 42 });
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first.sentences.map((s) => s.hanzi)).toEqual(second.sentences.map((s) => s.hanzi));
+    expect(first.blanks.map((b) => b.answerHanzi)).toEqual(second.blanks.map((b) => b.answerHanzi));
+    expect(first.wordBank.map((t) => t.hanzi)).toEqual(second.wordBank.map((t) => t.hanzi));
+
+    // Verify cause_yinwei_suoyi (因为…所以) and concession_suiran_danshi (虽然…但是) are actively generated
+    let sawYinweiSuoyi = false;
+    let sawSuiranDanshi = false;
+    for (let seed = 1; seed <= 25; seed++) {
+      const passage = generateParagraphClozeItem(large85Words, { seed });
+      (passage?.sentences || []).forEach((s) => {
+        const h = String(s?.hanzi || '');
+        if (h.includes('因为') && h.includes('所以')) sawYinweiSuoyi = true;
+        if (h.includes('虽然') && h.includes('但是')) sawSuiranDanshi = true;
+      });
+      if (sawYinweiSuoyi && sawSuiranDanshi) break;
+    }
+    expect(sawYinweiSuoyi).toBe(true);
+    expect(sawSuiranDanshi).toBe(true);
+  });
+});
+
+describe('strict i+0 distractor gating (corpus translation & particle contrast)', () => {
+  it('minedSentenceToTranslationItem never leaks unstudied distractor tokens', () => {
+    const studiedPool = [
+      { hanzi: '我', pinyin: 'wǒ', meaning: 'I' },
+      { hanzi: '喝', pinyin: 'hē', meaning: 'to drink' },
+      { hanzi: '茶', pinyin: 'chá', meaning: 'tea' },
+      { hanzi: '不', pinyin: 'bù', meaning: 'not' },
+      { hanzi: '很', pinyin: 'hěn', meaning: 'very' }
+    ].map((w) => enrichWordEntry(w));
+    const studiedSet = new Set(studiedPool.map((w) => w.hanzi));
+
+    const minedSentence = {
+      id: 'c_test_1',
+      hanzi: '我喝茶。',
+      pinyin: 'wǒ hē chá.',
+      english: 'I drink tea.',
+      tokens: ['我', '喝', '茶'],
+      inputLevel: 'i+0'
+    };
+
+    const item = minedSentenceToTranslationItem(minedSentence, studiedPool);
+    expect(item).not.toBeNull();
+    expect(Array.isArray(item.distractorTokens)).toBe(true);
+    item.distractorTokens.forEach((tok) => {
+      expect(studiedSet.has(tok)).toBe(true);
+    });
+    expect(item.distractorTokens).not.toContain('没');
+    expect(item.distractorTokens).not.toContain('了');
+    expect(item.distractorTokens).not.toContain('在');
+  });
+
+  it('buildParticleContrastLabItem never leaks unstudied distractors and requires >= 2 studied distractors', () => {
+    const sentenceItem = {
+      schemaId: 'state_complement_de',
+      hanzi: '他说得很好。',
+      pinyin: 'tā shuō de hěn hǎo.',
+      english: 'He speaks very well.',
+      tokens: [
+        { hanzi: '他', pinyin: 'tā', role: 'subject' },
+        { hanzi: '说', pinyin: 'shuō', role: 'verb' },
+        { hanzi: '得', pinyin: 'de', role: 'particle' },
+        { hanzi: '很', pinyin: 'hěn', role: 'adverb' },
+        { hanzi: '好', pinyin: 'hǎo', role: 'adjective' }
+      ]
+    };
+
+    // Only 1 studied distractor ('的') -> must return null instead of leaking unstudied '地'/'了'
+    const narrowPool = [
+      { hanzi: '他', pinyin: 'tā', meaning: 'he' },
+      { hanzi: '说', pinyin: 'shuō', meaning: 'to speak' },
+      { hanzi: '得', pinyin: 'de', meaning: 'complement particle' },
+      { hanzi: '很', pinyin: 'hěn', meaning: 'very' },
+      { hanzi: '好', pinyin: 'hǎo', meaning: 'good' },
+      { hanzi: '的', pinyin: 'de', meaning: 'possessive particle' }
+    ].map((w) => enrichWordEntry(w));
+    expect(buildParticleContrastLabItem(sentenceItem, narrowPool)).toBeNull();
+
+    // Add second studied distractor ('地') -> succeeds with strictly studied options
+    const expandedPool = [
+      ...narrowPool,
+      enrichWordEntry({ hanzi: '地', pinyin: 'de', meaning: 'adverbial particle' })
+    ];
+    const studiedSet = new Set(expandedPool.map((w) => w.hanzi));
+    const labItem = buildParticleContrastLabItem(sentenceItem, expandedPool);
+    expect(labItem).not.toBeNull();
+    expect(labItem.options.length).toBeGreaterThanOrEqual(3);
+    labItem.options.forEach((opt) => {
+      expect(studiedSet.has(opt.hanzi)).toBe(true);
+    });
+  });
 });
 
 describe('standalone hsk_dialogues.json loader & graceful 404 handling', () => {
+  afterEach(() => {
+    resetLinguisticDataForTesting();
+  });
   it('normalizes both wrapped { version, dialoguesByLesson } and flat { [lessonId]: [...] } formats', () => {
     const wrapped = normalizeDialoguesPayload({
       version: '1.0',

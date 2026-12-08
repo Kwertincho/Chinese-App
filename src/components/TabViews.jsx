@@ -102,7 +102,8 @@ import {
   normalizeReviewSessionSize,
   computeSrsForecast,
   computeDualSrsBreakdown,
-  diagnoseWeakestStudyTarget
+  diagnoseWeakestStudyTarget,
+  extractDisyllabicTonePairWords
 } from '../utils/mandarinHelpers.js';
 import {
   getMasterLexiconMap,
@@ -182,7 +183,13 @@ export function ProgressionMapView({
       if (!lessonObj || !activeCourse?.id) return false;
       const lKey = `${activeCourse.id}__${lessonObj.id}`;
       const lp = progress.lessonProgress?.[lKey];
-      const bossStageId = buildProportionalUnitNodes(lessonObj.words || []).length;
+      const rawWordCount = Array.isArray(lessonObj.words) ? lessonObj.words.length : 0;
+      const wCount =
+        rawWordCount > 0
+          ? rawWordCount
+          : DEFAULT_COURSES[0]?.lessons?.[0]?.words?.length || 6;
+      const chunks = Math.max(1, Math.ceil(wCount / 3));
+      const bossStageId = chunks * 4 + (wCount >= 6 ? Math.floor(chunks / 2) : 0) + 1;
       if (lp) {
         const bossLv = Number(lp.nodeLevels?.[String(bossStageId)] || 0);
         if (
@@ -514,14 +521,16 @@ export function ProgressionMapView({
         <div className="rounded-[2px] bg-slate-900/95 border-2 border-amber-500/60 py-2 px-3 flex items-center justify-between gap-2.5 shadow-sm">
           <div className="min-w-0 flex-1 flex items-center gap-2">
             <Zap className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <p className="font-clarity text-xs font-bold text-slate-100 truncate">
-              <span className="text-amber-300 font-extrabold">Today&apos;s Plan:</span>{' '}
-              {dualSrsBreakdown.dueTotal} due review{dualSrsBreakdown.dueTotal === 1 ? '' : 's'}{' '}
-              <span className="text-slate-400 font-semibold">
-                ({dualSrsBreakdown.dueReceptive || 0} rec · {dualSrsBreakdown.dueProductive || 0}{' '}
-                prod)
-              </span>
-            </p>
+            <div className="min-w-0 flex-1">
+              <p className="font-clarity text-xs font-extrabold text-amber-300 leading-tight">
+                Today&apos;s Plan:{' '}
+                <span className="text-slate-100">{dualSrsBreakdown.dueTotal} due</span>
+              </p>
+              <p className="font-clarity text-[11px] font-semibold text-slate-400 leading-tight mt-0.5">
+                {dualSrsBreakdown.dueReceptive || 0} rec · {dualSrsBreakdown.dueProductive || 0}{' '}
+                prod
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -821,12 +830,6 @@ export function ProgressionMapView({
                       <PixelCrownSprite className="w-4 h-4" />
                     </div>
                   )}
-
-                  {!isUnlocked && (
-                    <div className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-[2px] bg-slate-950 border-2 border-slate-600 flex items-center justify-center z-10">
-                      <PixelPadlockSprite className="w-3.5 h-3.5" />
-                    </div>
-                  )}
                 </div>
 
                 {/* Node Title & 3-Level Pixel Sub-Badge */}
@@ -834,14 +837,14 @@ export function ProgressionMapView({
                   <span
                     className={`text-[11px] font-black px-2 py-0.5 rounded-[2px] border whitespace-nowrap ${
                       isMaxed
-                        ? 'bg-amber-500/15 border-amber-400/40 text-amber-300'
+                        ? 'bg-slate-950/95 border-amber-400/70 text-amber-300'
                         : nodeLevel === 2
-                        ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                        ? 'bg-slate-950/95 border-emerald-400/70 text-emerald-200'
                         : nodeLevel === 1
-                        ? 'bg-sky-500/15 border-sky-400/40 text-sky-200'
+                        ? 'bg-slate-950/95 border-sky-400/70 text-sky-200'
                         : isCurrent
-                        ? 'bg-rose-500/20 border-rose-400/50 text-white'
-                        : 'bg-slate-900/90 border-slate-800 text-slate-400'
+                        ? 'bg-slate-950/95 border-rose-400/80 text-white'
+                        : 'bg-slate-950/95 border-slate-700 text-slate-400'
                     }`}
                   >
                     {stage.shortTitle}
@@ -1070,8 +1073,21 @@ export function SmartReviewArenaView({
   const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
   const reviewSessionSize = normalizeReviewSessionSize(progress?.reviewSessionSize);
   const speechRecSupported = isSpeechRecognitionSupported();
-  const canAutoScheduleSpeaking =
-    speechRecSupported && (typeof navigator === 'undefined' || navigator.onLine !== false);
+  const [isOnline, setIsOnline] = useState(
+    () => typeof navigator === 'undefined' || navigator.onLine !== false
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+  const canAutoScheduleSpeaking = speechRecSupported && isOnline;
 
   const isToneDrillUnlocked =
     unlockedWordsCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.tone_sandhi_drill;
@@ -1121,6 +1137,12 @@ export function SmartReviewArenaView({
   const effectiveUnlockedPool = useMemo(() => {
     return Array.isArray(unlockedWords) ? unlockedWords : [];
   }, [unlockedWords]);
+
+  const disyllabicTonePairCount = useMemo(
+    () => extractDisyllabicTonePairWords(effectiveUnlockedPool).length,
+    [effectiveUnlockedPool]
+  );
+  const isTonePairDrillUnlocked = disyllabicTonePairCount >= 2;
 
   const classifierStatus = useMemo(
     () => getClassifierDrillUnlockStatus(effectiveUnlockedPool),
@@ -1204,8 +1226,11 @@ export function SmartReviewArenaView({
 
     const ALL_TELEMETRY_MODALITY_KEYS = [
       'recognition',
+      'meaning_mc',
+      'reverse_meaning_mc',
       'writing',
       'listening',
+      'dictation',
       'speaking',
       'sentence_builder',
       'cloze',
@@ -1352,8 +1377,11 @@ export function SmartReviewArenaView({
       if (mod.mistakes > 0 || mod.completions > 0) return true;
       if (
         mod.key === 'recognition' ||
+        mod.key === 'meaning_mc' ||
+        mod.key === 'reverse_meaning_mc' ||
         mod.key === 'writing' ||
         mod.key === 'listening' ||
+        mod.key === 'dictation' ||
         mod.key === 'speaking' ||
         mod.key === 'sentence_builder' ||
         mod.key === 'cloze'
@@ -1369,6 +1397,15 @@ export function SmartReviewArenaView({
     const sortedModalities = Object.values(modalitySummary)
       .filter(isModalityVisibleInIndicator)
       .sort((a, b) => {
+        const aAttempts = a.mistakes + a.completions;
+        const bAttempts = b.mistakes + b.completions;
+        if (aAttempts > 0 && bAttempts === 0) return -1;
+        if (bAttempts > 0 && aAttempts === 0) return 1;
+        if (aAttempts > 0 && bAttempts > 0) {
+          const aRate = a.mistakes / aAttempts;
+          const bRate = b.mistakes / bAttempts;
+          if (Math.abs(bRate - aRate) > 0.0001) return bRate - aRate;
+        }
         if (b.mistakes !== a.mistakes) return b.mistakes - a.mistakes;
         return a.completions - b.completions;
       });
@@ -1397,6 +1434,7 @@ export function SmartReviewArenaView({
     isSentenceBuilderUnlocked,
     isClassifierUnlocked,
     isDialogueQaUnlocked,
+    canAutoScheduleSpeaking,
     generativeReadiness,
     confusableItemsPreview.length
   ]);
@@ -1499,8 +1537,6 @@ export function SmartReviewArenaView({
     }
 
     const queue = [];
-    let classifierCursor = 0;
-    let dialogueCursor = 0;
 
     for (let i = 0; i < selectedSessionCandidates.length; i++) {
       const candidate = selectedSessionCandidates[i];
@@ -1578,35 +1614,45 @@ export function SmartReviewArenaView({
       let dialoguePair = null;
       let stepWord = candidate.word;
 
+      const pickNonSpecialFallbackMode = () =>
+        rankedModes.find(
+          (m) =>
+            m !== 'classifier_drill' &&
+            m !== 'dialogue_qa' &&
+            !(m === prev1 && m === prev2) &&
+            m !== lastModeForSameWord
+        ) ||
+        rankedModes.find(
+          (m) => m !== 'classifier_drill' && m !== 'dialogue_qa' && !(m === prev1 && m === prev2)
+        ) ||
+        rankedModes.find((m) => m !== 'classifier_drill' && m !== 'dialogue_qa') ||
+        'recognition';
+
       if (chosenMode === 'classifier_drill') {
-        const discoveredClassifierItems = (classifierStatus.items || []).filter(
-          (it) => it?.sourceWord && isWordDiscovered(it.sourceWord, progress)
-        );
-        if (isClassifierUnlocked && discoveredClassifierItems.length > 0) {
-          classifierItem =
-            discoveredClassifierItems.find(
-              (it) => it.sourceWord?.hanzi === candidate.word.hanzi
-            ) ||
-            discoveredClassifierItems[classifierCursor % discoveredClassifierItems.length];
-          classifierCursor += 1;
-          stepWord = classifierItem.sourceWord || candidate.word;
+        const matchedClassifierItem = isClassifierUnlocked
+          ? (classifierStatus.items || []).find(
+              (it) =>
+                it?.sourceWord?.hanzi === candidate.word.hanzi &&
+                isWordDiscovered(it.sourceWord, progress)
+            )
+          : null;
+        if (matchedClassifierItem) {
+          classifierItem = matchedClassifierItem;
         } else {
-          chosenMode = 'recognition';
+          chosenMode = pickNonSpecialFallbackMode();
         }
       } else if (chosenMode === 'dialogue_qa') {
-        const discoveredDialoguePairs = (dialogueStatus.pairs || []).filter(
-          (p) => p?.sourceWord && isWordDiscovered(p.sourceWord, progress)
-        );
-        if (isDialogueQaUnlocked && discoveredDialoguePairs.length > 0) {
-          dialoguePair =
-            discoveredDialoguePairs.find(
-              (p) => p.sourceWord?.hanzi === candidate.word.hanzi
-            ) ||
-            discoveredDialoguePairs[dialogueCursor % discoveredDialoguePairs.length];
-          dialogueCursor += 1;
-          stepWord = dialoguePair.sourceWord || candidate.word;
+        const matchedDialoguePair = isDialogueQaUnlocked
+          ? (dialogueStatus.pairs || []).find(
+              (p) =>
+                p?.sourceWord?.hanzi === candidate.word.hanzi &&
+                isWordDiscovered(p.sourceWord, progress)
+            )
+          : null;
+        if (matchedDialoguePair) {
+          dialoguePair = matchedDialoguePair;
         } else {
-          chosenMode = 'recognition';
+          chosenMode = pickNonSpecialFallbackMode();
         }
       }
 
@@ -1646,6 +1692,7 @@ export function SmartReviewArenaView({
     isSentenceBuilderUnlocked,
     isClassifierUnlocked,
     isDialogueQaUnlocked,
+    canAutoScheduleSpeaking,
     classifierStatus.items,
     dialogueStatus.pairs,
     generativeReadiness,
@@ -1826,7 +1873,7 @@ export function SmartReviewArenaView({
     },
     {
       key: 'tone_pair_drill',
-      isUnlocked: isToneDrillUnlocked,
+      isUnlocked: isTonePairDrillUnlocked,
       tag: '声调组合 • 4×5 Matrix',
       tagHanzi: true,
       title: 'Tone Pair Drill',
@@ -1836,9 +1883,9 @@ export function SmartReviewArenaView({
         ).length;
         return tested > 0 ? `${tested}/20 Pairs Tracked • 2-Tap Ear` : '20 Tone Pairs • 4×5 Heatmap';
       })(),
-      lockedDetail: `Unlocks at 12 studied words — ${unlockedWordsCount}/12`,
-      lockedToastTitle: 'Mode Locked (12+ Studied Words Required)',
-      lockedToastMsg: `Unlocks at 12 studied words — ${unlockedWordsCount}/12 studied. Complete lessons on the Map first!`,
+      lockedDetail: `Unlocks at 2+ studied 2-character words — ${disyllabicTonePairCount}/2`,
+      lockedToastTitle: 'Mode Locked (2+ Disyllabic Words Required)',
+      lockedToastMsg: `Unlocks at 2+ studied 2-character words — ${disyllabicTonePairCount}/2 studied. Complete lessons on the Map first!`,
       icon: LayoutGrid,
       unlockedClass:
         'bg-gradient-to-br from-sky-500/20 to-amber-500/20 hover:from-sky-500/30 hover:to-amber-500/30 border-sky-400/50',
@@ -1974,7 +2021,7 @@ export function SmartReviewArenaView({
                 soundFX.playPop();
                 setArenaTab(tab.id);
               }}
-              className={`game-btn-3d py-2 px-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
+              className={`font-clarity game-btn-3d py-2 px-1.5 rounded-xl text-[11px] font-black transition-all cursor-pointer ${
                 isActive
                   ? 'bg-rose-600 text-white border border-rose-400 shadow'
                   : 'text-slate-400 hover:text-slate-200 border border-transparent'
@@ -2063,7 +2110,7 @@ export function SmartReviewArenaView({
                     soundFX.playPop();
                     setReviewFilter('all_weak');
                   }}
-                  className={`game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
+                  className={`font-clarity game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
                     reviewFilter === 'all_weak'
                       ? 'bg-rose-600 text-white shadow'
                       : 'text-slate-400 hover:text-slate-200'
@@ -2077,13 +2124,13 @@ export function SmartReviewArenaView({
                     soundFX.playPop();
                     setReviewFilter('writing_audio');
                   }}
-                  className={`game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
+                  className={`font-clarity game-btn-3d py-1.5 px-1.5 rounded-lg text-[11px] font-extrabold truncate transition-all ${
                     reviewFilter === 'writing_audio'
                       ? 'bg-amber-500 text-slate-950 shadow'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  Write &amp; Audio
+                  Write/Audio
                 </button>
               </div>
               <div
@@ -2127,7 +2174,7 @@ export function SmartReviewArenaView({
                       : 'All Weak Words'
                   )
                 }
-                className="game-btn-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950 font-black text-sm shadow-xl border-b-4 border-amber-700 flex items-center justify-center gap-2"
+                className="font-clarity game-btn-3d w-full py-3.5 rounded-2xl bg-gradient-to-r from-rose-500 via-amber-500 to-emerald-500 text-slate-950 font-black text-sm shadow-xl border-b-4 border-amber-700 flex items-center justify-center gap-2"
               >
                 <Zap className="w-4 h-4 fill-slate-950" />
                 <span>
@@ -2179,7 +2226,7 @@ export function SmartReviewArenaView({
                     effectiveWeakestDiagnosis.actionKey === 'tone_pair_drill' &&
                     typeof onLaunchTonePairDrill === 'function'
                   ) {
-                    onLaunchTonePairDrill(effectiveWeakestDiagnosis.pairKey || null);
+                    onLaunchTonePairDrill(effectiveUnlockedPool);
                   } else if (adaptiveSmartQueue.length > 0) {
                     onLaunchSmartReviewSession(adaptiveSmartQueue, effectiveWeakestDiagnosis.title);
                   }
@@ -2258,7 +2305,7 @@ export function SmartReviewArenaView({
                     Audio Loop
                   </span>
                 </div>
-                <p className="text-[10px] text-slate-300 truncate mt-0.5">
+                <p className="font-clarity text-[10px] text-slate-300 truncate mt-0.5">
                   English Cue → Recall Pause → 1.0x &amp; 0.65x Mandarin
                 </p>
               </div>
@@ -2546,7 +2593,9 @@ export function SmartReviewArenaView({
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="text-xs font-black text-white">{card.title}</span>
+                            <span className="font-clarity text-xs font-black text-white">
+                              {card.title}
+                            </span>
                             <span
                               className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded-[2px] bg-slate-950/60 border border-current ${card.tagClass} ${
                                 card.tagHanzi ? 'font-hanzi' : ''
@@ -2555,7 +2604,7 @@ export function SmartReviewArenaView({
                               {card.tag}
                             </span>
                           </div>
-                          <p className="text-[10px] text-slate-300 truncate mt-0.5">
+                          <p className="font-clarity text-[10px] text-slate-300 truncate mt-0.5">
                             {card.subtitle}
                           </p>
                         </div>
@@ -2583,8 +2632,10 @@ export function SmartReviewArenaView({
                       <IconComp className={`w-3.5 h-3.5 shrink-0 ${card.iconClass}`} />
                     </div>
                     <div className="mt-1">
-                      <div className="text-xs font-black text-white">{card.title}</div>
-                      <div className="text-[10px] text-slate-300 mt-0.5">{card.subtitle}</div>
+                      <div className="font-clarity text-xs font-black text-white">{card.title}</div>
+                      <div className="font-clarity text-[10px] text-slate-300 mt-0.5">
+                        {card.subtitle}
+                      </div>
                     </div>
                   </button>
                 );
@@ -3215,10 +3266,19 @@ export function LibraryView({
     setCorpusVisibleCount(50);
   }, [corpusSearchQuery, corpusFilter]);
 
-  const annotatedCorpusList = useMemo(
-    () => annotateCorpusReadiness(unlockedWords),
-    [unlockedWords, linguisticDataStatus?.corpusCount, linguisticDataStatus?.lastSyncedAt]
-  );
+  const annotatedCorpusList = useMemo(() => {
+    if (librarySection !== 'decks' || studioToolMode !== 'none' || referenceTab !== 'corpus') {
+      return [];
+    }
+    return annotateCorpusReadiness(unlockedWords);
+  }, [
+    librarySection,
+    studioToolMode,
+    referenceTab,
+    unlockedWords,
+    linguisticDataStatus?.corpusCount,
+    linguisticDataStatus?.lastSyncedAt
+  ]);
 
   const corpusFilterCounts = useMemo(() => {
     let i0 = 0;
@@ -3546,18 +3606,17 @@ export function LibraryView({
         ? firstForm.c
         : [];
       const classifiers = rawClassifiers.filter(Boolean);
-      const meaningWithClassifiers =
-        classifiers.length > 0
-          ? `${joinedMeaning} (CL: ${classifiers.join(', ')})`
-          : joinedMeaning;
+      const parsedBandMatch = String(selectedHskTag || '').match(/(\d+)/);
+      const parsedHskBand = parsedBandMatch ? Number(parsedBandMatch[1]) : undefined;
 
       return normalizeWordEntry(
         {
           hanzi: item.simplified || item.s || '',
           pinyin: transcriptions.pinyin || minifiedTrans.y || '',
           pinyinNum: transcriptions.numeric || minifiedTrans.n || '',
-          meaning: meaningWithClassifiers || 'HSK vocabulary',
-          classifiers
+          meaning: joinedMeaning || 'HSK vocabulary',
+          classifiers,
+          ...(parsedHskBand ? { hskBand: parsedHskBand } : {})
         },
         idx
       );
@@ -3577,12 +3636,15 @@ export function LibraryView({
 
     const finalCourseName =
       customHskCourseTitle.trim() || `HSK Course (${selectedHskTag.toUpperCase()})`;
+    const courseBandMatch = String(selectedHskTag || '').match(/(\d+)/);
+    const courseHskBand = courseBandMatch ? Number(courseBandMatch[1]) : undefined;
 
     const newCourse = {
       id: `course_hsk_${selectedHskTag}_${Date.now()}`,
       courseName: finalCourseName,
       sourceType: 'complete-hsk-vocabulary',
       hskLevelTag: selectedHskTag,
+      ...(courseHskBand ? { hskBand: courseHskBand } : {}),
       lessons: chunkedLessons
     };
 
@@ -3630,6 +3692,7 @@ export function LibraryView({
   const librarySrsMap = progress.srsData || progress.srsSchedule || {};
 
   const deduplicatedVocabCatalog = useMemo(() => {
+    if (librarySection !== 'decks' || studioToolMode !== 'none') return [];
     const byHanzi = new window.Map();
 
     const registerWord = (rawWord, idx, badge) => {
@@ -3667,13 +3730,16 @@ export function LibraryView({
     });
 
     return Array.from(byHanzi.values());
-  }, [courses, customDecks]);
+  }, [librarySection, studioToolMode, courses, customDecks]);
 
   const knownWordsMap =
     progress?.knownWords && typeof progress.knownWords === 'object' ? progress.knownWords : {};
   const totalKnownCount = Object.keys(knownWordsMap).length;
 
   const { filteredWordsList, libraryLeechCount, libraryKnownCount } = useMemo(() => {
+    if (librarySection !== 'decks' || studioToolMode !== 'none') {
+      return { filteredWordsList: [], libraryLeechCount: 0, libraryKnownCount: 0 };
+    }
     const q = searchQuery.trim().toLowerCase();
     let leechCount = 0;
     let knownCount = 0;
@@ -3713,7 +3779,32 @@ export function LibraryView({
       libraryLeechCount: leechCount,
       libraryKnownCount: knownCount
     };
-  }, [deduplicatedVocabCatalog, searchQuery, vocabFilterMode, librarySrsMap, knownWordsMap]);
+  }, [
+    librarySection,
+    studioToolMode,
+    deduplicatedVocabCatalog,
+    searchQuery,
+    vocabFilterMode,
+    librarySrsMap,
+    knownWordsMap
+  ]);
+
+  useEffect(() => {
+    if (librarySection !== 'decks' || studioToolMode !== 'none' || referenceTab !== 'vocab') return;
+    if (
+      (vocabFilterMode === 'known' && libraryKnownCount === 0) ||
+      (vocabFilterMode === 'leeches' && libraryLeechCount === 0)
+    ) {
+      setVocabFilterMode('all');
+    }
+  }, [
+    librarySection,
+    studioToolMode,
+    referenceTab,
+    vocabFilterMode,
+    libraryKnownCount,
+    libraryLeechCount
+  ]);
 
   const getCharEntryMastery = useCallback(
     (entry) => {
@@ -3733,6 +3824,7 @@ export function LibraryView({
   );
 
   const characterMatrixList = useMemo(() => {
+    if (librarySection !== 'char_grid') return [];
     const charMap = new window.Map();
     const targetCourse = sortCourseLessonsNumerically(
       activeCourse || courses[0] || DEFAULT_COURSES[0]
@@ -3771,9 +3863,16 @@ export function LibraryView({
     });
 
     return Array.from(charMap.values());
-  }, [activeCourse, courses]);
+  }, [librarySection, activeCourse, courses]);
 
   const allLoadedCharactersBaseMap = useMemo(() => {
+    if (
+      librarySection !== 'radicals' &&
+      librarySection !== 'strokes_structures' &&
+      librarySection !== 'stroke_rules'
+    ) {
+      return new window.Map();
+    }
     const map = new window.Map();
 
     const registerWordChars = (rawWord, idx) => {
@@ -3824,7 +3923,7 @@ export function LibraryView({
     });
 
     return map;
-  }, [courses, customDecks]);
+  }, [librarySection, courses, customDecks]);
 
   const handleInspectCharacter = useCallback(
     (charObjOrString) => {
@@ -3871,6 +3970,7 @@ export function LibraryView({
   );
 
   const groupedRadicalsCards = useMemo(() => {
+    if (librarySection !== 'radicals') return [];
     const q = radicalSearch.trim().toLowerCase();
 
     return SEMANTIC_RADICALS_25.map((rad) => {
@@ -3923,7 +4023,7 @@ export function LibraryView({
         radCard.displayPills.some((p) => p.char.includes(q))
       );
     });
-  }, [allLoadedCharactersBaseMap, radicalFilterMode, radicalSearch]);
+  }, [librarySection, allLoadedCharactersBaseMap, radicalFilterMode, radicalSearch]);
 
   const getMasteryPillStyle = (lv = 0) => {
     const meta = getMasteryTierMeta(lv);
@@ -3937,16 +4037,33 @@ export function LibraryView({
           <h1 className="font-pixel-header text-[10px] uppercase tracking-wider text-sky-300 truncate">
             Library Studio
           </h1>
-          <button
-            type="button"
-            onClick={() => onOpenShadowing?.()}
-            title="Open Hands-Free Audio Shadowing"
-            aria-label="Open Hands-Free Audio Shadowing"
-            className="game-btn-3d px-2.5 py-1 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 flex items-center gap-1.5 text-[11px] font-black transition-all shrink-0"
-          >
-            <Headphones className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
-            <span>Shadow</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {librarySection === 'decks' && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.playPop();
+                  setQuickAddOpen(true);
+                }}
+                title="Add a custom word to your decks"
+                aria-label="Add Word"
+                className="font-clarity game-btn-3d px-2.5 py-1 rounded-xl bg-rose-600/90 hover:bg-rose-500 border border-rose-300/60 text-white flex items-center gap-1 text-[11px] font-black transition-all shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Add Word</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOpenShadowing?.()}
+              title="Open Hands-Free Audio Shadowing"
+              aria-label="Open Hands-Free Audio Shadowing"
+              className="font-clarity game-btn-3d px-2.5 py-1 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/50 text-indigo-200 flex items-center gap-1.5 text-[11px] font-black transition-all shrink-0"
+            >
+              <Headphones className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+              <span>Shadow</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1.5 rounded-2xl border border-slate-800">
@@ -3984,9 +4101,9 @@ export function LibraryView({
         {librarySection === 'decks' && (
           <div className="grid grid-cols-4 gap-1.5 pt-1">
             {[
-              { id: 'none', label: 'Browse Decks', icon: Search },
-              { id: 'bulk', label: 'Bulk Paste', icon: FileSpreadsheet },
-              { id: 'json_course', label: 'JSON / HSK', icon: FileJson },
+              { id: 'none', label: 'Decks', icon: Search },
+              { id: 'bulk', label: 'Bulk', icon: FileSpreadsheet },
+              { id: 'json_course', label: 'Import', icon: FileJson },
               { id: 'backup', label: 'Backup', icon: Download }
             ].map((tool) => {
               const ToolIcon = tool.icon;
@@ -4072,7 +4189,7 @@ export function LibraryView({
                     </span>
                   </div>
                   <div className="w-full mt-2 pt-1.5 border-t border-white/10">
-                    <MasterySegmentedBar level={lv} compact={true} />
+                    <MasterySegmentedBar level={lv} compact={true} showTier={false} />
                   </div>
                 </button>
               );
@@ -4889,60 +5006,60 @@ export function LibraryView({
                       : 'border-slate-700/80'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <ScrollingText
-                          text={course.courseName}
-                          className="text-sm font-black text-white flex-1"
-                        />
-                        <span
-                          className={`px-1.5 py-0.5 rounded-[2px] border text-[9px] font-black uppercase shrink-0 ${originBadge.className}`}
-                        >
-                          {originBadge.label}
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <ScrollingText
+                        text={course.courseName}
+                        className="font-clarity text-sm font-black text-white flex-1 min-w-0"
+                      />
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[2px] border text-[9px] font-black uppercase shrink-0 ${originBadge.className}`}
+                      >
+                        {originBadge.label}
+                      </span>
+                      {isCurrentActiveCourse && (
+                        <span className="px-1.5 py-0.5 rounded-[2px] bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase shrink-0">
+                          Active
                         </span>
-                        {isCurrentActiveCourse && (
-                          <span className="px-1.5 py-0.5 rounded-[2px] bg-sky-500/20 border border-sky-400/50 text-sky-300 text-[9px] font-black uppercase shrink-0">
-                            Active
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-400">
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-700/60">
+                      <p className="font-clarity text-[11px] font-semibold text-slate-400 truncate">
                         {course.lessons?.length || 1} Unit(s) •{' '}
                         {(course.lessons || []).reduce(
                           (acc, l) => acc + (l.words?.length || 0),
                           0
                         )}{' '}
-                        total words
+                        words
                       </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onSelectCourseOnMap(course.id, course.lessons?.[0]?.id)}
-                        className="game-btn-3d px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold"
-                      >
-                        Open on Map
-                      </button>
-                      {!isDefaultStarter && (
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            soundFX.playPop();
-                            setConfirmDeleteCourseId(
-                              isConfirmingDelete ? null : course.id
-                            );
-                          }}
-                          title="Delete Course"
-                          className={`game-btn-3d p-2 rounded-xl border text-xs font-bold transition-colors ${
-                            isConfirmingDelete
-                              ? 'bg-rose-600 text-white border-rose-300'
-                              : 'bg-slate-900 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border-slate-700 hover:border-rose-500/50'
-                          }`}
+                          onClick={() => onSelectCourseOnMap(course.id, course.lessons?.[0]?.id)}
+                          className="font-clarity game-btn-3d px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold whitespace-nowrap"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          Open on Map
                         </button>
-                      )}
+                        {!isDefaultStarter && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundFX.playPop();
+                              setConfirmDeleteCourseId(
+                                isConfirmingDelete ? null : course.id
+                              );
+                            }}
+                            title="Delete Course"
+                            className={`game-btn-3d p-1.5 rounded-xl border text-xs font-bold transition-colors ${
+                              isConfirmingDelete
+                                ? 'bg-rose-600 text-white border-rose-300'
+                                : 'bg-slate-900 hover:bg-rose-950/70 text-slate-400 hover:text-rose-300 border-slate-700 hover:border-rose-500/50'
+                            }`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
 
@@ -5205,8 +5322,8 @@ export function LibraryView({
                         .replace(/_/g, ' ')
                         .replace(/\b\w/g, (m) => m.toUpperCase());
                       const isSpeakingSent =
-                        Boolean(speakingState?.isSpeaking) &&
-                        speakingState?.activeText === sent.hanzi;
+                        Boolean(speakingState?.active) &&
+                        speakingState?.text === sent.hanzi;
 
                       return (
                         <div
@@ -5241,7 +5358,7 @@ export function LibraryView({
                               {isRevealed ? (
                                 <div className="space-y-0.5 pt-0.5">
                                   {sent.pinyin && (
-                                    <p className="font-pinyin font-clarity text-sm font-bold text-rose-400 leading-snug">
+                                    <p className="font-clarity text-sm font-bold text-rose-400 leading-snug">
                                       {sent.pinyin}
                                     </p>
                                   )}
@@ -5307,11 +5424,11 @@ export function LibraryView({
 
             {referenceTab === 'vocab' && filteredWordsList.slice(0, vocabVisibleCount).map((word, idx) => {
               const masteryLv = getWordMasteryLevel(progress.mastery, word);
-              const wordCardKey = `${word.hanzi || word.id}_${idx}`;
+              const wordCardKey = word.hanzi || word.id;
               const isExpanded = expandedVocabKey === wordCardKey;
               const isSpeakingWord =
-                Boolean(speakingState?.isSpeaking) &&
-                speakingState?.activeText === word.hanzi;
+                Boolean(speakingState?.active) &&
+                speakingState?.text === word.hanzi;
 
               const enrichedWord = isExpanded
                 ? enrichWordEntry(
@@ -5834,18 +5951,6 @@ export function LibraryView({
         </div>
       )}
 
-      {/* FLOATING "+ ADD WORD" BUTTON (DECKS TAB ONLY, ANCHORED TO MAX-W-MD CONTAINER) */}
-      {librarySection === 'decks' && (
-        <button
-          type="button"
-          onClick={() => setQuickAddOpen(true)}
-          className="fixed bottom-24 left-1/2 translate-x-[calc(min(50vw,224px)-100%-16px)] z-40 px-4 py-3.5 rounded-full bg-gradient-to-r from-rose-500 to-red-600 hover:from-rose-400 hover:to-red-500 text-white font-extrabold text-xs shadow-2xl shadow-rose-950 flex items-center gap-1.5 border border-rose-300/30 active:scale-95 transition-all"
-        >
-          <Plus className="w-4 h-4 stroke-[3px]" />
-          <span>+ Add Word</span>
-        </button>
-      )}
-
       {/* MODAL 1: QUICK ADD SINGLE WORD */}
       {quickAddOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-sm flex items-center justify-center p-4">
@@ -6163,6 +6268,16 @@ export function ProfileView({
   );
 
   useEffect(() => {
+    const resolvedUrl =
+      typeof getDataBaseUrl === 'function'
+        ? getDataBaseUrl()
+        : linguisticDataStatus?.dataBaseUrl || defaultDataBaseUrl;
+    if (resolvedUrl) {
+      setDataRepoUrlInput(resolvedUrl);
+    }
+  }, [linguisticDataStatus?.dataBaseUrl, defaultDataBaseUrl, getDataBaseUrl]);
+
+  useEffect(() => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const refreshVoices = () => {
       setAvailableVoices(getAvailableMandarinVoices());
@@ -6303,8 +6418,9 @@ export function ProfileView({
           <div className="font-pixel-header text-base text-white mt-1.5">
             {globalStats.masteredWordsCount}
           </div>
-          <div className="text-[10px] font-bold uppercase text-emerald-300 mt-0.5">
-            Mastered (Lv 8–10)
+          <div className="text-[10px] font-bold uppercase text-emerald-300 mt-0.5 leading-tight">
+            Mastered
+            <span className="block">Lv. 8–10</span>
           </div>
         </div>
         <div className="rounded-[2px] bg-slate-900 border-2 border-amber-500/70 p-3.5 text-center">
@@ -6398,13 +6514,13 @@ export function ProfileView({
             <div className="text-sm font-black text-emerald-400">
               {globalStats.masteredWordsCount}
             </div>
-            <div className="text-[10px] text-slate-400 font-bold">Mastered (Lv 8–10)</div>
+            <div className="text-[10px] text-slate-400 font-bold">Mastered (Lv. 8–10)</div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
             <div className="text-sm font-black text-amber-400">
               {globalStats.learningWordsCount}
             </div>
-            <div className="text-[10px] text-slate-400 font-bold">Consolidating (Lv 1–7)</div>
+            <div className="text-[10px] text-slate-400 font-bold">Learning (Lv. 1–7)</div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900 border border-slate-800">
             <div className="text-sm font-black text-slate-300">
@@ -6460,21 +6576,13 @@ export function ProfileView({
         </h2>
 
         {showBackupReminder && (
-          <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 px-3 py-2.5 flex items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <p className="font-clarity text-xs font-bold text-amber-200 leading-snug">
-                {lastBackupAt === null
-                  ? 'No local backup exported yet — localStorage is device-only.'
-                  : `Last backup was ${daysSinceBackup} day${daysSinceBackup === 1 ? '' : 's'} ago — localStorage is device-only.`}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={onExportAllData}
-              className="game-btn-3d shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition-colors"
-            >
-              Export Backup
-            </button>
+          <div className="rounded-xl bg-amber-500/10 border border-amber-400/40 px-3 py-2.5 flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+            <p className="font-clarity text-xs font-bold text-amber-200 leading-snug">
+              {lastBackupAt === null
+                ? 'No local backup exported yet — localStorage is device-only.'
+                : `Last backup was ${daysSinceBackup} day${daysSinceBackup === 1 ? '' : 's'} ago — localStorage is device-only.`}
+            </p>
           </div>
         )}
 
@@ -6507,56 +6615,39 @@ export function ProfileView({
 
         {/* LINGUISTIC DATA REPOSITORY (GITHUB CDN / OFFLINE CACHE SYNC) */}
         <div className="pt-2.5 border-t border-slate-700/70 space-y-2">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                <span>Linguistic Data Repository (GitHub CDN)</span>
-                <span
-                  className={`text-[10px] font-black px-2 py-0.5 rounded-full border ${
-                    linguisticDataStatus?.source === 'remote'
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                      : linguisticDataStatus?.source === 'local'
-                      ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
-                      : 'bg-slate-800 text-slate-300 border-slate-700'
-                  }`}
-                >
-                  {linguisticDataStatus?.source === 'remote'
-                    ? 'Remote CDN'
-                    : linguisticDataStatus?.source === 'local'
-                    ? 'Local /data/'
-                    : 'Built-in'}
-                </span>
-              </p>
-              <p className="text-[11px] text-slate-400 mt-0.5">
-                {linguisticDataStatus?.lexiconCount?.toLocaleString?.() || 0} Lexicon •{' '}
-                {linguisticDataStatus?.preloadedCoursesCount || 0} Preloaded HSK Course(s) •{' '}
-                {linguisticDataStatus?.corpusCount || 60} Corpus Sentences •{' '}
-                Dialogues: {linguisticDataStatus?.dialoguesLessonCount || 0} lessons
-                {linguisticDataStatus?.lastSyncedAt
-                  ? ` • Synced ${new Date(linguisticDataStatus.lastSyncedAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit'
-                    })}`
-                  : ''}
-              </p>
-            </div>
-            <button
-              type="button"
-              disabled={isSyncingData}
-              onClick={() => {
-                soundFX.playPop();
-                onSyncLinguisticData?.(dataRepoUrlInput);
-              }}
-              className={`game-btn-3d px-3 py-1.5 rounded-xl border text-xs font-black flex items-center gap-1.5 shrink-0 ${
-                isSyncingData
-                  ? 'bg-indigo-600/30 border-indigo-400 text-indigo-200 opacity-75 cursor-wait'
-                  : 'bg-indigo-600/25 hover:bg-indigo-600/35 border-indigo-400/50 text-indigo-200'
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-clarity text-xs font-bold text-white truncate">
+              Linguistic Data Repository (GitHub CDN)
+            </p>
+            <span
+              className={`font-clarity text-[10px] font-black px-2 py-0.5 rounded-full border shrink-0 whitespace-nowrap ${
+                linguisticDataStatus?.source === 'remote'
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
+                  : linguisticDataStatus?.source === 'local'
+                  ? 'bg-sky-500/20 text-sky-300 border-sky-400/40'
+                  : 'bg-slate-800 text-slate-300 border-slate-700'
               }`}
             >
-              <RotateCcw className={`w-3.5 h-3.5 ${isSyncingData ? 'animate-spin' : ''}`} />
-              <span>{isSyncingData ? 'Syncing...' : 'Sync Data Repo'}</span>
-            </button>
+              {linguisticDataStatus?.source === 'remote'
+                ? 'Remote CDN'
+                : linguisticDataStatus?.source === 'local'
+                ? 'Local /data/'
+                : 'Built-in'}
+            </span>
           </div>
+
+          <p className="font-clarity text-[11px] text-slate-400 leading-relaxed">
+            {linguisticDataStatus?.lexiconCount?.toLocaleString?.() || 0} Lexicon •{' '}
+            {linguisticDataStatus?.preloadedCoursesCount || 0} Preloaded HSK Course(s) •{' '}
+            {linguisticDataStatus?.corpusCount || 60} Corpus Sentences • Dialogues:{' '}
+            {linguisticDataStatus?.dialoguesLessonCount || 0} lessons
+            {linguisticDataStatus?.lastSyncedAt
+              ? ` • Synced ${new Date(linguisticDataStatus.lastSyncedAt).toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit'
+                })}`
+              : ''}
+          </p>
 
           <div className="flex items-center gap-1.5">
             <input
@@ -6567,6 +6658,22 @@ export function ProfileView({
               aria-label="Data Repository Base URL"
               className="font-clarity flex-1 min-w-0 rounded-xl bg-slate-950 border border-slate-700 focus:border-indigo-400 px-3 py-2 text-xs font-semibold text-white placeholder:text-slate-500 outline-none"
             />
+            <button
+              type="button"
+              disabled={isSyncingData}
+              onClick={() => {
+                soundFX.playPop();
+                onSyncLinguisticData?.(dataRepoUrlInput);
+              }}
+              className={`font-clarity game-btn-3d px-3 py-2 rounded-xl border text-xs font-black flex items-center gap-1.5 shrink-0 whitespace-nowrap ${
+                isSyncingData
+                  ? 'bg-indigo-600/30 border-indigo-400 text-indigo-200 opacity-75 cursor-wait'
+                  : 'bg-indigo-600/25 hover:bg-indigo-600/35 border-indigo-400/50 text-indigo-200'
+              }`}
+            >
+              <RotateCcw className={`w-3.5 h-3.5 ${isSyncingData ? 'animate-spin' : ''}`} />
+              <span>{isSyncingData ? 'Syncing...' : 'Sync Data Repo'}</span>
+            </button>
             {dataRepoUrlInput.trim() !== defaultDataBaseUrl && (
               <button
                 type="button"
@@ -6576,7 +6683,7 @@ export function ProfileView({
                   onSyncLinguisticData?.(defaultDataBaseUrl);
                 }}
                 title="Reset to Default GitHub CDN URL"
-                className="px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-extrabold text-slate-300 shrink-0"
+                className="font-clarity px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[10px] font-extrabold text-slate-300 shrink-0"
               >
                 Reset
               </button>

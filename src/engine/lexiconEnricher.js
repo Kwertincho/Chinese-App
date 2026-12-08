@@ -729,6 +729,35 @@ function extractTopLevelGlossSegment(raw = '') {
   return str.slice(start).trim();
 }
 
+const INFER_IRREGULAR_VERB_PAST = {
+  go: 'went',
+  eat: 'ate',
+  drink: 'drank',
+  buy: 'bought',
+  see: 'saw',
+  read: 'read',
+  come: 'came',
+  speak: 'spoke',
+  write: 'wrote',
+  sleep: 'slept',
+  give: 'gave',
+  take: 'took',
+  run: 'ran',
+  find: 'found',
+  know: 'knew',
+  make: 'made'
+};
+
+const INFER_IRREGULAR_NOUN_PLURAL = {
+  child: 'children',
+  person: 'people',
+  man: 'men',
+  woman: 'women',
+  foot: 'feet',
+  tooth: 'teeth',
+  fish: 'fish'
+};
+
 function inferEnGloss(pos, rawMeaning = '') {
   const topSegment = extractTopLevelGlossSegment(rawMeaning);
   const firstGloss = topSegment
@@ -743,17 +772,20 @@ function inferEnGloss(pos, rawMeaning = '') {
     const base = firstGloss.replace(/^to\s+/i, '').trim();
     if (!base) return null;
     const head = base.split(/\s+/)[0];
+    const headLower = head.toLowerCase();
     const rest = base.slice(head.length);
     const thirdHead = /(?:s|sh|ch|x|z|o)$/i.test(head)
       ? `${head}es`
       : /[^aeiou]y$/i.test(head)
       ? `${head.slice(0, -1)}ies`
       : `${head}s`;
-    const pastHead = /e$/i.test(head)
-      ? `${head}d`
-      : /[^aeiou]y$/i.test(head)
-      ? `${head.slice(0, -1)}ied`
-      : `${head}ed`;
+    const pastHead =
+      INFER_IRREGULAR_VERB_PAST[headLower] ||
+      (/e$/i.test(head)
+        ? `${head}d`
+        : /[^aeiou]y$/i.test(head)
+        ? `${head.slice(0, -1)}ied`
+        : `${head}ed`);
     const gerundHead = /[^e]e$/i.test(head)
       ? `${head.slice(0, -1)}ing`
       : `${head}ing`;
@@ -769,11 +801,21 @@ function inferEnGloss(pos, rawMeaning = '') {
   if (pos === 'noun') {
     const singular = firstGloss.replace(/^(a|an|the)\s+/i, '').trim();
     if (!singular) return null;
-    const plural = /(?:s|sh|ch|x|z)$/i.test(singular)
-      ? `${singular}es`
-      : /[^aeiou]y$/i.test(singular)
-      ? `${singular.slice(0, -1)}ies`
-      : `${singular}s`;
+    const lowerSingular = singular.toLowerCase();
+    let plural = INFER_IRREGULAR_NOUN_PLURAL[lowerSingular] || null;
+    if (!plural) {
+      const words = singular.split(/\s+/);
+      const lastWordLower = words[words.length - 1]?.toLowerCase() || '';
+      if (words.length > 1 && INFER_IRREGULAR_NOUN_PLURAL[lastWordLower]) {
+        plural = [...words.slice(0, -1), INFER_IRREGULAR_NOUN_PLURAL[lastWordLower]].join(' ');
+      } else if (/(?:s|sh|ch|x|z)$/i.test(singular)) {
+        plural = `${singular}es`;
+      } else if (/[^aeiou]y$/i.test(singular)) {
+        plural = `${singular.slice(0, -1)}ies`;
+      } else {
+        plural = `${singular}s`;
+      }
+    }
     return { singular, plural };
   }
 
@@ -816,7 +858,7 @@ export function inferMorphologicalLinguistics(rawWord = {}) {
     const lastChar = hanzi[hanzi.length - 1];
     const hasResolvedIctclasPos = Boolean(ictclasPos);
     const isAmbiguousSuffix = AMBIGUOUS_POS_SUFFIXES.has(lastChar);
-    const canOverridePos = !hasResolvedIctclasPos || (!isAmbiguousSuffix && ictclasPos === 'noun');
+    const canOverridePos = (!hasResolvedIctclasPos || ictclasPos === 'noun') && !isAmbiguousSuffix;
 
     if (lastChar === '国' && hanzi.length >= 2 && !NON_COUNTRY_GUO_WORDS.has(hanzi) && ictclasPos !== 'verb') {
       if (canOverridePos) pos = 'place';
@@ -831,20 +873,30 @@ export function inferMorphologicalLinguistics(rawWord = {}) {
       if (canOverridePos) pos = 'noun';
       pushUnique(features, 'language');
       pushUnique(features, 'learnable');
-    } else if (PLACE_SUFFIXES.includes(lastChar)) {
-      if (canOverridePos) {
+    } else if (PLACE_SUFFIXES.includes(lastChar) || hanzi.endsWith('饭馆')) {
+      if (canOverridePos || hanzi.endsWith('饭馆')) {
         pos = 'place';
         pushUnique(features, 'place');
         pushUnique(features, 'indoor');
         pushUnique(classifiers, '家');
       }
-    } else if (TIME_SUFFIXES.includes(lastChar) || hanzi.startsWith('星期')) {
-      if (!hasResolvedIctclasPos || (!isAmbiguousSuffix && ictclasPos === 'noun') || hanzi.startsWith('星期')) {
+    } else if (
+      TIME_SUFFIXES.includes(lastChar) ||
+      hanzi.startsWith('星期') ||
+      hanzi.endsWith('点钟') ||
+      hanzi.endsWith('分钟')
+    ) {
+      if (
+        canOverridePos ||
+        hanzi.startsWith('星期') ||
+        hanzi.endsWith('点钟') ||
+        hanzi.endsWith('分钟')
+      ) {
         pos = 'time';
         pushUnique(features, 'time');
       }
     } else if (FOOD_SUFFIXES.includes(lastChar)) {
-      if (canOverridePos) {
+      if (canOverridePos || hanzi.endsWith('水果') || hanzi.endsWith('苹果')) {
         pos = 'noun';
         pushUnique(features, 'food');
         pushUnique(features, 'buyable');
@@ -996,11 +1048,14 @@ export function computeWordPriorityMeta(enrichedWord, userPriorityOverride = nul
 }
 
 /**
- * Resolves full linguistic metadata for a word in strict 4-tier priority order:
+ * Resolves full linguistic metadata for a word in strict 4-tier priority order.
+ * Semantic fields (`pos`, `features`, `valence`, `isSeparable`, `sepParts`, `enGloss`):
  * 1. Explicit `userOverrides[hanzi]` saved by the learner.
- * 2. Loaded `getLexiconEntry(hanzi)` from `/data/hsk_lexicon.json`.
- * 3. Built-in `CORE_SEMANTIC_ONTOLOGY[hanzi]`.
+ * 2. Built-in `CORE_SEMANTIC_ONTOLOGY[hanzi]`.
+ * 3. Loaded `getLexiconEntry(hanzi)` from `/data/hsk_lexicon.json`.
  * 4. Deterministic morphological & English-gloss inference rules.
+ * Catalog fields (`classifiers`, `hskLevels`, `freqRank`, `radical`) prefer `staticLexicon`
+ * ahead of `CORE_SEMANTIC_ONTOLOGY`.
  *
  * Also attaches pedagogical priority metadata (`priorityTier`, `priorityWeight`, `srsMultiplier`).
  */

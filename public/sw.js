@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hanzi-app-cache-v9';
+const CACHE_NAME = 'hanzi-app-cache-v10';
 
 const CORE_ASSETS = [
   '/',
@@ -107,7 +107,9 @@ self.addEventListener('fetch', (event) => {
             const contentType = (response.headers.get('content-type') || '').toLowerCase();
             if (response && response.status === 200 && !contentType.includes('text/html')) {
               const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(cleanCacheKey, clone));
+              event.waitUntil(
+                caches.open(CACHE_NAME).then((cache) => cache.put(cleanCacheKey, clone))
+              );
             }
             return response;
           })
@@ -127,7 +129,9 @@ self.addEventListener('fetch', (event) => {
             const contentType = (response.headers.get('content-type') || '').toLowerCase();
             if (response && response.status === 200 && !contentType.includes('text/html')) {
               const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(cleanCacheKey, clone));
+              event.waitUntil(
+                caches.open(CACHE_NAME).then((cache) => cache.put(cleanCacheKey, clone))
+              );
             }
             return response;
           })
@@ -157,7 +161,9 @@ self.addEventListener('fetch', (event) => {
           .then((response) => {
             if (response && (response.status === 200 || response.type === 'opaque')) {
               const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+              event.waitUntil(
+                caches.open(CACHE_NAME).then((cache) => cache.put(request, clone))
+              );
             }
             return response;
           })
@@ -185,12 +191,15 @@ self.addEventListener('fetch', (event) => {
           ) {
             const responseClone = networkResponse.clone();
             const indexClone = request.mode === 'navigate' ? networkResponse.clone() : null;
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, responseClone);
-              if (indexClone) {
-                cache.put('/index.html', indexClone);
-              }
-            });
+            event.waitUntil(
+              caches.open(CACHE_NAME).then((cache) => {
+                const writes = [cache.put(request, responseClone)];
+                if (indexClone) {
+                  writes.push(cache.put('/index.html', indexClone));
+                }
+                return Promise.all(writes);
+              })
+            );
           }
           return networkResponse;
         })
@@ -217,13 +226,19 @@ self.addEventListener('fetch', (event) => {
             url.origin === self.location.origin
           ) {
             const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone));
+            event.waitUntil(
+              caches.open(CACHE_NAME).then((cache) => cache.put(request, responseClone))
+            );
           }
           return networkResponse;
         })
         .catch(() => cachedResponse);
 
-      return cachedResponse || networkFetch;
+      if (cachedResponse) {
+        event.waitUntil(networkFetch);
+        return cachedResponse;
+      }
+      return networkFetch;
     })
   );
 });

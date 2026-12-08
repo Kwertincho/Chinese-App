@@ -560,6 +560,7 @@ export function WritingStageModal({
   const stageTransitionTimerRef = useRef(null);
   const feedbackTimerRef = useRef(null);
   const charMissCountRef = useRef(0);
+  const completedCharsRef = useRef([]);
   const failedWordKeysRef = useRef(new Set());
 
   const currentWord = words[wordIndex] || words[0];
@@ -645,6 +646,7 @@ export function WritingStageModal({
 
   useEffect(() => {
     setShowPinyinHint(false);
+    completedCharsRef.current = [];
     charMissCountRef.current = 0;
     setCharMissCount(0);
     setTouchNudgeMessage('');
@@ -825,7 +827,6 @@ export function WritingStageModal({
             combo: liveCombo,
             maxCombo: liveMaxCombo,
             bonusXp: liveBonusXp,
-            wordXpAwarded: liveWordXpAwarded,
             currentWord: liveWord,
             wordIndex: liveWordIdx,
             charIndex: liveCharIdx,
@@ -854,14 +855,26 @@ export function WritingStageModal({
             const earned = 5 + comboBonus;
             const isFinalCharInWord = liveCharIdx >= (liveWord.chars?.length || 1) - 1;
 
-            setCompletedCharsInWord((prev) => {
-              const nextCompleted = prev.includes(liveCharIdx) ? prev : [...prev, liveCharIdx];
-              const allCharsDone = nextCompleted.length >= (liveWord.chars?.length || 1);
+            const prevCompleted = completedCharsRef.current;
+            const nextCompleted = prevCompleted.includes(liveCharIdx)
+              ? prevCompleted
+              : [...prevCompleted, liveCharIdx];
+            completedCharsRef.current = nextCompleted;
+            setCompletedCharsInWord(nextCompleted);
 
-              // Award Mastery XP only after completing Stage 3 for all characters in the word
-              if (allCharsDone && !liveStateRef.current.wordXpAwarded) {
-                liveStateRef.current.wordXpAwarded = true;
-                setWordXpAwarded(true);
+            const allCharsDone = nextCompleted.length >= (liveWord.chars?.length || 1);
+            const wordAlreadyFailed =
+              Boolean(liveWord?.hanzi && failedWordKeysRef.current.has(liveWord.hanzi)) ||
+              Boolean(liveWord?.id && failedWordKeysRef.current.has(liveWord.id));
+
+            let awardedNow = false;
+            // Award Mastery XP & SRS pass only after completing Stage 3 for all characters in the word,
+            // and never overwrite a 3+ miss writing failure already recorded for this word.
+            if (allCharsDone && !liveStateRef.current.wordXpAwarded) {
+              liveStateRef.current.wordXpAwarded = true;
+              setWordXpAwarded(true);
+              if (!wordAlreadyFailed) {
+                awardedNow = true;
                 recordEvt?.(liveWord, 'writing', {
                   mistakesDelta: 0,
                   completionsDelta: 1
@@ -870,8 +883,7 @@ export function WritingStageModal({
                 setXpPopupAmount(earned);
                 setXpPopupKey((prevKey) => prevKey + 1);
               }
-              return nextCompleted;
-            });
+            }
 
             // Auto-transition after Stage 3 completion (850ms to next char in word, 1200ms to next word)
             if (!isFinalCharInWord) {
@@ -880,7 +892,7 @@ export function WritingStageModal({
                 setCharIndex((prev) => prev + 1);
               }, 850);
             } else {
-              const nextTotalXp = liveBonusXp + (liveWordXpAwarded ? 0 : earned);
+              const nextTotalXp = liveBonusXp + (awardedNow ? earned : 0);
               feedbackTimerRef.current = setTimeout(() => {
                 if (liveWordIdx < liveWords.length - 1) {
                   const nextWord = liveWords[liveWordIdx + 1];
@@ -894,6 +906,7 @@ export function WritingStageModal({
                     liveNodeLevel,
                     nextWritingCompletions
                   );
+                  completedCharsRef.current = [];
                   setCompletedCharsInWord([]);
                   setWordXpAwarded(false);
                   setCharStage(nextWordConfig.initialStage);
@@ -1092,9 +1105,11 @@ export function WritingStageModal({
       setCharLoadError(false);
     }
     if (charIndex < currentWord.chars.length - 1) {
-      setCompletedCharsInWord((prev) =>
-        prev.includes(charIndex) ? prev : [...prev, charIndex]
-      );
+      const nextCompleted = completedCharsRef.current.includes(charIndex)
+        ? completedCharsRef.current
+        : [...completedCharsRef.current, charIndex];
+      completedCharsRef.current = nextCompleted;
+      setCompletedCharsInWord(nextCompleted);
       setCharStage(writingConfig.initialStage);
       setCharIndex((prev) => prev + 1);
     } else if (wordIndex < words.length - 1) {
@@ -1104,6 +1119,7 @@ export function WritingStageModal({
         nodeLevel,
         getSnapshottedWritingCompletions(nextWord)
       );
+      completedCharsRef.current = [];
       setCompletedCharsInWord([]);
       setWordXpAwarded(false);
       setCharStage(nextWordConfig.initialStage);
@@ -1138,7 +1154,44 @@ export function WritingStageModal({
             flushSessionTime();
             onClose();
           }}
-          rightElement={
+        />
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
+        <div className="mt-1 bg-slate-800/80 border border-slate-700/70 rounded-2xl p-3 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <span className="font-clarity text-[15px] font-extrabold text-amber-400 block truncate">
+                {currentWord.meaning || currentWord.english}
+              </span>
+              <div className="flex items-center flex-wrap gap-2 mt-0.5">
+                <h3 className="text-xl font-black text-white font-hanzi">
+                  {hideHanziScaffolding ? '？'.repeat(currentWord.chars?.length || 1) : currentWord.hanzi}
+                </h3>
+                {hidePinyinScaffolding ? (
+                  isMasteryTrial ? (
+                    <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] font-extrabold text-amber-300">
+                      Trial 3/3 • No Pinyin
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.playPop();
+                        setShowPinyinHint(true);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Show Pinyin Hint</span>
+                    </button>
+                  )
+                ) : (
+                  <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
+                )}
+              </div>
+            </div>
+
             <MandarinAudioControls
               text={currentWord.hanzi}
               isSlowMode={isSlowMode}
@@ -1147,43 +1200,10 @@ export function WritingStageModal({
               speakingState={speakingState}
               size="sm"
             />
-          }
-        />
-      </div>
+          </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 pb-4 flex flex-col">
-        <div className="mt-1 bg-slate-800/80 border border-slate-700/70 rounded-2xl p-3 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <span className="font-clarity text-[15px] font-extrabold text-amber-400 block truncate">
-              {currentWord.meaning || currentWord.english}
-            </span>
-            <div className="flex items-center flex-wrap gap-2 mt-0.5">
-              <h3 className="text-xl font-black text-white font-hanzi">
-                {hideHanziScaffolding ? '？'.repeat(currentWord.chars?.length || 1) : currentWord.hanzi}
-              </h3>
-              {hidePinyinScaffolding ? (
-                isMasteryTrial ? (
-                  <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[10px] font-extrabold text-amber-300">
-                    Trial 3/3 • No Pinyin
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.playPop();
-                      setShowPinyinHint(true);
-                    }}
-                    className="px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-xs font-bold text-amber-300 flex items-center gap-1"
-                  >
-                    <Eye className="w-3 h-3" />
-                    <span>Show Pinyin Hint</span>
-                  </button>
-                )
-              ) : (
-                <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-400 mt-0.5 break-words">
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-700/50">
+            <p className="text-[11px] text-slate-400 break-words flex-1 min-w-0">
               {isFirstTimeWriting
                 ? 'First-Time Writing: Complete all 3 guided calligraphy stages to learn stroke order'
                 : masteryLevel >= 7 || isMasteryTrial
@@ -1196,39 +1216,39 @@ export function WritingStageModal({
                   : 'Lv.4–6 Adaptive: Starts at Stage 2 Trace → Stage 3 Memory'
                 : 'Complete all 3 stages per character to earn word mastery XP'}
             </p>
-          </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
-            {currentWord.chars.map((ch, idx) => {
-              const isDone = completedCharsInWord.includes(idx);
-              const isActive = idx === charIndex;
-              const isLocked = idx > 0 && !completedCharsInWord.includes(idx - 1) && !isDone && !isActive;
-              const maskChar = writingConfig.hideHanzi && !isDone && !showPinyinHint && !(isActive && isCharComplete);
-              return (
-                <button
-                  key={`${currentWord.id}-char-${idx}`}
-                  type="button"
-                  onClick={() => handleSelectCharTab(idx)}
-                  className={`game-btn-3d w-11 h-11 rounded-xl font-black text-lg font-hanzi flex flex-col items-center justify-center border transition-all relative ${
-                    isActive
-                      ? 'bg-amber-500/20 border-amber-400 text-white shadow-md shadow-amber-950/50'
-                      : isDone
-                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                      : isLocked
-                      ? 'bg-slate-950 border-slate-800 text-slate-600 opacity-60'
-                      : 'bg-slate-900 border-slate-700 text-slate-400'
-                  }`}
-                >
-                  <span>{maskChar ? '?' : ch}</span>
-                  {isDone && (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
-                  )}
-                  {isLocked && (
-                    <Lock className="w-2.5 h-2.5 text-slate-500 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
-                  )}
-                </button>
-              );
-            })}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {currentWord.chars.map((ch, idx) => {
+                const isDone = completedCharsInWord.includes(idx);
+                const isActive = idx === charIndex;
+                const isLocked = idx > 0 && !completedCharsInWord.includes(idx - 1) && !isDone && !isActive;
+                const maskChar = writingConfig.hideHanzi && !isDone && !showPinyinHint && !(isActive && isCharComplete);
+                return (
+                  <button
+                    key={`${currentWord.id}-char-${idx}`}
+                    type="button"
+                    onClick={() => handleSelectCharTab(idx)}
+                    className={`game-btn-3d w-11 h-11 rounded-xl font-black text-lg font-hanzi flex flex-col items-center justify-center border transition-all relative ${
+                      isActive
+                        ? 'bg-amber-500/20 border-amber-400 text-white shadow-md shadow-amber-950/50'
+                        : isDone
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                        : isLocked
+                        ? 'bg-slate-950 border-slate-800 text-slate-600 opacity-60'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    <span>{maskChar ? '?' : ch}</span>
+                    {isDone && (
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
+                    )}
+                    {isLocked && (
+                      <Lock className="w-2.5 h-2.5 text-slate-500 absolute -top-1 -right-1 bg-slate-900 rounded-full" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
 
@@ -1419,40 +1439,9 @@ export function WritingStageModal({
                     ? 'Could not reach Hanzi Writer CDN (offline).'
                     : `Stroke data unavailable offline for "${currentChar}".`}
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.playPop();
-                    if (currentWord?.hanzi) failedWordKeysRef.current.add(currentWord.hanzi);
-                    if (currentWord?.id) failedWordKeysRef.current.add(currentWord.id);
-                    setCharLoadError(false);
-                    if (charIndex < currentWord.chars.length - 1) {
-                      setCompletedCharsInWord((prev) =>
-                        prev.includes(charIndex) ? prev : [...prev, charIndex]
-                      );
-                      setCharStage(writingConfig.initialStage);
-                      setCharIndex((prev) => prev + 1);
-                    } else if (wordIndex < words.length - 1) {
-                      const nextWord = words[wordIndex + 1];
-                      const nextWordConfig = getAdaptiveWritingConfig(
-                        getWordMasteryLevel(progress?.mastery, nextWord),
-                        nodeLevel,
-                        getSnapshottedWritingCompletions(nextWord)
-                      );
-                      setCompletedCharsInWord([]);
-                      setWordXpAwarded(false);
-                      setCharStage(nextWordConfig.initialStage);
-                      setCharIndex(0);
-                      setWordIndex((prev) => prev + 1);
-                    } else {
-                      flushSessionTime();
-                      onComplete(bonusXp, maxCombo, Array.from(failedWordKeysRef.current));
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
-                >
-                  Skip / Continue (Offline)
-                </button>
+                <p className="text-[11px] text-slate-400">
+                  Use the button below to continue offline.
+                </p>
               </div>
             )}
 
@@ -1542,21 +1531,11 @@ export function WritingStageModal({
 
       {(isCharComplete || scriptStatus === 'error' || charLoadError) && (
         <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p className="font-clarity text-xs font-extrabold text-emerald-300 break-words min-w-0 flex-1">
-              {scriptStatus === 'error' || charLoadError
-                ? `Stroke data unavailable offline for "${currentChar}".`
-                : `✓ "${currentChar}" mastered (${currentWord.hanzi} • ${currentWord.pinyin})`}
-            </p>
-            <MandarinAudioControls
-              text={currentWord.hanzi}
-              isSlowMode={isSlowMode}
-              onSetSlowMode={onSetSlowMode}
-              speakMandarin={speakMandarin}
-              speakingState={speakingState}
-              size="sm"
-            />
-          </div>
+          <p className="font-clarity text-xs font-extrabold text-emerald-300 break-words">
+            {scriptStatus === 'error' || charLoadError
+              ? `Stroke data unavailable offline for "${currentChar}".`
+              : `✓ "${currentChar}" mastered (${currentWord.hanzi} • ${currentWord.pinyin})`}
+          </p>
           <button
             type="button"
             onClick={handleWritingAdvanceNow}
@@ -1714,6 +1693,29 @@ export function AudioSpeechStageModal({
     [clearFeedbackTimer, advanceAudioSpeechNow]
   );
 
+  const liveAudioStateRef = useRef({
+    combo,
+    maxCombo,
+    bonusXp,
+    dictationSubmitted,
+    showDictation,
+    showSpeaking,
+    currentWord,
+    onRecordSkillEvent,
+    scheduleAutoAdvanceIfReady
+  });
+  liveAudioStateRef.current = {
+    combo,
+    maxCombo,
+    bonusXp,
+    dictationSubmitted,
+    showDictation,
+    showSpeaking,
+    currentWord,
+    onRecordSkillEvent,
+    scheduleAutoAdvanceIfReady
+  };
+
   useEffect(() => {
     if (isInspectingExample) {
       clearFeedbackTimer();
@@ -1746,7 +1748,7 @@ export function AudioSpeechStageModal({
     if (res.isValid) {
       setDictationAnim('correct');
       setTimeout(() => setDictationAnim('idle'), 550);
-      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 0, completionsDelta: 1 });
+      onRecordSkillEvent?.(currentWord, 'dictation', { mistakesDelta: 0, completionsDelta: 1 });
       const nextCombo = combo + 1;
       nextMax = Math.max(maxCombo, nextCombo);
       setCombo(nextCombo);
@@ -1764,7 +1766,7 @@ export function AudioSpeechStageModal({
       setCombo(0);
       if (currentWord?.hanzi) failedWordKeysRef.current.add(currentWord.hanzi);
       if (currentWord?.id) failedWordKeysRef.current.add(currentWord.id);
-      onRecordSkillEvent?.(currentWord, 'listening', { mistakesDelta: 1, completionsDelta: 0 });
+      onRecordSkillEvent?.(currentWord, 'dictation', { mistakesDelta: 1, completionsDelta: 0 });
       setDictationAnim('wrong');
       setTimeout(() => setDictationAnim('idle'), 450);
     }
@@ -1797,39 +1799,54 @@ export function AudioSpeechStageModal({
 
       recognition.onresult = (event) => {
         setIsRecording(false);
+        const {
+          combo: liveCombo,
+          maxCombo: liveMaxCombo,
+          bonusXp: liveBonusXp,
+          dictationSubmitted: liveDictationSubmitted,
+          showDictation: liveShowDictation,
+          currentWord: liveWord,
+          onRecordSkillEvent: liveRecordSkillEvent,
+          scheduleAutoAdvanceIfReady: liveScheduleAdvance
+        } = liveAudioStateRef.current;
+
         const bestTranscript = event.results?.[0]?.[0]?.transcript || '';
         setRecognizedText(bestTranscript);
-        const computed = computeSpeechSimilarity(bestTranscript, currentWord);
+        const computed = computeSpeechSimilarity(bestTranscript, liveWord);
         setSimilarityData(computed);
         setSpeakingEvaluated(true);
 
         const isPass = computed.score >= 50;
-        let nextBonus = bonusXp;
-        let nextMax = maxCombo;
+        let nextBonus = liveBonusXp;
+        let nextMax = liveMaxCombo;
 
         if (isPass) {
-          onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 0, completionsDelta: 1 });
-          const nextCombo = combo + 1;
-          nextMax = Math.max(maxCombo, nextCombo);
+          liveRecordSkillEvent?.(liveWord, 'speaking', { mistakesDelta: 0, completionsDelta: 1 });
+          const nextCombo = liveCombo + 1;
+          nextMax = Math.max(liveMaxCombo, nextCombo);
+          liveAudioStateRef.current.combo = nextCombo;
+          liveAudioStateRef.current.maxCombo = nextMax;
           setCombo(nextCombo);
           setMaxCombo(nextMax);
           soundFX.playCorrect(nextCombo);
           const comboBonus = nextCombo >= 2 ? Math.min(3, nextCombo - 1) : 0;
           const gain = 5 + comboBonus;
-          nextBonus = bonusXp + gain;
+          nextBonus = liveBonusXp + gain;
+          liveAudioStateRef.current.bonusXp = nextBonus;
           setBonusXp(nextBonus);
           setXpPopupAmount(gain);
           setXpPopupKey((k) => k + 1);
         } else {
           soundFX.playMistake();
+          liveAudioStateRef.current.combo = 0;
           setCombo(0);
-          if (currentWord?.hanzi) failedWordKeysRef.current.add(currentWord.hanzi);
-          if (currentWord?.id) failedWordKeysRef.current.add(currentWord.id);
-          onRecordSkillEvent?.(currentWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
+          if (liveWord?.hanzi) failedWordKeysRef.current.add(liveWord.hanzi);
+          if (liveWord?.id) failedWordKeysRef.current.add(liveWord.id);
+          liveRecordSkillEvent?.(liveWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
         }
 
-        const dictationAlreadyDone = !showDictation || dictationSubmitted;
-        scheduleAutoAdvanceIfReady(isPass, dictationAlreadyDone, true, nextBonus, nextMax);
+        const dictationAlreadyDone = !liveShowDictation || liveDictationSubmitted;
+        liveScheduleAdvance(isPass, dictationAlreadyDone, true, nextBonus, nextMax);
       };
 
       recognition.onerror = (event) => {
@@ -2375,31 +2392,21 @@ export function AudioSpeechStageModal({
 
       {showAudioStickyFooter && (
         <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p
-              className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                selfCheckPracticeMarked && !speakingEvaluated
-                  ? 'text-amber-300'
-                  : audioFeedbackPassed
-                  ? 'text-emerald-300'
-                  : 'text-rose-300'
-              }`}
-            >
-              {selfCheckPracticeMarked && !speakingEvaluated
-                ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
+          <p
+            className={`font-clarity text-xs font-extrabold break-words ${
+              selfCheckPracticeMarked && !speakingEvaluated
+                ? 'text-amber-300'
                 : audioFeedbackPassed
-                ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
-                : `Target: ${currentWord.hanzi} (${currentWord.pinyin})`}
-            </p>
-            <MandarinAudioControls
-              text={currentWord.hanzi}
-              isSlowMode={isSlowMode}
-              onSetSlowMode={onSetSlowMode}
-              speakMandarin={speakMandarin}
-              speakingState={speakingState}
-              size="sm"
-            />
-          </div>
+                ? 'text-emerald-300'
+                : 'text-rose-300'
+            }`}
+          >
+            {selfCheckPracticeMarked && !speakingEvaluated
+              ? `Marked for review: ${currentWord.hanzi} (${currentWord.pinyin})`
+              : audioFeedbackPassed
+              ? `✓ ${currentWord.hanzi} (${currentWord.pinyin}) — ${extractPrimaryMeaning(currentWord.meaning || currentWord.english)}`
+              : `Target: ${currentWord.hanzi} (${currentWord.pinyin})`}
+          </p>
           <button
             type="button"
             onClick={() => {
@@ -2586,9 +2593,15 @@ export function BossChallengeModal({
       setPlayerDamageAnim(true);
       setTimeout(() => setPlayerDamageAnim(false), 500);
       if (currentQuestion) {
+        const bossSkillMode =
+          currentQuestion.questionType === 'reverse_meaning'
+            ? 'reverse_meaning_mc'
+            : currentQuestion.questionType === 'cloze'
+            ? 'cloze'
+            : 'meaning_mc';
         onRecordSkillEvent?.(
           currentQuestionWord || { id: currentQuestion.wordId, hanzi: currentQuestion.focusHanzi },
-          'recognition',
+          bossSkillMode,
           { mistakesDelta: 1, completionsDelta: 0 }
         );
       }
@@ -2628,6 +2641,13 @@ export function BossChallengeModal({
     setSelectedOptionId(option.id);
     setIsAnswered(true);
 
+    const bossSkillMode =
+      currentQuestion?.questionType === 'reverse_meaning'
+        ? 'reverse_meaning_mc'
+        : currentQuestion?.questionType === 'cloze'
+        ? 'cloze'
+        : 'meaning_mc';
+
     if (option.isCorrect) {
       speakMandarin(currentQuestion.speechText, 1.0);
       setBossHp((prev) => Math.max(0, prev - 1));
@@ -2635,21 +2655,19 @@ export function BossChallengeModal({
       setTimeout(() => setBossDamageAnim(false), 550);
       onRecordSkillEvent?.(
         currentQuestionWord || { id: currentQuestion.wordId, hanzi: currentQuestion.focusHanzi },
-        'recognition',
+        bossSkillMode,
         { mistakesDelta: 0, completionsDelta: 1 }
       );
 
-      setCombo((prev) => {
-        const nextCombo = prev + 1;
-        setMaxCombo((m) => Math.max(m, nextCombo));
-        soundFX.playCorrect(nextCombo);
-        const comboBonus = nextCombo >= 2 ? Math.min(3, nextCombo - 1) : 0;
-        const earned = 5 + comboBonus;
-        setBonusXp((b) => b + earned);
-        setXpPopupAmount(earned);
-        setXpPopupKey((k) => k + 1);
-        return nextCombo;
-      });
+      const nextCombo = combo + 1;
+      setCombo(nextCombo);
+      setMaxCombo((m) => Math.max(m, nextCombo));
+      soundFX.playCorrect(nextCombo);
+      const comboBonus = nextCombo >= 2 ? Math.min(3, nextCombo - 1) : 0;
+      const earned = 5 + comboBonus;
+      setBonusXp((b) => b + earned);
+      setXpPopupAmount(earned);
+      setXpPopupKey((k) => k + 1);
 
       setCorrectWordIds((prev) =>
         prev.includes(currentQuestion.wordId) ? prev : [...prev, currentQuestion.wordId]
@@ -2662,7 +2680,7 @@ export function BossChallengeModal({
       setTimeout(() => setPlayerDamageAnim(false), 500);
       onRecordSkillEvent?.(
         currentQuestionWord || { id: currentQuestion.wordId, hanzi: currentQuestion.focusHanzi },
-        'recognition',
+        bossSkillMode,
         { mistakesDelta: 1, completionsDelta: 0 }
       );
 
@@ -3103,27 +3121,17 @@ export function BossChallengeModal({
 
       {status === 'playing' && isAnswered && (
         <div className="shrink-0 border-t border-slate-800 bg-slate-950/95 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p
-              className={`font-clarity text-xs font-extrabold break-words min-w-0 flex-1 ${
-                selectedWasCorrect ? 'text-emerald-300' : 'text-rose-300'
-              }`}
-            >
-              {selectedOptionId === 'timeout'
-                ? `⏰ Time ran out — Answer: ${correctOptionObj?.text}`
-                : selectedWasCorrect
-                ? '✓ Correct! Direct hit (-1 Boss HP)'
-                : `✗ Answer: ${correctOptionObj?.text}`}
-            </p>
-            <MandarinAudioControls
-              text={currentQuestion.speechText}
-              isSlowMode={isSlowMode}
-              onSetSlowMode={onSetSlowMode}
-              speakMandarin={speakMandarin}
-              speakingState={speakingState}
-              size="sm"
-            />
-          </div>
+          <p
+            className={`font-clarity text-xs font-extrabold break-words ${
+              selectedWasCorrect ? 'text-emerald-300' : 'text-rose-300'
+            }`}
+          >
+            {selectedOptionId === 'timeout'
+              ? `⏰ Time ran out — Answer: ${correctOptionObj?.text}`
+              : selectedWasCorrect
+              ? '✓ Correct! Direct hit (-1 Boss HP)'
+              : `✗ Answer: ${correctOptionObj?.text}`}
+          </p>
           <button
             type="button"
             onClick={() =>
