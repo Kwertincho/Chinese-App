@@ -69,7 +69,10 @@ import {
   isWordDiscovered,
   getCompletedMapWordHanziSet,
   isWordEligibleForReview,
-  rankWeakestDiscoveredWords
+  rankWeakestDiscoveredWords,
+  MIN_REAL_SENTENCES_FOR_CONTEXT_MODES,
+  filterWordsWithRealSentenceBuilder,
+  filterWordsWithRealCloze
 } from './utils/mandarinHelpers.js';
 import {
   ProgressionMapView,
@@ -3005,16 +3008,17 @@ export default function App() {
               }}
               onLaunchLeechRemediation={handleLaunchLeechRemediationSession}
               onLaunchSentenceBuilderDrill={() => {
-                if (discoveredWords.length === 0) {
+                const eligibleWords = filterWordsWithRealSentenceBuilder(discoveredWords);
+                if (eligibleWords.length < MIN_REAL_SENTENCES_FOR_CONTEXT_MODES) {
                   soundFX.playMistake();
                   triggerToast(
                     'Sentence Builder Locked',
-                    'Complete a lesson node on the Map first.'
+                    `Need at least ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} studied words with real sentences (${eligibleWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} ready). Complete more Map lessons first.`
                   );
                   return;
                 }
                 soundFX.playPop();
-                const shuffledStudied = [...discoveredWords]
+                const shuffledStudied = [...eligibleWords]
                   .sort(() => Math.random() - 0.5)
                   .slice(0, 8);
                 const queue = shuffledStudied.map((w: any, idx: number) => ({
@@ -3114,18 +3118,22 @@ export default function App() {
               }}
               onLaunchClozeDrill={(pool: any) => {
                 const studiedPool = (Array.isArray(pool) && pool.length > 0 ? pool : discoveredWords).filter(
-                  (w: any) => isWordDiscovered(w, progress)
+                  (w: any) =>
+                    isWordEligibleForReview(w, progress, completedMapHanziSet, customDeckHanziSet)
                 );
-                if (studiedPool.length === 0) {
+                const eligibleClozeWords = filterWordsWithRealCloze(studiedPool, {
+                  discoveredWords
+                });
+                if (eligibleClozeWords.length < MIN_REAL_SENTENCES_FOR_CONTEXT_MODES) {
                   soundFX.playMistake();
                   triggerToast(
                     'Fill-in-the-Blank Locked',
-                    'Complete a lesson node on the Map first.'
+                    `Need at least ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} studied words with real sentences (${eligibleClozeWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} ready). Complete more Map lessons first.`
                   );
                   return;
                 }
                 soundFX.playPop();
-                const shuffled = [...studiedPool].sort(() => Math.random() - 0.5).slice(0, 8);
+                const shuffled = [...eligibleClozeWords].sort(() => Math.random() - 0.5).slice(0, 8);
                 const queue = shuffled.map((w: any, idx: number) => ({
                   stepId: `cloze_${w.id}_${idx}`,
                   word: w,

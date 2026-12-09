@@ -139,6 +139,7 @@ export function ClozeExerciseCard({
     [precomputedData, clozeMemoKey]
   );
   const clozeData = precomputedData || fallbackClozeData;
+  if (!clozeData) return null;
 
   // Anti-Spoiler Rule: Cloze tests contextual reading deduction.
   // Never expose audio or Pinyin hints before the learner selects an option.
@@ -2049,28 +2050,8 @@ export function AdaptiveMixedSessionModal({
     try {
       return buildSentenceBuilderPuzzle(word, sentenceBuilderPool, genSentence);
     } catch (err) {
-      console.warn('[AdaptiveMixedSessionModal] buildSentenceBuilderPuzzle fallback triggered:', err);
-      const norm = normalizeWordEntry(word);
-      const fallbackTokens = ['我', '学习', norm.hanzi];
-      const baseTiles = [
-        { tileId: 'tile_0_我', text: '我', pinyin: 'wǒ', correctIndex: 0 },
-        { tileId: 'tile_1_学习', text: '学习', pinyin: 'xuéxí', correctIndex: 1 },
-        {
-          tileId: `tile_2_${norm.hanzi}`,
-          text: norm.hanzi,
-          pinyin: norm.pinyin || '',
-          correctIndex: 2
-        }
-      ];
-      return {
-        targetHanziSentence: `我学习${norm.hanzi}。`,
-        cleanSentence: `我学习${norm.hanzi}`,
-        englishTranslation: `I study "${norm.meaning || norm.english || norm.hanzi}".`,
-        pinyinHint: `Wǒ xuéxí ${norm.pinyin || norm.hanzi}.`,
-        correctTokens: fallbackTokens,
-        shuffledTiles: [baseTiles[2], baseTiles[0], baseTiles[1]],
-        isFallbackSimple: true
-      };
+      console.warn('[AdaptiveMixedSessionModal] buildSentenceBuilderPuzzle failed:', err);
+      return null;
     }
   }, [baseStepMemoKey]);
 
@@ -2214,12 +2195,41 @@ export function AdaptiveMixedSessionModal({
 
   const normalizedCurrentModality = currentModality;
 
+  const clozeData = useMemo(() => {
+    const wantsCloze =
+      normalizedCurrentModality === 'cloze' ||
+      (normalizedCurrentModality === 'paragraph_cloze' && !activeGenerativeItem);
+    if (!wantsCloze) return null;
+    const isMapStage =
+      (stageIdRef.current !== null && stageIdRef.current !== undefined) ||
+      (sessionConfig?.stageId !== null && sessionConfig?.stageId !== undefined);
+    const clozePool =
+      !isMapStage &&
+      Array.isArray(enrichedUnlockedWordsRef.current) &&
+      enrichedUnlockedWordsRef.current.length > 0
+        ? enrichedUnlockedWordsRef.current
+        : activeWordsRef.current;
+    return buildClozeExerciseData(
+      currentWordRef.current,
+      clozePool,
+      stepIdx,
+      nodeLevel,
+      distractorContextRef.current
+    );
+  }, [baseStepMemoKey, activeGenerativeItem]);
+
+  const fallbackContextModality = nodeLevel >= 1 ? 'reverse_meaning_mc' : 'meaning_mc';
+
   const effectiveModality =
     normalizedCurrentModality === 'paragraph_cloze' && !activeGenerativeItem
-      ? 'cloze'
+      ? clozeData
+        ? 'cloze'
+        : fallbackContextModality
+      : (normalizedCurrentModality === 'cloze' && !clozeData) ||
+        (normalizedCurrentModality === 'sentence_builder' && !sentencePuzzle)
+      ? fallbackContextModality
       : (isGenerativeModality && !activeGenerativeItem) ||
         (normalizedCurrentModality === 'writing' && currentWordChars.length === 0) ||
-        (normalizedCurrentModality === 'sentence_builder' && !sentencePuzzle) ||
         (normalizedCurrentModality === 'classifier_drill' && !activeClassifierItem) ||
         (normalizedCurrentModality === 'dialogue_qa' && !activeDialoguePair) ||
         (normalizedCurrentModality === 'confusable_chars' && !activeConfusableItem)
@@ -2461,16 +2471,6 @@ export function AdaptiveMixedSessionModal({
     return rawOpts.map((_, idx) => rawOpts[(idx + shift) % rawOpts.length]);
   }, [stepMemoKey]);
 
-  const clozeData = useMemo(() => {
-    if (effectiveModality !== 'cloze') return null;
-    return buildClozeExerciseData(
-      currentWordRef.current,
-      activeWordsRef.current,
-      stepIdx,
-      nodeLevel,
-      distractorContextRef.current
-    );
-  }, [stepMemoKey]);
 
   const classifierData = useMemo(() => {
     if (effectiveModality !== 'classifier_drill' || !activeClassifierItem) return null;

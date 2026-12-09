@@ -5,6 +5,10 @@ import {
   computeUnlockedWordsPool,
   segmentSentenceIntoRealWords,
   buildSentenceBuilderPuzzle,
+  buildClozeExerciseData,
+  MIN_REAL_SENTENCES_FOR_CONTEXT_MODES,
+  filterWordsWithRealSentenceBuilder,
+  filterWordsWithRealCloze,
   migrateProgressState,
   isWordDiscovered,
   getCompletedMapWordHanziSet,
@@ -704,4 +708,110 @@ describe('getCompletedMapWordHanziSet & isWordEligibleForReview', () => {
     expect(isWordEligibleForReview(lesson2Words[3], legacyProgress, emptyCompleted)).toBe(false);
   });
 });
+
+describe('Real-sentence gating (no synthetic 我学习/这是 placeholders)', () => {
+  const limitedGreetingPool = [
+    {
+      id: 'g1',
+      hanzi: '你好',
+      pinyin: 'nǐhǎo',
+      meaning: 'hello',
+      example: '早上好，你好吗？ — Good morning, how are you?'
+    },
+    {
+      id: 'g2',
+      hanzi: '老师',
+      pinyin: 'lǎoshī',
+      meaning: 'teacher',
+      example: '王老师在教室上课。 — Teacher Wang is teaching in the classroom.'
+    },
+    {
+      id: 'g3',
+      hanzi: '学生',
+      pinyin: 'xuésheng',
+      meaning: 'student',
+      example: '图书馆里有很多学生。 — There are many students in the library.'
+    },
+    {
+      id: 'g4',
+      hanzi: '再见',
+      pinyin: 'zàijiàn',
+      meaning: 'goodbye',
+      example: '明天下午再见！ — See you tomorrow afternoon!'
+    }
+  ];
+
+  it('buildSentenceBuilderPuzzle returns null instead of synthesizing 我学习... when no real i+0 sentence exists', () => {
+    const puzzle = buildSentenceBuilderPuzzle(limitedGreetingPool[0], limitedGreetingPool);
+    expect(puzzle).toBeNull();
+    expect(filterWordsWithRealSentenceBuilder(limitedGreetingPool)).toHaveLength(0);
+  });
+
+  it('buildClozeExerciseData returns null when no real sentence exists and returns natural i+0 sentence when one exists', () => {
+    // No real readable sentence for 你好 in limitedGreetingPool
+    const missingCloze = buildClozeExerciseData(
+      limitedGreetingPool[0],
+      limitedGreetingPool,
+      0,
+      0,
+      { discoveredWords: limitedGreetingPool }
+    );
+    expect(missingCloze).toBeNull();
+    expect(
+      filterWordsWithRealCloze(limitedGreetingPool, { discoveredWords: limitedGreetingPool })
+    ).toHaveLength(0);
+
+    // Real i+0 corpus sentence exists when [请问, 你, 叫, 什么, 名字] are studied
+    const namePool = [
+      { id: 'n1', hanzi: '请问', pinyin: 'qǐngwèn', meaning: 'excuse me; may I ask' },
+      { id: 'n2', hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+      { id: 'n3', hanzi: '叫', pinyin: 'jiào', meaning: 'to be called' },
+      { id: 'n4', hanzi: '什么', pinyin: 'shénme', meaning: 'what' },
+      { id: 'n5', hanzi: '名字', pinyin: 'míngzi', meaning: 'name' }
+    ];
+    const realCloze = buildClozeExerciseData(namePool[4], namePool, 0, 0, {
+      discoveredWords: namePool
+    });
+    expect(realCloze).not.toBeNull();
+    expect(realCloze.blankSentence).toBe('请问，你叫什么[ ___ ]？');
+    expect(realCloze.mandarinSentence).toBe('请问，你叫什么名字？');
+    expect(realCloze.mandarinSentence).not.toContain('这是');
+    expect(realCloze.mandarinSentence).not.toContain('我学习');
+    expect(realCloze.englishSentence).not.toContain('This is "');
+    expect(realCloze.englishSentence).not.toContain('I study "');
+  });
+
+  it('buildDynamicModalityQueue never emits sentence_builder or cloze for words without real sentences', () => {
+    expect(MIN_REAL_SENTENCES_FOR_CONTEXT_MODES).toBe(4);
+
+    const queueRun1 = buildDynamicModalityQueue(
+      limitedGreetingPool,
+      ['sentence_builder', 'cloze', 'listening'],
+      'Context Mix',
+      2,
+      limitedGreetingPool.slice(0, 2),
+      0,
+      limitedGreetingPool
+    );
+    expect(queueRun1.length).toBeGreaterThan(0);
+    expect(
+      queueRun1.some((step) => step.modality === 'sentence_builder' || step.modality === 'cloze')
+    ).toBe(false);
+
+    const queueRun3 = buildDynamicModalityQueue(
+      limitedGreetingPool,
+      ['meaning_mc', 'cloze', 'sentence_builder'],
+      'MAX Trial',
+      2,
+      limitedGreetingPool.slice(0, 2),
+      2,
+      limitedGreetingPool
+    );
+    expect(queueRun3.length).toBeGreaterThan(0);
+    expect(
+      queueRun3.some((step) => step.modality === 'sentence_builder' || step.modality === 'cloze')
+    ).toBe(false);
+  });
+});
+
 

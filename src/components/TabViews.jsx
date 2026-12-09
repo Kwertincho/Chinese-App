@@ -103,7 +103,10 @@ import {
   computeSrsForecast,
   computeDualSrsBreakdown,
   diagnoseWeakestStudyTarget,
-  extractDisyllabicTonePairWords
+  extractDisyllabicTonePairWords,
+  MIN_REAL_SENTENCES_FOR_CONTEXT_MODES,
+  filterWordsWithRealSentenceBuilder,
+  filterWordsWithRealCloze
 } from '../utils/mandarinHelpers.js';
 import {
   getMasterLexiconMap,
@@ -1173,11 +1176,36 @@ export function SmartReviewArenaView({
     return countWordsAtLeastLevel(progress?.mastery, referencePool, 1);
   }, [allUniqueWordsArray, scannedPool, progress?.mastery]);
 
+  const realSentenceBuilderWords = useMemo(
+    () => filterWordsWithRealSentenceBuilder(effectiveUnlockedPool),
+    [effectiveUnlockedPool]
+  );
+  const realClozeWords = useMemo(
+    () =>
+      filterWordsWithRealCloze(effectiveUnlockedPool, {
+        discoveredWords: effectiveUnlockedPool
+      }),
+    [effectiveUnlockedPool]
+  );
+  const realSentenceBuilderHanziSet = useMemo(
+    () =>
+      new Set(
+        realSentenceBuilderWords.map((w) => String(w?.hanzi || '').trim()).filter(Boolean)
+      ),
+    [realSentenceBuilderWords]
+  );
+  const realClozeHanziSet = useMemo(
+    () => new Set(realClozeWords.map((w) => String(w?.hanzi || '').trim()).filter(Boolean)),
+    [realClozeWords]
+  );
+
   const studiedSentenceGateCount = Math.min(unlockedWordsCount, learnedLv1PlusCount);
   const isSentenceBuilderUnlocked =
-    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder;
+    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.sentence_builder &&
+    realSentenceBuilderWords.length >= MIN_REAL_SENTENCES_FOR_CONTEXT_MODES;
   const isClozeUnlocked =
-    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.cloze;
+    studiedSentenceGateCount >= ADVANCED_MODE_UNLOCK_THRESHOLDS.cloze &&
+    realClozeWords.length >= MIN_REAL_SENTENCES_FOR_CONTEXT_MODES;
 
   const isSrsActive = learnedLv1PlusCount >= SRS_ACTIVATION_MIN_WORDS;
 
@@ -1545,19 +1573,30 @@ export function SmartReviewArenaView({
               ...(generativeReadiness?.open_cloze?.unlocked ? ['open_cloze'] : [])
             ]
           : [];
+      const candHanzi = String(candidate.word?.hanzi || '').trim();
+      const canUseClozeForCandidate =
+        isClozeUnlocked && Boolean(candHanzi && realClozeHanziSet.has(candHanzi));
+      const canUseSentenceBuilderForCandidate =
+        isSentenceBuilderUnlocked &&
+        Boolean(candHanzi && realSentenceBuilderHanziSet.has(candHanzi));
+
       const candidateModes = Array.from(
         new Set([
           ...allowedModes,
           ...(candidate.mastery >= 7
             ? [
                 'writing',
-                ...(isClozeUnlocked ? ['cloze'] : []),
-                ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : []),
+                ...(canUseClozeForCandidate ? ['cloze'] : []),
+                ...(canUseSentenceBuilderForCandidate ? ['sentence_builder'] : []),
                 ...unlockedLv7GenerativeModes
               ]
             : [])
         ])
-      );
+      ).filter((m) => {
+        if (m === 'cloze') return canUseClozeForCandidate;
+        if (m === 'sentence_builder') return canUseSentenceBuilderForCandidate;
+        return true;
+      });
 
       const getModeWeightScore = (mode) => {
         const telemetry = candidate.telemetry[mode] || { mistakes: 0, completions: 0 };
@@ -1680,6 +1719,8 @@ export function SmartReviewArenaView({
     isSrsActive,
     isClozeUnlocked,
     isSentenceBuilderUnlocked,
+    realClozeHanziSet,
+    realSentenceBuilderHanziSet,
     isClassifierUnlocked,
     isDialogueQaUnlocked,
     canAutoScheduleSpeaking,
@@ -1834,9 +1875,9 @@ export function SmartReviewArenaView({
       tag: 'Word Order Puzzle',
       title: 'Sentence Builder',
       subtitle: 'Reconstruct Examples',
-      lockedDetail: `Unlocks at 12 studied words — ${studiedSentenceGateCount}/12`,
-      lockedToastTitle: 'Mode Locked (12+ Studied Words Required)',
-      lockedToastMsg: `Unlocks at 12 studied words — ${studiedSentenceGateCount}/12 studied. Complete lessons on the Map to form real i+0 sentences!`,
+      lockedDetail: `Unlocks at 12 studied words (${studiedSentenceGateCount}/12) & ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} real sentences (${realSentenceBuilderWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES})`,
+      lockedToastTitle: 'Mode Locked (12+ Words & 4+ Real Sentences)',
+      lockedToastMsg: `Unlocks at 12 studied words (${studiedSentenceGateCount}/12) & ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} real sentences (${realSentenceBuilderWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES}). Complete lessons on the Map to form real i+0 sentences!`,
       icon: Sparkles,
       unlockedClass:
         'bg-gradient-to-br from-purple-500/20 to-indigo-500/20 hover:from-purple-500/30 hover:to-indigo-500/30 border-purple-400/50',
@@ -1924,9 +1965,9 @@ export function SmartReviewArenaView({
       tagHanzi: true,
       title: 'Fill-in-the-Blank',
       subtitle: '[ ___ ] 4-Option Context',
-      lockedDetail: `Unlocks at 25 studied words — ${studiedSentenceGateCount}/25`,
-      lockedToastTitle: 'Mode Locked (25+ Studied Words Required)',
-      lockedToastMsg: `Unlocks at 25 studied words — ${studiedSentenceGateCount}/25 studied. Study more vocabulary on the Map!`,
+      lockedDetail: `Unlocks at 25 studied words (${studiedSentenceGateCount}/25) & ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} real sentences (${realClozeWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES})`,
+      lockedToastTitle: 'Mode Locked (25+ Words & 4+ Real Sentences)',
+      lockedToastMsg: `Unlocks at 25 studied words (${studiedSentenceGateCount}/25) & ${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES} real sentences (${realClozeWords.length}/${MIN_REAL_SENTENCES_FOR_CONTEXT_MODES}). Study more vocabulary on the Map to form real context sentences!`,
       icon: BookOpen,
       unlockedClass:
         'bg-gradient-to-br from-cyan-500/20 to-teal-500/20 hover:from-cyan-500/30 hover:to-teal-500/30 border-cyan-400/50',

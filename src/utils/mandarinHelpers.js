@@ -1114,28 +1114,6 @@ export function selectPedagogicalDistractors(
   return picked.slice(0, safeCount);
 }
 
-function buildSynthesizedContextExample(norm, seed = 0) {
-  const shortMeaning =
-    extractPrimaryMeaning(norm.meaning || norm.english || norm.hanzi) || norm.hanzi;
-  const primaryPinyin = splitPinyinVariants(norm.pinyin)[0] || norm.pinyin;
-  const charSeed = (norm.hanzi?.charCodeAt(0) || 0) + (Number(seed) || 0);
-  if (charSeed % 2 === 0) {
-    return {
-      mandarinSentence: `我学习${norm.hanzi}。`,
-      cleanSentence: `我学习${norm.hanzi}`,
-      tokens: ['我', '学习', norm.hanzi],
-      pinyinSentence: `Wǒ xuéxí ${primaryPinyin}.`,
-      englishSentence: `I study "${shortMeaning}".`
-    };
-  }
-  return {
-    mandarinSentence: `这是${norm.hanzi}。`,
-    cleanSentence: `这是${norm.hanzi}`,
-    tokens: ['这', '是', norm.hanzi],
-    pinyinSentence: `Zhè shì ${primaryPinyin}.`,
-    englishSentence: `This is "${shortMeaning}".`
-  };
-}
 
 const SENTENCE_BUILDER_BASE_FUNCTION_WORDS = [
   '我',
@@ -1420,15 +1398,9 @@ export function buildSentenceBuilderPuzzle(
     }
   }
 
-  // Priority 4: Safe Fallback (synthesized simple context sentence)
+  // Never synthesize placeholder sentences ("我学习..." / "这是...") — return null when no real sentence exists
   if (tokens.length < 2) {
-    const synth = buildSynthesizedContextExample(norm, 0);
-    rawHanzi = synth.mandarinSentence;
-    cleanSentence = synth.cleanSentence;
-    tokens = synth.tokens;
-    englishTranslation = synth.englishSentence;
-    pinyinHint = synth.pinyinSentence;
-    isFallbackSimple = true;
+    return null;
   }
 
   const masterLexiconMap =
@@ -1536,6 +1508,13 @@ export const SUPPLEMENTAL_BLITZ_WORDS = [
   })
 ];
 
+/**
+ * @param {any} [targetWord]
+ * @param {any[]} [lessonPool]
+ * @param {number} [seed]
+ * @param {number} [nodeLevel]
+ * @param {any} [distractorContext]
+ */
 export function buildClozeExerciseData(
   targetWord = UNIT_1_WORDS[0],
   lessonPool = UNIT_1_WORDS,
@@ -1546,35 +1525,104 @@ export function buildClozeExerciseData(
   const cleanNodeLevel = Math.max(0, Math.floor(Number(nodeLevel) || 0));
   const normTarget = normalizeWordEntry(targetWord, seed);
 
-  const rawExample = String(normTarget.example || '').trim();
-  let mandarinPart = rawExample.includes('—')
-    ? rawExample.split('—')[0].trim()
-    : normTarget.exampleHanzi || `${normTarget.hanzi}！`;
-
-  let englishPart = rawExample.includes('—')
-    ? rawExample.split('—').slice(1).join(' — ').trim()
-    : normTarget.exampleEnglish || normTarget.meaning;
-
-  let pinyinPart = normTarget.examplePinyin || normTarget.pinyin;
-
-  // Guardrail: synthesize a minimal contextual sentence when a word has no real multi-word example
-  // or when mandarinPart does not contain normTarget.hanzi contiguously (e.g. split separable verb)
-  if (!hasRealMultiWordExample(normTarget) || !mandarinPart.includes(normTarget.hanzi)) {
-    const synth = buildSynthesizedContextExample(normTarget, seed + cleanNodeLevel);
-    mandarinPart = synth.mandarinSentence;
-    englishPart = synth.englishSentence;
-    pinyinPart = synth.pinyinSentence;
-  }
-
-  const blankSentence = mandarinPart.includes(normTarget.hanzi)
-    ? mandarinPart.replace(normTarget.hanzi, '[ ___ ]')
-    : `[ ___ ]，${mandarinPart}`;
-
   const ctxObj = Array.isArray(distractorContext)
     ? { sameCourseWords: distractorContext }
     : distractorContext && typeof distractorContext === 'object'
     ? distractorContext
     : {};
+
+  // Build deduplicated studiedPool from discoveredWords, unlockedWords, and lessonPool
+  const studiedPoolMap = new Map();
+  const registerStudiedWord = (entry, idx) => {
+    if (!entry) return;
+    const nw =
+      typeof entry === 'string'
+        ? normalizeWordEntry({ hanzi: entry }, idx)
+        : normalizeWordEntry(entry, idx);
+    if (nw.hanzi && !studiedPoolMap.has(nw.hanzi)) {
+      studiedPoolMap.set(nw.hanzi, nw);
+    }
+  };
+  if (Array.isArray(ctxObj.discoveredWords)) ctxObj.discoveredWords.forEach(registerStudiedWord);
+  if (Array.isArray(ctxObj.unlockedWords)) ctxObj.unlockedWords.forEach(registerStudiedWord);
+  if (Array.isArray(lessonPool)) lessonPool.forEach(registerStudiedWord);
+  const studiedPool = Array.from(studiedPoolMap.values());
+
+  let mandarinPart = '';
+  let englishPart = '';
+  let pinyinPart = '';
+
+  // Priority 1: Mine a real strictly i+0 corpus sentence containing normTarget.hanzi
+  if (studiedPool.length > 0 && normTarget.hanzi) {
+    try {
+      const corpusMatches = mineCorpusSentences(studiedPool, {
+        mode: 'i0_only',
+        targetWord: normTarget,
+        limit: 3
+      });
+      if (Array.isArray(corpusMatches) && corpusMatches.length > 0) {
+        const targetMatch = corpusMatches.find((m) => {
+          const h = String(m?.hanzi || '').trim();
+          const cleanLen = h.replace(/[，。！？、；：“”‘’!?,.\s]/g, '').length;
+          return Boolean(h && h.includes(normTarget.hanzi) && cleanLen > normTarget.hanzi.length);
+        });
+        if (targetMatch) {
+          mandarinPart = String(targetMatch.hanzi || '').trim();
+          englishPart = String(
+            targetMatch.english || normTarget.meaning || normTarget.english || ''
+          ).trim();
+          pinyinPart = String(targetMatch.pinyin || normTarget.pinyin || '').trim();
+        }
+      }
+    } catch (err) {
+      console.warn('[buildClozeExerciseData] i+0 corpus mining failed:', err);
+    }
+  }
+
+  // Priority 2: Use normTarget's own textbook example ONLY when it is a real multi-word sentence
+  // containing normTarget.hanzi and every CJK character is readable against studiedPool
+  if (!mandarinPart && hasRealMultiWordExample(normTarget)) {
+    const rawExample = String(normTarget.example || '').trim();
+    const candidateMandarin = rawExample.includes('—')
+      ? rawExample.split('—')[0].trim()
+      : String(normTarget.exampleHanzi || '').trim();
+
+    if (candidateMandarin && candidateMandarin.includes(normTarget.hanzi)) {
+      let isReadable = true;
+      if (studiedPool.length > 0) {
+        const allowedChars = new Set();
+        for (const ch of Array.from(normTarget.hanzi)) {
+          if (/[\u4e00-\u9fff]/.test(ch)) allowedChars.add(ch);
+        }
+        for (let i = 0; i < studiedPool.length; i++) {
+          const h = String(studiedPool[i]?.hanzi || '');
+          for (const ch of Array.from(h)) {
+            if (/[\u4e00-\u9fff]/.test(ch)) allowedChars.add(ch);
+          }
+        }
+        const sentenceCjkChars = Array.from(candidateMandarin).filter((ch) =>
+          /[\u4e00-\u9fff]/.test(ch)
+        );
+        isReadable =
+          sentenceCjkChars.length > 0 && sentenceCjkChars.every((ch) => allowedChars.has(ch));
+      }
+
+      if (isReadable) {
+        mandarinPart = candidateMandarin;
+        englishPart = rawExample.includes('—')
+          ? rawExample.split('—').slice(1).join(' — ').trim()
+          : normTarget.exampleEnglish || normTarget.meaning;
+        pinyinPart = normTarget.examplePinyin || normTarget.pinyin;
+      }
+    }
+  }
+
+  // Never synthesize placeholder sentences ("这是..." / "我学习...") — return null if no real sentence exists
+  if (!mandarinPart || !mandarinPart.includes(normTarget.hanzi)) {
+    return null;
+  }
+
+  const blankSentence = mandarinPart.replace(normTarget.hanzi, '[ ___ ]');
 
   const distractors = selectPedagogicalDistractors(normTarget, 3, {
     discoveredWords: ctxObj.discoveredWords || [],
@@ -1629,6 +1677,45 @@ export function buildClozeExerciseData(
     targetWord: normTarget,
     options
   };
+}
+
+export const MIN_REAL_SENTENCES_FOR_CONTEXT_MODES = 4;
+
+/**
+ * Returns words from `wordsPool` for which `buildSentenceBuilderPuzzle` yields a real non-null puzzle.
+ * @param {any[]} [wordsPool]
+ * @param {any[] | null} [knownPool]
+ * @returns {any[]}
+ */
+export function filterWordsWithRealSentenceBuilder(wordsPool = [], knownPool = null) {
+  if (!Array.isArray(wordsPool) || wordsPool.length === 0) return [];
+  const referencePool = Array.isArray(knownPool) && knownPool.length > 0 ? knownPool : wordsPool;
+  return wordsPool.filter((w) => {
+    if (!w) return false;
+    try {
+      return buildSentenceBuilderPuzzle(w, referencePool) !== null;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Returns words from `wordsPool` for which `buildClozeExerciseData` yields a real non-null cloze item.
+ * @param {any[]} [wordsPool]
+ * @param {any} [distractorContext]
+ * @returns {any[]}
+ */
+export function filterWordsWithRealCloze(wordsPool = [], distractorContext = null) {
+  if (!Array.isArray(wordsPool) || wordsPool.length === 0) return [];
+  return wordsPool.filter((w) => {
+    if (!w) return false;
+    try {
+      return buildClozeExerciseData(w, wordsPool, 0, 0, distractorContext) !== null;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function formatToneName(t) {
@@ -2092,9 +2179,9 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
       j + 10
     );
     const isCloze = j % 2 === 0;
+    const cloze = isCloze ? buildClozeExerciseData(word, basePool, j + 5) : null;
 
-    if (isCloze) {
-      const cloze = buildClozeExerciseData(word, basePool, j + 5);
+    if (isCloze && cloze) {
       const options = cloze.options.map((opt) => ({
         id: `read_${qNum}_${opt.id}`,
         label: opt.hanzi,
@@ -3204,6 +3291,14 @@ export function buildDynamicModalityQueue(
       ? unlockedWordsPool
       : [...normalizedSafeWords, ...(Array.isArray(pastLessonWords) ? pastLessonWords : [])];
 
+  const isSentenceBuilderPoolReady =
+    filterWordsWithRealSentenceBuilder(effectiveUnlockedPool).length >=
+    MIN_REAL_SENTENCES_FOR_CONTEXT_MODES;
+  const isClozePoolReady =
+    filterWordsWithRealCloze(effectiveUnlockedPool, {
+      discoveredWords: effectiveUnlockedPool
+    }).length >= MIN_REAL_SENTENCES_FOR_CONTEXT_MODES;
+
   // Phase 4 Adventure Map Run 2 & Run 3 Generative Modality Integration (strictly gated on scoped generativeReadiness)
   const isPureWritingOnly = rawBaseModes.every((m) => m === 'writing');
   const hasWritingInNode = rawBaseModes.includes('writing');
@@ -3272,7 +3367,12 @@ export function buildDynamicModalityQueue(
     return true;
   });
 
-  if (lessonIndex >= 2 && gatedModes.length > 1 && !gatedModes.includes('cloze')) {
+  if (
+    lessonIndex >= 2 &&
+    isClozePoolReady &&
+    gatedModes.length > 1 &&
+    !gatedModes.includes('cloze')
+  ) {
     gatedModes.push('cloze');
   }
   const modes = gatedModes.length > 0 ? gatedModes : ['recognition'];
@@ -3436,21 +3536,35 @@ export function buildDynamicModalityQueue(
       }
     }
 
-    // Short-example guardrail: never schedule cloze/sentence_builder on a word with no real multi-word example
-    if (
-      (chosenModality === 'cloze' || chosenModality === 'sentence_builder') &&
-      !hasRealMultiWordExample(stepWord)
-    ) {
-      const fallbackQuizMode =
-        cleanNodeLevel >= 1 && activeCoreModes.includes('reverse_meaning_mc')
-          ? 'reverse_meaning_mc'
-          : 'meaning_mc';
-      chosenModality =
-        (i + modalityLevelOffset) % 2 === 0
-          ? fallbackQuizMode
-          : activeCoreModes.includes('listening')
-          ? 'listening'
-          : fallbackQuizMode;
+    // Real-sentence guardrail: require >=4 real pool sentences AND a real non-null sentence for stepWord
+    if (chosenModality === 'cloze' || chosenModality === 'sentence_builder') {
+      let hasRealContextForStep = false;
+      if (chosenModality === 'sentence_builder' && isSentenceBuilderPoolReady) {
+        try {
+          hasRealContextForStep =
+            buildSentenceBuilderPuzzle(stepWord, effectiveUnlockedPool) !== null;
+        } catch {
+          hasRealContextForStep = false;
+        }
+      } else if (chosenModality === 'cloze' && isClozePoolReady) {
+        try {
+          hasRealContextForStep =
+            buildClozeExerciseData(stepWord, effectiveUnlockedPool, i, cleanNodeLevel, {
+              discoveredWords: effectiveUnlockedPool
+            }) !== null;
+        } catch {
+          hasRealContextForStep = false;
+        }
+      }
+      if (!hasRealContextForStep) {
+        const fallbackQuizMode = cleanNodeLevel >= 1 ? 'reverse_meaning_mc' : 'meaning_mc';
+        chosenModality =
+          (i + modalityLevelOffset) % 2 === 0
+            ? fallbackQuizMode
+            : activeCoreModes.includes('listening')
+            ? 'listening'
+            : fallbackQuizMode;
+      }
     }
 
     coreQueue.push({
@@ -3608,16 +3722,33 @@ export function buildDynamicModalityQueue(
         }
       }
 
-      if (
-        (safeReviewModality === 'cloze' || safeReviewModality === 'sentence_builder') &&
-        !hasRealMultiWordExample(revStepWord)
-      ) {
-        safeReviewModality =
-          rIdx % 2 === 0
-            ? cleanNodeLevel >= 1
-              ? 'reverse_meaning_mc'
-              : 'meaning_mc'
-            : 'listening';
+      if (safeReviewModality === 'cloze' || safeReviewModality === 'sentence_builder') {
+        let hasRealContextForReview = false;
+        if (safeReviewModality === 'sentence_builder' && isSentenceBuilderPoolReady) {
+          try {
+            hasRealContextForReview =
+              buildSentenceBuilderPuzzle(revStepWord, effectiveUnlockedPool) !== null;
+          } catch {
+            hasRealContextForReview = false;
+          }
+        } else if (safeReviewModality === 'cloze' && isClozePoolReady) {
+          try {
+            hasRealContextForReview =
+              buildClozeExerciseData(revStepWord, effectiveUnlockedPool, rIdx, cleanNodeLevel, {
+                discoveredWords: effectiveUnlockedPool
+              }) !== null;
+          } catch {
+            hasRealContextForReview = false;
+          }
+        }
+        if (!hasRealContextForReview) {
+          safeReviewModality =
+            rIdx % 2 === 0
+              ? cleanNodeLevel >= 1
+                ? 'reverse_meaning_mc'
+                : 'meaning_mc'
+              : 'listening';
+        }
       }
 
       const reviewItem = {
@@ -3756,29 +3887,37 @@ export function buildBossQuestionsForWords(
         cleanNodeLevel,
         bossDistractorContext
       );
-      const clozeOpts = clozeData.options.map((opt, oIdx) => ({
-        id: `${word.id}_clz_${oIdx}_${idx}`,
-        text: opt.hanzi,
-        isCorrect: Boolean(opt.isCorrect)
-      }));
+      if (clozeData) {
+        const clozeOpts = clozeData.options.map((opt, oIdx) => ({
+          id: `${word.id}_clz_${oIdx}_${idx}`,
+          text: opt.hanzi,
+          isCorrect: Boolean(opt.isCorrect)
+        }));
 
-      return {
-        id: `boss_q_cloze_${word.id}_${idx}`,
-        wordId: word.id,
-        questionType: 'cloze',
-        optionsHavePinyin: true,
-        optionsAreHanzi: true,
-        isPastLessonReview: isPastReview,
-        reviewBadge: isPastReview ? 'Past Lesson Review' : null,
-        prompt: 'Choose the Mandarin word that best completes the sentence blank [ ___ ]:',
-        focusHanzi: word.hanzi,
-        displayFocusText: clozeData.blankSentence,
-        focusPinyin: `"${clozeData.englishSentence}"`,
-        clozePinyin: clozeData.pinyinSentence,
-        speechText: clozeData.mandarinSentence || word.exampleHanzi || word.hanzi,
-        explanation: `${clozeData.mandarinSentence} (${clozeData.pinyinSentence}) — "${clozeData.englishSentence}"`,
-        options: clozeOpts
-      };
+        return {
+          id: `boss_q_cloze_${word.id}_${idx}`,
+          wordId: word.id,
+          questionType: 'cloze',
+          optionsHavePinyin: true,
+          optionsAreHanzi: true,
+          isPastLessonReview: isPastReview,
+          reviewBadge: isPastReview ? 'Past Lesson Review' : null,
+          prompt: 'Choose the Mandarin word that best completes the sentence blank [ ___ ]:',
+          focusHanzi: word.hanzi,
+          displayFocusText: clozeData.blankSentence,
+          focusPinyin: `"${clozeData.englishSentence}"`,
+          clozePinyin: clozeData.pinyinSentence,
+          speechText: clozeData.mandarinSentence || word.exampleHanzi || word.hanzi,
+          explanation: `${clozeData.mandarinSentence} (${clozeData.pinyinSentence}) — "${clozeData.englishSentence}"`,
+          options: clozeOpts
+        };
+      }
+      return createQuestionForWord(
+        word,
+        idx,
+        isPastReview,
+        cleanNodeLevel >= 1 ? 'reverse_meaning' : 'meaning'
+      );
     }
 
     if (questionType === 'meaning') {
