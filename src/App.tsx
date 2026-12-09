@@ -67,6 +67,8 @@ import {
   sortCourseLessonsNumerically,
   sortCoursesCanonically,
   isWordDiscovered,
+  getCompletedMapWordHanziSet,
+  isWordEligibleForReview,
   rankWeakestDiscoveredWords
 } from './utils/mandarinHelpers.js';
 import {
@@ -686,14 +688,31 @@ export default function App() {
     return raw.map((w: any, idx: number) => normalizeWordEntry(w, idx));
   }, [activeLesson]);
 
+  const completedMapHanziSet = useMemo(
+    () => getCompletedMapWordHanziSet(courses, progress),
+    [courses, progress.lessonProgress, progress.completedStages]
+  );
+
+  const customDeckHanziSet = useMemo(() => {
+    const set = new Set<string>();
+    (customDecks || []).forEach((d: any) => {
+      (d?.words || []).forEach((w: any) => {
+        const h = String(w?.hanzi || w?.simplified || '').trim();
+        if (h) set.add(h);
+      });
+    });
+    return set;
+  }, [customDecks]);
+
   // Single source of truth for EVERY practice mode, review queue, generative lab, exam, and shadowing deck:
-  // ONLY words actually studied/discovered by the learner (preserving lower-HSK priority order).
+  // ONLY words actually studied/discovered by the learner in completed Map groups, knownWords, or practiced custom decks.
   const discoveredWords = useMemo(() => {
     const discoverySlice = {
       mastery: progress.mastery,
       srsData: progress.srsData,
       skillTelemetry: progress.skillTelemetry,
-      knownWords: progress.knownWords
+      knownWords: progress.knownWords,
+      lessonProgress: progress.lessonProgress
     };
     const map = new globalThis.Map<string, any>();
     const canonicalCourses = sortCoursesCanonically(courses);
@@ -701,7 +720,11 @@ export default function App() {
       (c.lessons || []).forEach((l: any) => {
         (l.words || []).forEach((w: any, idx: number) => {
           const norm = normalizeWordEntry(w, idx);
-          if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, discoverySlice)) {
+          if (
+            norm.hanzi &&
+            !map.has(norm.hanzi) &&
+            isWordEligibleForReview(norm, discoverySlice, completedMapHanziSet, customDeckHanziSet)
+          ) {
             map.set(norm.hanzi, norm);
           }
         });
@@ -710,7 +733,11 @@ export default function App() {
     customDecks.forEach((d: any) => {
       (d.words || []).forEach((w: any, idx: number) => {
         const norm = normalizeWordEntry(w, idx);
-        if (norm.hanzi && !map.has(norm.hanzi) && isWordDiscovered(norm, discoverySlice)) {
+        if (
+          norm.hanzi &&
+          !map.has(norm.hanzi) &&
+          isWordEligibleForReview(norm, discoverySlice, completedMapHanziSet, customDeckHanziSet)
+        ) {
           map.set(norm.hanzi, norm);
         }
       });
@@ -722,7 +749,10 @@ export default function App() {
     progress.mastery,
     progress.srsData,
     progress.skillTelemetry,
-    progress.knownWords
+    progress.knownWords,
+    progress.lessonProgress,
+    completedMapHanziSet,
+    customDeckHanziSet
   ]);
 
   const discoveredWordsCount = discoveredWords.length;
@@ -3187,7 +3217,7 @@ export default function App() {
               }}
               onLaunchActivity={(activityType: string) => {
                 const studiedInActive = activeWords.filter((w: any) =>
-                  isWordDiscovered(w, progress)
+                  isWordEligibleForReview(w, progress, completedMapHanziSet, customDeckHanziSet)
                 );
                 const drillWords =
                   studiedInActive.length > 0
@@ -3402,6 +3432,7 @@ export default function App() {
               showTraditional={Boolean(progress.showTraditional)}
               onToggleShowTraditional={handleToggleShowTraditional}
               speakMandarin={speakMandarin}
+              discoveredWords={discoveredWords}
               discoveredWordsCount={discoveredWordsCount}
               onExportAllData={handleExportAllData}
               onImportBackupData={handleImportBackupData}

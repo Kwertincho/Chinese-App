@@ -1189,6 +1189,24 @@ export function WritingStageModal({
                 ) : (
                   <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
                 )}
+                {writingConfig.badgeLabel && (
+                  <span
+                    className={`font-clarity text-[10px] font-extrabold whitespace-nowrap px-2 py-0.5 rounded-[2px] border inline-flex items-center gap-1 ${
+                      writingConfig.isBlindRecall
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60'
+                        : 'bg-sky-500/20 text-sky-300 border-sky-400/60'
+                    }`}
+                  >
+                    <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                    <span>
+                      {isFirstTimeWriting
+                        ? 'First-Time'
+                        : writingConfig.isBlindRecall
+                        ? 'Blind Recall'
+                        : '2-Stage'}
+                    </span>
+                  </span>
+                )}
               </div>
             </div>
 
@@ -1202,20 +1220,10 @@ export function WritingStageModal({
             />
           </div>
 
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-700/50">
-            <p className="text-[11px] text-slate-400 break-words flex-1 min-w-0">
-              {isFirstTimeWriting
-                ? 'First-Time Writing: Complete all 3 guided calligraphy stages to learn stroke order'
-                : masteryLevel >= 7 || isMasteryTrial
-                ? isMasteryTrial && masteryLevel < 7
-                  ? 'Trial 3/3 Blind Memory: Write directly in Stage 3 (No Outline or Pinyin)'
-                  : 'Lv.7+ Blind Recall: Write directly from memory (Stage 3)'
-                : masteryLevel >= 4 || isRun2OrHigher
-                ? isRun2OrHigher && masteryLevel < 4
-                  ? 'Run 2/3 Adaptive: Starts at Stage 2 Ghost Trace → Stage 3 Memory'
-                  : 'Lv.4–6 Adaptive: Starts at Stage 2 Trace → Stage 3 Memory'
-                : 'Complete all 3 stages per character to earn word mastery XP'}
-            </p>
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-700/50">
+            <span className="font-clarity text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Char {charIndex + 1}/{currentWord.chars.length}
+            </span>
 
             <div className="flex items-center gap-1.5 shrink-0">
               {currentWord.chars.map((ch, idx) => {
@@ -1252,25 +1260,9 @@ export function WritingStageModal({
           </div>
         </div>
 
-        <div className="my-auto py-2.5 flex flex-col items-center">
-          {/* Adaptive Mastery Badge Above Grid (Lv.7+ Blind Recall / Lv.4-6 Skip Guided) */}
-          {writingConfig.badgeLabel && (
-            <div className="w-full max-w-[244px] mb-2 flex items-center justify-center">
-              <span
-                className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border flex items-center gap-1.5 shadow-sm ${
-                  writingConfig.isBlindRecall
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60'
-                    : 'bg-sky-500/20 text-sky-300 border-sky-400/60'
-                }`}
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>{writingConfig.badgeLabel}</span>
-              </span>
-            </div>
-          )}
-
+        <div className="my-auto py-2 flex flex-col items-center">
           {/* 3-Step Progressive Mastery Indicator Pill: 1. Guided -> 2. Trace -> 3. Memory */}
-          <div className="w-full max-w-[244px] mb-2.5">
+          <div className="w-full max-w-[340px] mb-2">
             <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-950 border border-slate-800">
               {WRITING_MASTERY_STAGES.map((st) => {
                   const isSkippedStage = st.stage < writingConfig.minStage;
@@ -1290,7 +1282,7 @@ export function WritingStageModal({
                           setCharStage(st.stage);
                         }
                       }}
-                      className={`py-1.5 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 transition-all border ${
+                      className={`font-clarity py-1.5 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-all border ${
                         isCurrentStage
                           ? 'bg-gradient-to-r from-amber-500 to-rose-500 text-slate-950 border-amber-300 shadow'
                           : isCompletedStage
@@ -1306,16 +1298,16 @@ export function WritingStageModal({
             </div>
           </div>
 
-          {/* Action Controls Row: Replay Animation & Reset Stage */}
-          <div className="w-full max-w-[244px] flex items-center justify-between mb-2">
+          {/* Action Controls Row: Replay & Reset */}
+          <div className="w-full max-w-[340px] flex items-center justify-between gap-2 mb-2">
             <button
               type="button"
               onClick={handleReplayAnimation}
               disabled={scriptStatus !== 'ready' || charLoadError}
-              className="game-btn-3d px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              className="font-clarity game-btn-3d flex-1 py-1.5 px-3 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-40"
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Replay Animation</span>
+              <Eye className="w-3.5 h-3.5 shrink-0" />
+              <span>Replay</span>
             </button>
 
             <button
@@ -1325,16 +1317,16 @@ export function WritingStageModal({
                 startInteractiveQuiz(writerInstanceRef.current, charStage);
               }}
               disabled={scriptStatus !== 'ready' || charLoadError}
-              className="game-btn-3d px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              className="font-clarity game-btn-3d flex-1 py-1.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs font-extrabold flex items-center justify-center gap-1.5 whitespace-nowrap transition-all disabled:opacity-40"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Stage {charStage}</span>
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span>Reset</span>
             </button>
           </div>
 
           {/* Stroke Count & Radical Info Strip (via HanziWriter.loadCharacterData) */}
-          <div className="w-full max-w-[244px] mb-2 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-            <div className="flex items-center gap-1.5 font-extrabold text-slate-200">
+          <div className="w-full max-w-[340px] mb-2 px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+            <div className="font-clarity flex items-center gap-1.5 font-extrabold text-slate-200 whitespace-nowrap shrink-0">
               <PenTool className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>
                 "<span className="font-hanzi">{hideHanziScaffolding ? '?' : currentChar}</span>" •{' '}
@@ -1342,17 +1334,21 @@ export function WritingStageModal({
                 strokes
               </span>
             </div>
-            <div className="flex items-center gap-1.5 truncate">
+            <div className="flex items-center gap-1.5 min-w-0 truncate">
               <span
                 className="w-2.5 h-2.5 rounded-full shrink-0 border border-red-300/60"
                 style={{ backgroundColor: '#dc2626' }}
               />
-              <span className="text-[10px] font-bold text-red-300 truncate font-hanzi">
-                {knownCharMeta?.radical
-                  ? `Radical: ${knownCharMeta.radical}`
-                  : charStrokeMeta.radStrokes?.length > 0
-                  ? `Radical (${charStrokeMeta.radStrokes.length} strokes)`
-                  : 'Radical in Red (#dc2626)'}
+              <span className="font-clarity text-[10px] font-bold text-red-300 truncate">
+                {knownCharMeta?.radical ? (
+                  <>
+                    Radical: <span className="font-hanzi">{knownCharMeta.radical}</span>
+                  </>
+                ) : charStrokeMeta.radStrokes?.length > 0 ? (
+                  `Radical (${charStrokeMeta.radStrokes.length} strokes)`
+                ) : (
+                  'Radical in Red'
+                )}
               </span>
             </div>
           </div>
@@ -1471,7 +1467,7 @@ export function WritingStageModal({
             />
           </div>
 
-          <div className="w-full max-w-[244px] mt-2.5 rounded-2xl bg-slate-800/80 border border-slate-700/80 p-3 space-y-1.5">
+          <div className="w-full max-w-[340px] mt-2 rounded-2xl bg-slate-800/80 border border-slate-700/80 p-3 space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-bold text-slate-200 truncate">
                 {stageMeta.title}

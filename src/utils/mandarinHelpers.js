@@ -5006,6 +5006,138 @@ export function isWordDiscovered(word, progress) {
 }
 
 /**
+ * Collects the Set of trimmed Hanzi belonging to Map stages with completion level >= 1
+ * across all courses/lessons (including legacy `completedStages` for default Unit 1).
+ * Skips untouched lessons without building proportional nodes for performance.
+ */
+export function getCompletedMapWordHanziSet(courses = [], progress = {}) {
+  const completedSet = new Set();
+  if (!Array.isArray(courses) || courses.length === 0) return completedSet;
+
+  const lessonProgressMap =
+    progress && progress.lessonProgress && typeof progress.lessonProgress === 'object'
+      ? progress.lessonProgress
+      : {};
+  const legacyCompleted = Array.isArray(progress?.completedStages) ? progress.completedStages : [];
+
+  for (let cIdx = 0; cIdx < courses.length; cIdx++) {
+    const course = courses[cIdx];
+    if (!course || !Array.isArray(course.lessons)) continue;
+
+    for (let lIdx = 0; lIdx < course.lessons.length; lIdx++) {
+      const lesson = course.lessons[lIdx];
+      if (!lesson) continue;
+
+      const lessonKey = `${course.id}__${lesson.id}`;
+      const rawLp = lessonProgressMap[lessonKey];
+      const isDefaultUnit1 =
+        course.id === 'course_default_unit1' && lesson.id === 'lesson_unit_1';
+      const hasLegacyForLesson = isDefaultUnit1 && legacyCompleted.length > 0;
+
+      if (!rawLp && !hasLegacyForLesson) continue;
+
+      const effectiveLp = rawLp
+        ? hasLegacyForLesson
+          ? {
+              ...rawLp,
+              completedStages: Array.from(
+                new Set([
+                  ...(Array.isArray(rawLp.completedStages) ? rawLp.completedStages : []),
+                  ...legacyCompleted
+                ])
+              )
+            }
+          : rawLp
+        : { completedStages: legacyCompleted, nodeLevels: {} };
+
+      const hasCompletedNodeLevel =
+        effectiveLp.nodeLevels &&
+        typeof effectiveLp.nodeLevels === 'object' &&
+        Object.values(effectiveLp.nodeLevels).some((lv) => Number(lv || 0) >= 1);
+      const hasCompletedStageId =
+        Array.isArray(effectiveLp.completedStages) && effectiveLp.completedStages.length > 0;
+
+      if (!hasCompletedNodeLevel && !hasCompletedStageId) continue;
+
+      const lessonWords = Array.isArray(lesson.words) ? lesson.words : [];
+      if (lessonWords.length === 0) continue;
+
+      const stages = buildProportionalUnitNodes(lessonWords);
+      for (let sIdx = 0; sIdx < stages.length; sIdx++) {
+        const stage = stages[sIdx];
+        if (!stage) continue;
+        if (getNodeCompletionLevel(effectiveLp, stage.id) >= 1) {
+          const stageWords = Array.isArray(stage.words) ? stage.words : [];
+          for (let wIdx = 0; wIdx < stageWords.length; wIdx++) {
+            const h = String(stageWords[wIdx]?.hanzi || stageWords[wIdx]?.simplified || '').trim();
+            if (h) completedSet.add(h);
+          }
+        }
+      }
+    }
+  }
+
+  return completedSet;
+}
+
+/**
+ * Determines whether a word is eligible to enter Review & Practice pools.
+ * Requires actual study discovery (`isWordDiscovered`) AND membership in either:
+ * - explicitly marked `knownWords`,
+ * - a practiced custom deck (`customDeckHanziSet`),
+ * - a completed Map stage group (`completedMapHanziSet`), or
+ * - legacy `mastery >= 1` when no `lessonProgress` entries exist yet.
+ *
+ * @param {any} word
+ * @param {Record<string, any>} [progress]
+ * @param {Set<string> | null} [completedMapHanziSet]
+ * @param {Set<string> | null} [customDeckHanziSet]
+ * @returns {boolean}
+ */
+export function isWordEligibleForReview(
+  word,
+  progress = {},
+  completedMapHanziSet = null,
+  customDeckHanziSet = null
+) {
+  if (!isWordDiscovered(word, progress)) return false;
+
+  const hanzi =
+    typeof word === 'string'
+      ? word.trim()
+      : String(word?.hanzi || word?.simplified || '').trim();
+  if (!hanzi) return false;
+
+  if (
+    progress?.knownWords &&
+    typeof progress.knownWords === 'object' &&
+    Boolean(progress.knownWords[hanzi])
+  ) {
+    return true;
+  }
+
+  if (customDeckHanziSet instanceof Set && customDeckHanziSet.has(hanzi)) {
+    return true;
+  }
+
+  if (completedMapHanziSet instanceof Set && completedMapHanziSet.size > 0) {
+    return completedMapHanziSet.has(hanzi);
+  }
+
+  const hasAnyLessonProgress =
+    progress?.lessonProgress &&
+    typeof progress.lessonProgress === 'object' &&
+    Object.keys(progress.lessonProgress).length > 0;
+  const wordObj = typeof word === 'string' ? { hanzi } : word;
+
+  if (!hasAnyLessonProgress && getWordMasteryLevel(progress?.mastery, wordObj) >= 1) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Filters `candidateWords` strictly through `isWordDiscovered(w, progress)` and ranks
  * them from weakest to strongest using mastery, mistake count/rate, SRS easeFactor,
  * leech status, and word priorityWeight. Never pads with unstudied words.

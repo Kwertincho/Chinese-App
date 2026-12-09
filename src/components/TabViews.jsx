@@ -1259,25 +1259,17 @@ export function SmartReviewArenaView({
 
     const activeTelemetryMap = progress.wordSkillTelemetry || progress.skillTelemetry || {};
 
-    // Deduplicate candidate pool across unlocked, active-course scanned, and tracked words,
-    // then strictly retain ONLY words with actual study history (`isWordDiscovered`).
+    // Strictly derive Review Arena candidates from `effectiveUnlockedPool` (already gated by completed Map groups, knownWords, and practiced custom decks).
     const uniqueCandidateMap = new window.Map();
-    const registerRawCandidate = (rawWord, idx) => {
+    effectiveUnlockedPool.forEach((rawWord, idx) => {
       if (!rawWord) return;
       const norm = normalizeWordEntry(rawWord, idx);
       if (norm.hanzi && !uniqueCandidateMap.has(norm.hanzi)) {
         uniqueCandidateMap.set(norm.hanzi, norm);
       }
-    };
-    effectiveUnlockedPool.forEach(registerRawCandidate);
-    scannedPool.forEach(registerRawCandidate);
-    if (Array.isArray(allUniqueWordsArray)) {
-      allUniqueWordsArray.forEach(registerRawCandidate);
-    }
+    });
 
-    const discoveredRawWords = Array.from(uniqueCandidateMap.values()).filter((w) =>
-      isWordDiscovered(w, progress)
-    );
+    const discoveredRawWords = Array.from(uniqueCandidateMap.values());
 
     const enrichedWords = discoveredRawWords.map((rawWord) => {
       const word = enrichWordEntry(
@@ -1425,8 +1417,6 @@ export function SmartReviewArenaView({
     };
   }, [
     effectiveUnlockedPool,
-    scannedPool,
-    allUniqueWordsArray,
     progress,
     activeSrsMap,
     isSrsActive,
@@ -6246,6 +6236,7 @@ export function ProfileView({
   showTraditional = false,
   onToggleShowTraditional,
   speakMandarin,
+  discoveredWords,
   discoveredWordsCount,
   onExportAllData,
   onImportBackupData,
@@ -6320,17 +6311,18 @@ export function ProfileView({
   }, [allUniqueWordsMap]);
 
   const discoveredWeakestRanked = useMemo(() => {
-    const discovered = trackedWordsArray
-      .filter((word) => isWordDiscovered(word, progress))
-      .map((word) =>
-        enrichWordEntry(
-          word,
-          progress.wordLinguisticOverrides,
-          progress.wordPriorityOverrides
-        )
-      );
+    const sourceList = Array.isArray(discoveredWords)
+      ? discoveredWords
+      : trackedWordsArray.filter((word) => isWordDiscovered(word, progress));
+    const discovered = sourceList.map((word) =>
+      enrichWordEntry(
+        word,
+        progress.wordLinguisticOverrides,
+        progress.wordPriorityOverrides
+      )
+    );
     return rankWeakestDiscoveredWords(discovered, progress);
-  }, [trackedWordsArray, progress]);
+  }, [discoveredWords, trackedWordsArray, progress]);
 
   const weakWordsList = useMemo(() => {
     return discoveredWeakestRanked.filter(

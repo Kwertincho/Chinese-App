@@ -3589,6 +3589,24 @@ export function AdaptiveMixedSessionModal({
                   ) : (
                     <span className="font-pinyin text-rose-400">{currentWord.pinyin}</span>
                   )}
+                  {writingConfig.badgeLabel && (
+                    <span
+                      className={`font-clarity text-[10px] font-extrabold whitespace-nowrap px-2 py-0.5 rounded-[2px] border inline-flex items-center gap-1 ${
+                        writingConfig.isBlindRecall
+                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60'
+                          : 'bg-sky-500/20 text-sky-300 border-sky-400/60'
+                      }`}
+                    >
+                      <Sparkles className="w-2.5 h-2.5 shrink-0" />
+                      <span>
+                        {isFirstTimeWriting
+                          ? 'First-Time'
+                          : writingConfig.isBlindRecall
+                          ? 'Blind Recall'
+                          : '2-Stage'}
+                      </span>
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -3638,24 +3656,8 @@ export function AdaptiveMixedSessionModal({
               </div>
             </div>
 
-            {/* Adaptive Mastery Badge Above Grid (Lv.7+ Blind Recall / Lv.4-6 Skip Guided) */}
-            {writingConfig.badgeLabel && (
-              <div className="w-full max-w-[244px] flex items-center justify-center">
-                <span
-                  className={`px-3 py-1 rounded-full text-[10px] font-black uppercase tracking-wider border flex items-center gap-1.5 shadow-sm ${
-                    writingConfig.isBlindRecall
-                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/60'
-                      : 'bg-sky-500/20 text-sky-300 border-sky-400/60'
-                  }`}
-                >
-                  <Sparkles className="w-3 h-3" />
-                  <span>{writingConfig.badgeLabel}</span>
-                </span>
-              </div>
-            )}
-
             {/* 3-Step Progressive Mastery Indicator Pill */}
-            <div className="w-full max-w-[244px]">
+            <div className="w-full max-w-[340px]">
               <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-slate-950 border border-slate-800">
                 {WRITING_MASTERY_STAGES.map((st) => {
                   const isSkippedStage = st.stage < writingConfig.minStage;
@@ -3675,7 +3677,7 @@ export function AdaptiveMixedSessionModal({
                           setCharStage(st.stage);
                         }
                       }}
-                      className={`py-1.5 px-1.5 rounded-xl text-[10px] font-black flex items-center justify-center gap-1 transition-all border ${
+                      className={`font-clarity py-1.5 px-2 rounded-xl text-[11px] font-black flex items-center justify-center gap-1 whitespace-nowrap transition-all border ${
                         isCurrentStage
                           ? 'bg-gradient-to-r from-amber-500 to-rose-500 text-slate-950 border-amber-300 shadow'
                           : isCompletedStage
@@ -3691,15 +3693,15 @@ export function AdaptiveMixedSessionModal({
               </div>
             </div>
 
-            <div className="w-full max-w-[244px] flex items-center justify-between">
+            <div className="w-full max-w-[340px] flex items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={handleWatchWriterAnimation}
                 disabled={scriptStatus !== 'ready'}
-                className="game-btn-3d px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-300 text-xs font-bold flex items-center gap-1"
+                className="font-clarity game-btn-3d px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/40 text-amber-300 text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap"
               >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Replay Animation</span>
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>Replay</span>
               </button>
               <MandarinAudioControls
                 text={currentWord.hanzi}
@@ -3712,22 +3714,27 @@ export function AdaptiveMixedSessionModal({
             </div>
 
             {/* Stroke Count & Radical Info Strip */}
-            <div className="w-full max-w-[244px] px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-extrabold text-slate-200">
+            <div className="w-full max-w-[340px] px-3 py-1.5 rounded-xl bg-slate-950/90 border border-slate-800 flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-clarity font-extrabold text-slate-200 whitespace-nowrap shrink-0">
                 "<span className="font-hanzi">{hideWritingHanzi ? '?' : currentChar}</span>" •{' '}
                 {mixedCharStrokeMeta.strokeCount || strokeStats.totalStrokes || '?'}{' '}
                 strokes
               </span>
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-red-300 truncate">
+              <span className="font-clarity inline-flex items-center gap-1 text-[10px] font-bold text-red-300 min-w-0 truncate">
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
                   style={{ backgroundColor: '#dc2626' }}
                 />
-                <span>
-                  {KNOWN_CHARACTER_INFO[currentChar]?.radical ||
-                    (mixedCharStrokeMeta.radStrokes?.length > 0
-                      ? `Radical (${mixedCharStrokeMeta.radStrokes.length} str)`
-                      : 'Radical #dc2626')}
+                <span className="truncate">
+                  {KNOWN_CHARACTER_INFO[currentChar]?.radical ? (
+                    <>
+                      Radical: <span className="font-hanzi">{KNOWN_CHARACTER_INFO[currentChar].radical}</span>
+                    </>
+                  ) : mixedCharStrokeMeta.radStrokes?.length > 0 ? (
+                    `Radical (${mixedCharStrokeMeta.radStrokes.length} strokes)`
+                  ) : (
+                    'Radical in Red'
+                  )}
                 </span>
               </span>
             </div>
@@ -3805,7 +3812,7 @@ export function AdaptiveMixedSessionModal({
               />
             </div>
 
-            <div className="w-full max-w-[244px] rounded-xl bg-slate-800/80 border border-slate-700/70 px-3 py-2 text-center">
+            <div className="w-full max-w-[340px] rounded-xl bg-slate-800/80 border border-slate-700/70 px-3 py-2 text-center">
               <p className="text-[11px] font-bold text-slate-200">
                 {writerModeStatus === 'stage_transition'
                   ? `✓ ${currentWritingStageMeta.shortLabel} complete! Starting Stage ${charStage + 1}...`

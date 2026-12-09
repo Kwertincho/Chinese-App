@@ -7,6 +7,8 @@ import {
   buildSentenceBuilderPuzzle,
   migrateProgressState,
   isWordDiscovered,
+  getCompletedMapWordHanziSet,
+  isWordEligibleForReview,
   getSrsTrackForModality,
   writeWordSrsEntry,
   computeDualSrsBreakdown,
@@ -579,3 +581,127 @@ describe('buildDynamicModalityQueue session cap & getWordSkillTelemetry complete
     expect(emptyTelemetry.dictation).toEqual({ mistakes: 0, completions: 0 });
   });
 });
+
+describe('getCompletedMapWordHanziSet & isWordEligibleForReview', () => {
+  const lesson2Words = [
+    // Group 1 (Stage 1..5)
+    { id: 'l2_1', hanzi: '请问', pinyin: 'qǐngwèn', meaning: 'excuse me; may I ask' },
+    { id: 'l2_2', hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+    { id: 'l2_3', hanzi: '叫', pinyin: 'jiào', meaning: 'to be called' },
+    // Group 2 (locked)
+    { id: 'l2_4', hanzi: '很', pinyin: 'hěn', meaning: 'very' },
+    { id: 'l2_5', hanzi: '没事', pinyin: 'méishì', meaning: 'it is nothing' },
+    { id: 'l2_6', hanzi: '高兴', pinyin: 'gāoxìng', meaning: 'happy; glad' },
+    // Group 3 (locked)
+    { id: 'l2_7', hanzi: '不', pinyin: 'bù', meaning: 'not; no' },
+    { id: 'l2_8', hanzi: '客气', pinyin: 'kèqi', meaning: 'polite' },
+    { id: 'l2_9', hanzi: '对不起', pinyin: 'duìbuqǐ', meaning: 'sorry' },
+    // Group 4 (locked)
+    { id: 'l2_10', hanzi: '谢谢', pinyin: 'xièxie', meaning: 'thank you' },
+    { id: 'l2_11', hanzi: '再见', pinyin: 'zàijiàn', meaning: 'goodbye' },
+    { id: 'l2_12', hanzi: '名字', pinyin: 'míngzi', meaning: 'name' },
+    // Group 5 (locked)
+    { id: 'l2_13', hanzi: '认识', pinyin: 'rènshi', meaning: 'to know; recognize' },
+    { id: 'l2_14', hanzi: '什么', pinyin: 'shénme', meaning: 'what' },
+    { id: 'l2_15', hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' }
+  ];
+
+  const courses = [
+    {
+      id: 'course_hsk1',
+      title: 'HSK 1',
+      lessons: [{ id: 'lesson_2', title: 'Lesson 2', words: lesson2Words }]
+    }
+  ];
+
+  it('collects only completed Map stage group words and excludes unreached groups even with stale SRS or telemetry', () => {
+    const progress = {
+      lessonProgress: {
+        course_hsk1__lesson_2: {
+          unlockedStage: 2,
+          completedStages: [],
+          nodeLevels: { '1': 1 }
+        }
+      },
+      mastery: {
+        请问: 2,
+        你: 1,
+        叫: 0, // dropped to 0 but has recorded mistakes below
+        很: 1, // stale mastery on locked Group 2 word
+        不: 2
+      },
+      skillTelemetry: {
+        叫: { meaning_mc: { mistakes: 2, completions: 0 } },
+        没事: { recognition: { mistakes: 1, completions: 1 } } // stale telemetry on locked Group 2 word
+      },
+      srsData: {
+        高兴: { lastReviewedAt: Date.now() - 3600_000, intervalDays: 1, easeFactor: 2.5 }, // stale SRS on locked Group 2 word
+        不: { lastReviewedAt: Date.now() - 3600_000, intervalDays: 2, easeFactor: 2.3 }
+      },
+      knownWords: {}
+    };
+
+    const completedSet = getCompletedMapWordHanziSet(courses, progress);
+    expect(Array.from(completedSet).sort()).toEqual(['你', '叫', '请问'].sort());
+
+    // Group 1 words are eligible (including '叫' at mastery 0 with recorded mistakes)
+    expect(isWordEligibleForReview(lesson2Words[0], progress, completedSet)).toBe(true);
+    expect(isWordEligibleForReview(lesson2Words[1], progress, completedSet)).toBe(true);
+    expect(isWordEligibleForReview(lesson2Words[2], progress, completedSet)).toBe(true);
+
+    // Unreached Groups 2–5 words are strictly excluded despite stale mastery/SRS/telemetry
+    expect(isWordEligibleForReview(lesson2Words[3], progress, completedSet)).toBe(false); // 很
+    expect(isWordEligibleForReview(lesson2Words[4], progress, completedSet)).toBe(false); // 没事
+    expect(isWordEligibleForReview(lesson2Words[5], progress, completedSet)).toBe(false); // 高兴
+    expect(isWordEligibleForReview(lesson2Words[6], progress, completedSet)).toBe(false); // 不
+  });
+
+  it('keeps explicitly marked knownWords and practiced custom deck words eligible while excluding unpracticed custom deck words', () => {
+    const progress = {
+      lessonProgress: {
+        course_hsk1__lesson_2: {
+          unlockedStage: 2,
+          completedStages: [],
+          nodeLevels: { '1': 1 }
+        }
+      },
+      mastery: {
+        请问: 1,
+        咖啡: 1
+      },
+      knownWords: {
+        高兴: true
+      }
+    };
+
+    const completedSet = getCompletedMapWordHanziSet(courses, progress);
+    const customDeckSet = new Set(['咖啡', '抹茶']);
+
+    // Explicitly marked knownWord remains eligible even though Group 2 is locked
+    expect(isWordEligibleForReview(lesson2Words[5], progress, completedSet, customDeckSet)).toBe(
+      true
+    );
+
+    // Practiced custom deck word (mastery >= 1) is eligible
+    expect(
+      isWordEligibleForReview({ id: 'cd_1', hanzi: '咖啡' }, progress, completedSet, customDeckSet)
+    ).toBe(true);
+
+    // Unpracticed custom deck word (no study history) is NOT eligible
+    expect(
+      isWordEligibleForReview({ id: 'cd_2', hanzi: '抹茶' }, progress, completedSet, customDeckSet)
+    ).toBe(false);
+  });
+
+  it('preserves legacy mastery fallback when no lessonProgress exists yet', () => {
+    const legacyProgress = {
+      lessonProgress: {},
+      mastery: { 请问: 2 }
+    };
+    const emptyCompleted = getCompletedMapWordHanziSet(courses, legacyProgress);
+    expect(emptyCompleted.size).toBe(0);
+    expect(isWordEligibleForReview(lesson2Words[0], legacyProgress, emptyCompleted)).toBe(true);
+    expect(isWordEligibleForReview(lesson2Words[3], legacyProgress, emptyCompleted)).toBe(false);
+  });
+});
+
