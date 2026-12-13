@@ -301,7 +301,7 @@ export const MODALITY_META = {
     badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/40'
   },
   listening: {
-    label: 'Listening Dictation',
+    label: 'Ear & Listening',
     shortLabel: 'Listening',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
   },

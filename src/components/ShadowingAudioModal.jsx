@@ -7,6 +7,7 @@ import {
   SkipForward,
   Headphones,
   Repeat,
+  Shuffle,
   MessageSquare,
   Volume2,
   Sun,
@@ -24,7 +25,8 @@ import {
   useSessionTimer,
   isWordSrsDue,
   isWordDiscovered,
-  getWordMasteryLevel
+  getWordMasteryLevel,
+  fisherYatesShuffle
 } from '../utils/mandarinHelpers.js';
 import { VoiceCompareBar } from './SharedHudAndAudio.jsx';
 
@@ -143,6 +145,8 @@ export function ShadowingAudioModal({
   const [recallPauseMs, setRecallPauseMs] = useState(2500);
   const [includeExample, setIncludeExample] = useState(true);
   const [loopPlaylist, setLoopPlaylist] = useState(true);
+  const [shufflePlaylist, setShufflePlaylist] = useState(false);
+  const [shuffleSeed, setShuffleSeed] = useState(0);
   const [blindRecall, setBlindRecall] = useState(true);
   const [openedAtMs, setOpenedAtMs] = useState(() => Date.now());
 
@@ -283,7 +287,13 @@ export function ShadowingAudioModal({
     };
   }, [enrichedByHanzi, safeLessonWords, safeSrsSchedule, progress, openedAtMs]);
 
-  const playlist = deckLists[deckFilter] || [];
+  const basePlaylist = deckLists[deckFilter] || [];
+  const playlist = useMemo(() => {
+    if (!shufflePlaylist) return basePlaylist;
+    // Reference shuffleSeed so toggling Shuffle ON produces a fresh Fisher-Yates order
+    void shuffleSeed;
+    return fisherYatesShuffle(basePlaylist);
+  }, [basePlaylist, shufflePlaylist, shuffleSeed]);
   const playlistRef = useRef(playlist);
   playlistRef.current = playlist;
 
@@ -295,10 +305,10 @@ export function ShadowingAudioModal({
     setActivePhase('idle');
     setCurrentIndex(0);
     setTtsWarning('');
-    if (deckLists.core.length > 0) {
-      setDeckFilter('core');
-    } else if (deckLists.lesson.length > 0) {
+    if (deckLists.lesson.length > 0) {
       setDeckFilter('lesson');
+    } else if (deckLists.core.length > 0) {
+      setDeckFilter('core');
     } else {
       setDeckFilter('all');
     }
@@ -762,7 +772,7 @@ export function ShadowingAudioModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
               <button
                 type="button"
                 role="switch"
@@ -833,6 +843,37 @@ export function ShadowingAudioModal({
                 </span>
                 <span className="text-[9px] font-black uppercase shrink-0">
                   {loopPlaylist ? 'ON' : 'OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={shufflePlaylist}
+                onClick={() => {
+                  soundFX.playPop();
+                  clearTimersAndSpeech();
+                  setIsPlaying(false);
+                  setActivePhase('idle');
+                  setCurrentIndex(0);
+                  setShufflePlaylist((v) => {
+                    const next = !v;
+                    if (next) setShuffleSeed((s) => s + 1);
+                    return next;
+                  });
+                }}
+                className={`px-2 py-2 rounded-xl border text-[10px] font-bold flex items-center justify-between gap-1 transition-all ${
+                  shufflePlaylist
+                    ? 'bg-purple-500/20 border-purple-400/50 text-purple-200'
+                    : 'bg-slate-950/80 border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="flex items-center gap-1 truncate">
+                  <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Shuffle</span>
+                </span>
+                <span className="text-[9px] font-black uppercase shrink-0">
+                  {shufflePlaylist ? 'ON' : 'OFF'}
                 </span>
               </button>
             </div>

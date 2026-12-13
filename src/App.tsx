@@ -72,7 +72,8 @@ import {
   rankWeakestDiscoveredWords,
   MIN_REAL_SENTENCES_FOR_CONTEXT_MODES,
   filterWordsWithRealSentenceBuilder,
-  filterWordsWithRealCloze
+  filterWordsWithRealCloze,
+  fisherYatesShuffle
 } from './utils/mandarinHelpers.js';
 import {
   ProgressionMapView,
@@ -1463,16 +1464,34 @@ export default function App() {
       typeof stage?.chunkIndex === 'number' && Number.isFinite(stage.chunkIndex)
         ? Math.floor(stage.chunkIndex)
         : null;
-    if (rawChunkIndex !== null && rawChunkIndex >= 0 && lessonChunks.length > 0) {
+
+    // Track current-lesson-only scoped words (chunks 0..maxChunkIdx, or all activeWords for Boss)
+    // so unreached later groups of activeLesson are NEVER leaked as distractors
+    const currentLessonScopedMap = new globalThis.Map<string, any>();
+    const registerCurrentLessonScoped = (w: any, idx: number) => {
+      if (!w) return;
+      const norm = normalizeWordEntry(w, idx);
+      if (norm.hanzi && !currentLessonScopedMap.has(norm.hanzi)) {
+        currentLessonScopedMap.set(norm.hanzi, norm);
+      }
+      registerScopedWord(w, idx);
+    };
+
+    if (stage.launchType === 'boss') {
+      activeWords.forEach((w: any, wIdx: number) => registerCurrentLessonScoped(w, wIdx));
+    } else if (rawChunkIndex !== null && rawChunkIndex >= 0 && lessonChunks.length > 0) {
       const maxChunkIdx = Math.min(rawChunkIndex, lessonChunks.length - 1);
       for (let ci = 0; ci <= maxChunkIdx; ci++) {
-        (lessonChunks[ci] || []).forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+        (lessonChunks[ci] || []).forEach((w: any, wIdx: number) =>
+          registerCurrentLessonScoped(w, wIdx)
+        );
       }
     } else {
-      targetWords.forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+      targetWords.forEach((w: any, wIdx: number) => registerCurrentLessonScoped(w, wIdx));
     }
-    targetWords.forEach((w: any, wIdx: number) => registerScopedWord(w, wIdx));
+    targetWords.forEach((w: any, wIdx: number) => registerCurrentLessonScoped(w, wIdx));
 
+    const currentLessonScopedWords = Array.from(currentLessonScopedMap.values());
     const nodeScopedWords = Array.from(scopedMap.values());
     const scopedEnrichedPool = (() => {
       try {
@@ -1535,6 +1554,8 @@ export default function App() {
           stageId: stage.id,
           nodeLevel: currentNodeLevel,
           scopedUnlockedWords: scopedEnrichedPool,
+          currentLessonWords: currentLessonScopedWords,
+          pastLessonWords,
           sessionConfig: {
             title: stage.title,
             badgeText: stage.badgeText,
@@ -1590,6 +1611,7 @@ export default function App() {
         stageId: stage.id,
         nodeLevel: currentNodeLevel,
         words: targetWords,
+        currentLessonWords: currentLessonScopedWords,
         pastLessonWords,
         isPractice: false
       });
@@ -1617,6 +1639,8 @@ export default function App() {
         stageId: stage.id,
         nodeLevel: currentNodeLevel,
         scopedUnlockedWords: scopedEnrichedPool,
+        currentLessonWords: currentLessonScopedWords,
+        pastLessonWords,
         sessionConfig: {
           title: stage.title,
           badgeText: stage.badgeText,
@@ -1734,7 +1758,9 @@ export default function App() {
   const distractorContext = useMemo(() => {
     const pastWords = collectPastLessonWords(activeCourse, activeLessonIndex, activeWords);
     return {
-      lessonWords: [...activeWords, ...pastWords],
+      currentLessonWords: activeWords,
+      pastLessonWords: pastWords,
+      lessonWords: activeWords,
       sameCourseWords: activeCourseAllWords,
       sameHskBandWords,
       discoveredWords,
@@ -1749,21 +1775,49 @@ export default function App() {
     discoveredWords
   ]);
 
-  const reviewDistractorContext = useMemo(
-    () => ({
-      lessonWords: [],
+  const reviewDistractorContext = useMemo(() => {
+    const studiedActiveWords = activeWords.filter((w: any) =>
+      isWordEligibleForReview(w, progress, completedMapHanziSet, customDeckHanziSet)
+    );
+    const activeHanziSet = new Set(
+      studiedActiveWords.map((w: any) => w?.hanzi).filter(Boolean)
+    );
+    const pastReviewWords = discoveredWords.filter(
+      (w: any) => w?.hanzi && !activeHanziSet.has(w.hanzi)
+    );
+    return {
+      currentLessonWords: studiedActiveWords,
+      pastLessonWords: pastReviewWords,
+      lessonWords: studiedActiveWords,
       sameCourseWords: [],
       sameHskBandWords: [],
       discoveredWords,
       unlockedWords: discoveredWords
-    }),
-    [discoveredWords]
-  );
+    };
+  }, [activeWords, progress, completedMapHanziSet, customDeckHanziSet, discoveredWords]);
 
-  const mixedSessionDistractorContext = useMemo(
-    () => (activeModal?.stageId ? distractorContext : reviewDistractorContext),
-    [activeModal?.stageId, distractorContext, reviewDistractorContext]
-  );
+  const mixedSessionDistractorContext = useMemo(() => {
+    if (!activeModal?.stageId) return reviewDistractorContext;
+    const scopedCurrent =
+      Array.isArray(activeModal.currentLessonWords) && activeModal.currentLessonWords.length > 0
+        ? activeModal.currentLessonWords
+        : distractorContext.currentLessonWords;
+    const scopedPast = Array.isArray(activeModal.pastLessonWords)
+      ? activeModal.pastLessonWords
+      : distractorContext.pastLessonWords;
+    return {
+      ...distractorContext,
+      currentLessonWords: scopedCurrent,
+      pastLessonWords: scopedPast,
+      lessonWords: scopedCurrent
+    };
+  }, [
+    activeModal?.stageId,
+    activeModal?.currentLessonWords,
+    activeModal?.pastLessonWords,
+    distractorContext,
+    reviewDistractorContext
+  ]);
 
   const stableEmptyArray = useMemo<any[]>(() => [], []);
   const stableEmptyRecord = useMemo<Record<string, any>>(() => ({}), []);
@@ -1862,7 +1916,38 @@ export default function App() {
         });
       }
 
-      const focusWords = [...srsDueWords, ...pool];
+      const activeLessonHanziSet = new Set<string>(
+        (Array.isArray(activeWords) ? activeWords : [])
+          .map((w: any) => w?.hanzi)
+          .filter(Boolean)
+      );
+      const activeStudiedInPool = pool.filter(
+        (w: any) => w?.hanzi && activeLessonHanziSet.has(w.hanzi)
+      );
+      const seenFocusHanzi = new Set<string>();
+      const focusWords: any[] = [];
+      [
+        ...fisherYatesShuffle(activeStudiedInPool),
+        ...fisherYatesShuffle(srsDueWords)
+      ].forEach((w: any) => {
+        const h = w?.hanzi;
+        if (h && !seenFocusHanzi.has(h)) {
+          seenFocusHanzi.add(h);
+          focusWords.push(w);
+        }
+      });
+      const focusHanziSet = new Set<string>(
+        focusWords.map((w: any) => w?.hanzi).filter(Boolean)
+      );
+      const seenAnchorHanzi = new Set<string>(seenFocusHanzi);
+      const anchorPool: any[] = [...focusWords];
+      fisherYatesShuffle(pool).forEach((w: any) => {
+        const h = w?.hanzi;
+        if (h && !seenAnchorHanzi.has(h)) {
+          seenAnchorHanzi.add(h);
+          anchorPool.push(w);
+        }
+      });
       const modeMeta =
         modeKey === 'corpus_immersion'
           ? {
@@ -1880,6 +1965,7 @@ export default function App() {
           const minedList = mineCorpusSentences(pool, {
             mode: 'i0_only',
             srsDueHanziSet,
+            focusHanziSet: focusHanziSet.size > 0 ? focusHanziSet : null,
             limit: 6
           });
           minedList.forEach((mined: any, idx: number) => {
@@ -1924,7 +2010,6 @@ export default function App() {
           });
         } else if (modeKey === 'syntax_transform') {
           const seenTargets = new Set<string>();
-          const anchorPool = [...srsDueWords, ...pool];
           for (let attempt = 0; attempt < 24 && queue.length < 6; attempt++) {
             const focusWord = anchorPool.length > 0 ? anchorPool[attempt % anchorPool.length] : null;
             const xform =
@@ -1947,7 +2032,6 @@ export default function App() {
           }
         } else if (modeKey === 'error_spotter') {
           const seenBroken = new Set<string>();
-          const anchorPool = [...srsDueWords, ...pool];
           for (let attempt = 0; attempt < 24 && queue.length < 6; attempt++) {
             const focusWord = anchorPool.length > 0 ? anchorPool[attempt % anchorPool.length] : null;
             const errItem =
@@ -1991,10 +2075,11 @@ export default function App() {
             }
           }
           // Top up to 4-5 items if batch had fewer contiguous targets
-          const anchorPool = [...srsDueWords, ...pool];
           for (let attempt = 0; attempt < 16 && queue.length < 4; attempt++) {
             const focusWord = anchorPool.length > 0 ? anchorPool[attempt % anchorPool.length] : null;
-            const sent = generateSentenceForWord(focusWord, pool) || generateSentenceForWord(null, pool);
+            const sent =
+              generateSentenceForWord(focusWord, pool, { focusWords, srsDueHanziSet }) ||
+              generateSentenceForWord(null, pool, { focusWords, srsDueHanziSet });
             const adapted = adaptContextualWritingItem(sent);
             const targetKey = `${adapted?.targetWord?.hanzi || ''}__${adapted?.hanzi || ''}`;
             if (adapted && adapted.targetWord?.hanzi && !seenTargets.has(targetKey)) {
@@ -2012,7 +2097,7 @@ export default function App() {
           const seenCompleted = new Set<string>();
           // First pull separable verb (离合词) drills when unlocked
           for (let attempt = 0; attempt < 16 && queue.length < 6; attempt++) {
-            const rawSep = generateSeparableVerbLabItem(pool);
+            const rawSep = generateSeparableVerbLabItem(pool, focusWords);
             const normSep = normalizeGrammarLabItem(rawSep);
             const key = normSep?.completedHanzi || '';
             if (normSep && key && !seenCompleted.has(key)) {
@@ -2027,10 +2112,11 @@ export default function App() {
             }
           }
           // Fill remaining slots (up to 6) with aspect & negation particle contrast drills
-          const anchorPool = [...srsDueWords, ...pool];
           for (let attempt = 0; attempt < 24 && queue.length < 6; attempt++) {
             const focusWord = anchorPool.length > 0 ? anchorPool[attempt % anchorPool.length] : null;
-            const sent = generateSentenceForWord(focusWord, pool) || generateSentenceForWord(null, pool);
+            const sent =
+              generateSentenceForWord(focusWord, pool, { focusWords, srsDueHanziSet }) ||
+              generateSentenceForWord(null, pool, { focusWords, srsDueHanziSet });
             const particleLab = buildParticleContrastLabItem(sent, pool);
             const key = particleLab?.completedHanzi || '';
             if (particleLab && key && !seenCompleted.has(key)) {
@@ -2047,7 +2133,7 @@ export default function App() {
         } else if (modeKey === 'micro_reading') {
           const seenPassages = new Set<string>();
           for (let attempt = 0; attempt < 12 && queue.length < 3; attempt++) {
-            const passage = generateMicroReadingPassage(pool);
+            const passage = generateMicroReadingPassage(pool, null, focusWords);
             const key = passage?.fullHanzi || '';
             if (passage && key && !seenPassages.has(key)) {
               seenPassages.add(key);
@@ -2062,8 +2148,12 @@ export default function App() {
           }
         } else if (modeKey === 'paragraph_cloze') {
           const seenClozePassages = new Set<string>();
+          const baseSeed = Math.floor(Math.random() * 1000000);
           for (let attempt = 0; attempt < 12 && queue.length < 3; attempt++) {
-            const clozeItem = generateParagraphClozeItem(pool, { seed: attempt });
+            const clozeItem = generateParagraphClozeItem(pool, {
+              seed: baseSeed + attempt,
+              focusWords
+            });
             const key = Array.isArray(clozeItem?.sentences)
               ? clozeItem.sentences.map((s: any) => s?.hanzi || '').join('')
               : '';
@@ -2086,7 +2176,8 @@ export default function App() {
           const confusableItems = buildConfusableDrillItems(
             discoveredWords,
             getMasterLexiconMap(),
-            8
+            8,
+            activeWords
           );
           confusableItems.slice(0, 8).forEach((item: any, idx: number) => {
             queue.push({
@@ -2134,6 +2225,7 @@ export default function App() {
     [
       generativeReadiness,
       corpusStats,
+      activeWords,
       discoveredWords,
       enrichedDiscoveredWords,
       progress?.mastery,
@@ -2243,6 +2335,30 @@ export default function App() {
 
   const handleLaunchTodayPlanReview = useCallback(() => {
     const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+    const activeLessonHanziSet = new Set(
+      (activeWords || []).map((w: any) => String(w?.hanzi || '').trim()).filter(Boolean)
+    );
+    const srsMap = progress?.srsData || {};
+    const nowMs = Date.now();
+    const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
+
+    // Shuffle within overdue tiers (3+ days overdue vs recently due) so equal-urgency words rotate uniformly
+    const orderByOverdueTiers = (items: any[]) => {
+      const severeOverdue: any[] = [];
+      const standardDue: any[] = [];
+      items.forEach((item) => {
+        const entry = getWordSrsEntry(srsMap, item.word);
+        const nextDueAt = Number(entry?.nextDueAt || 0);
+        const overdueMs = nextDueAt > 0 ? Math.max(0, nowMs - nextDueAt) : 0;
+        if (overdueMs >= THREE_DAYS_MS) {
+          severeOverdue.push(item);
+        } else {
+          standardDue.push(item);
+        }
+      });
+      return [...fisherYatesShuffle(severeOverdue), ...fisherYatesShuffle(standardDue)];
+    };
+
     const prodDue = Array.isArray(dualSrsBreakdown?.productiveWords)
       ? dualSrsBreakdown.productiveWords.filter((w: any) => w && isWordDiscovered(w, progress))
       : [];
@@ -2250,8 +2366,34 @@ export default function App() {
       ? dualSrsBreakdown.receptiveWords.filter((w: any) => w && isWordDiscovered(w, progress))
       : [];
 
-    const queue: any[] = [];
-    const seen = new Set<string>();
+    const dedupMap = new globalThis.Map<string, { word: any; track: 'prod' | 'rec' }>();
+    prodDue.forEach((w: any) => {
+      const key = String(w?.hanzi || w?.id || '').trim();
+      if (key && !dedupMap.has(key)) dedupMap.set(key, { word: w, track: 'prod' });
+    });
+    recDue.forEach((w: any) => {
+      const key = String(w?.hanzi || w?.id || '').trim();
+      if (key && !dedupMap.has(key)) dedupMap.set(key, { word: w, track: 'rec' });
+    });
+
+    const allDueEntries = Array.from(dedupMap.values());
+    const activeDueEntries = orderByOverdueTiers(
+      allDueEntries.filter((e) => activeLessonHanziSet.has(String(e.word?.hanzi || '').trim()))
+    );
+    const pastDueEntries = orderByOverdueTiers(
+      allDueEntries.filter((e) => !activeLessonHanziSet.has(String(e.word?.hanzi || '').trim()))
+    );
+
+    const activeQuota = Math.ceil(sessionCap * 0.75);
+    const chosenActive = activeDueEntries.slice(0, activeQuota);
+    const remainingAfterActive = sessionCap - chosenActive.length;
+    const chosenPast = pastDueEntries.slice(0, remainingAfterActive);
+    const leftoverSlots = sessionCap - (chosenActive.length + chosenPast.length);
+    const backfillActive =
+      leftoverSlots > 0 ? activeDueEntries.slice(chosenActive.length, chosenActive.length + leftoverSlots) : [];
+
+    const selectedEntries = [...chosenActive, ...chosenPast, ...backfillActive];
+
     const prodModes = [
       'writing',
       'reverse_meaning_mc',
@@ -2264,32 +2406,30 @@ export default function App() {
       ...(discoveredWordsCount >= 6 ? ['cloze'] : [])
     ];
 
-    prodDue.forEach((w: any, idx: number) => {
-      if (queue.length >= sessionCap) return;
+    let prodIdx = 0;
+    let recIdx = 0;
+    const queue: any[] = selectedEntries.map(({ word: w, track }) => {
       const key = String(w.hanzi || w.id || '');
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      const modality = prodModes[idx % prodModes.length];
-      queue.push({
-        stepId: `today_prod_${key}_${modality}_${idx}`,
-        word: w,
-        modality,
-        reason: `Today's Plan • Active Recall`
-      });
-    });
-
-    recDue.forEach((w: any, idx: number) => {
-      if (queue.length >= sessionCap) return;
-      const key = String(w.hanzi || w.id || '');
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      const modality = recModes[idx % recModes.length];
-      queue.push({
-        stepId: `today_rec_${key}_${modality}_${idx}`,
+      if (track === 'prod') {
+        const modality = prodModes[prodIdx % prodModes.length];
+        const step = {
+          stepId: `today_prod_${key}_${modality}_${prodIdx}`,
+          word: w,
+          modality,
+          reason: `Today's Plan • Active Recall`
+        };
+        prodIdx += 1;
+        return step;
+      }
+      const modality = recModes[recIdx % recModes.length];
+      const step = {
+        stepId: `today_rec_${key}_${modality}_${recIdx}`,
         word: w,
         modality,
         reason: `Today's Plan • Recognition`
-      });
+      };
+      recIdx += 1;
+      return step;
     });
 
     if (queue.length === 0) {
@@ -2309,7 +2449,49 @@ export default function App() {
         queue
       }
     });
-  }, [progress, dualSrsBreakdown, discoveredWordsCount, triggerToast]);
+  }, [progress, activeWords, dualSrsBreakdown, discoveredWordsCount, triggerToast]);
+
+  const selectActivePriorityWeakWords = useCallback(
+    (rankedWords: any[], sessionCap: number) => {
+      const safeRanked = Array.isArray(rankedWords) ? rankedWords : [];
+      const cap = Math.max(1, Number(sessionCap) || 1);
+      if (safeRanked.length <= 1) return safeRanked.slice(0, cap);
+
+      const activeSet = new Set<string>(
+        (Array.isArray(activeWords) ? activeWords : [])
+          .map((w: any) => w?.hanzi)
+          .filter(Boolean)
+      );
+
+      // Shuffle within narrow weakness bands so weakest words stay near the top without locking onto word #1
+      const shuffleInWeaknessBands = (list: any[], bandSize = 4) => {
+        const out: any[] = [];
+        for (let i = 0; i < list.length; i += bandSize) {
+          out.push(...fisherYatesShuffle(list.slice(i, i + bandSize)));
+        }
+        return out;
+      };
+
+      const activeBucket = shuffleInWeaknessBands(
+        safeRanked.filter((w: any) => w?.hanzi && activeSet.has(w.hanzi))
+      );
+      const pastBucket = shuffleInWeaknessBands(
+        safeRanked.filter((w: any) => !w?.hanzi || !activeSet.has(w.hanzi))
+      );
+
+      const activeQuota = Math.min(activeBucket.length, Math.ceil(cap * 0.75));
+      const chosen: any[] = activeBucket.slice(0, activeQuota);
+      const pastNeeded = Math.max(0, cap - chosen.length);
+      if (pastNeeded > 0) {
+        chosen.push(...pastBucket.slice(0, pastNeeded));
+      }
+      if (chosen.length < cap && activeBucket.length > activeQuota) {
+        chosen.push(...activeBucket.slice(activeQuota, activeQuota + (cap - chosen.length)));
+      }
+      return fisherYatesShuffle(chosen.slice(0, cap));
+    },
+    [activeWords]
+  );
 
   const handleLaunchWeakestTarget = useCallback(
     (diagnosis: any) => {
@@ -2345,12 +2527,39 @@ export default function App() {
         return;
       }
 
+      const activeLessonHanziSet = new Set<string>(
+        (Array.isArray(activeWords) ? activeWords : [])
+          .map((w: any) => w?.hanzi)
+          .filter(Boolean)
+      );
+      const selectActiveFirstReviewPool = (rawCandidates: any[]) => {
+        const eligible = (Array.isArray(rawCandidates) ? rawCandidates : []).filter(
+          (w: any) => w && isWordDiscovered(w, progress)
+        );
+        const activeBucket: any[] = [];
+        const pastBucket: any[] = [];
+        eligible.forEach((w: any) => {
+          if (w?.hanzi && activeLessonHanziSet.has(w.hanzi)) activeBucket.push(w);
+          else pastBucket.push(w);
+        });
+        const shuffledActive = fisherYatesShuffle(activeBucket);
+        const shuffledPast = fisherYatesShuffle(pastBucket);
+        const activeQuota = Math.min(shuffledActive.length, Math.ceil(sessionCap * 0.75));
+        const activeSlice = shuffledActive.slice(0, activeQuota);
+        const pastNeeded = Math.max(0, sessionCap - activeSlice.length);
+        const pastSlice = shuffledPast.slice(0, pastNeeded);
+        const backfillNeeded = Math.max(0, sessionCap - activeSlice.length - pastSlice.length);
+        const backfillActive =
+          backfillNeeded > 0
+            ? shuffledActive.slice(activeQuota, activeQuota + backfillNeeded)
+            : [];
+        return fisherYatesShuffle([...activeSlice, ...pastSlice, ...backfillActive]);
+      };
+
       if (target.actionKey === 'productive_review') {
-        const pool = (
+        const pool = selectActiveFirstReviewPool(
           Array.isArray(target.words) && target.words.length > 0 ? target.words : discoveredWords
-        )
-          .filter((w: any) => w && isWordDiscovered(w, progress))
-          .slice(0, sessionCap);
+        );
         if (pool.length === 0) {
           setActiveTab('map');
           return;
@@ -2399,11 +2608,9 @@ export default function App() {
       }
 
       if (target.actionKey === 'receptive_review') {
-        const pool = (
+        const pool = selectActiveFirstReviewPool(
           Array.isArray(target.words) && target.words.length > 0 ? target.words : discoveredWords
-        )
-          .filter((w: any) => w && isWordDiscovered(w, progress))
-          .slice(0, sessionCap);
+        );
         if (pool.length === 0) {
           setActiveTab('map');
           return;
@@ -2452,8 +2659,8 @@ export default function App() {
           handleLaunchGenerativeDrill(modKey);
           return;
         }
-        const rankedPool = rankWeakestDiscoveredWords(enrichedDiscoveredWords, progress).slice(
-          0,
+        const rankedPool = selectActivePriorityWeakWords(
+          rankWeakestDiscoveredWords(enrichedDiscoveredWords, progress),
           sessionCap
         );
         if (rankedPool.length === 0) {
@@ -2491,8 +2698,9 @@ export default function App() {
         );
         return;
       }
+      const prioritizedWeakPool = selectActivePriorityWeakWords(discoveredPool, sessionCap);
       const queue = buildDynamicModalityQueue(
-        discoveredPool.slice(0, sessionCap),
+        prioritizedWeakPool,
         ['recognition', 'writing', 'listening', 'speaking'],
         'Weakest Word Review',
         activeLessonIndex,
@@ -2517,6 +2725,8 @@ export default function App() {
     [
       weakestStudyDiagnosis,
       progress,
+      activeWords,
+      selectActivePriorityWeakWords,
       handleLaunchLeechRemediationSession,
       leechWordsList,
       discoveredWords,
@@ -2551,8 +2761,9 @@ export default function App() {
           return;
         }
         const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+        const prioritizedWeakPool = selectActivePriorityWeakWords(discoveredPool, sessionCap);
         const queue = buildDynamicModalityQueue(
-          discoveredPool.slice(0, sessionCap),
+          prioritizedWeakPool,
           ['recognition', 'writing', 'listening', 'speaking'],
           'Weakest Word Review',
           activeLessonIndex,
@@ -2620,6 +2831,7 @@ export default function App() {
       enrichedDiscoveredWords,
       progress,
       triggerToast,
+      selectActivePriorityWeakWords,
       handleLaunchLeechRemediationSession,
       handleLaunchGenerativeDrill
     ]
@@ -3018,9 +3230,7 @@ export default function App() {
                   return;
                 }
                 soundFX.playPop();
-                const shuffledStudied = [...eligibleWords]
-                  .sort(() => Math.random() - 0.5)
-                  .slice(0, 8);
+                const shuffledStudied = fisherYatesShuffle(eligibleWords).slice(0, 8);
                 const queue = shuffledStudied.map((w: any, idx: number) => ({
                   stepId: `sb_${w.id}_${idx}`,
                   word: w,
@@ -3049,7 +3259,32 @@ export default function App() {
                   return;
                 }
                 soundFX.playPop();
-                const shuffled = [...safeItems].sort(() => Math.random() - 0.5).slice(0, 8);
+                const activeSet = new Set<string>(
+                  (Array.isArray(activeWords) ? activeWords : [])
+                    .map((w: any) => w?.hanzi)
+                    .filter(Boolean)
+                );
+                const activeItems = fisherYatesShuffle(
+                  safeItems.filter((item: any) => {
+                    const src = item?.sourceWord?.hanzi || item?.nounHanzi || item?.classifier;
+                    return src && activeSet.has(src);
+                  })
+                );
+                const otherItems = fisherYatesShuffle(
+                  safeItems.filter((item: any) => {
+                    const src = item?.sourceWord?.hanzi || item?.nounHanzi || item?.classifier;
+                    return !src || !activeSet.has(src);
+                  })
+                );
+                const activeQuota = Math.min(activeItems.length, 6);
+                const selected = [
+                  ...activeItems.slice(0, activeQuota),
+                  ...otherItems.slice(0, Math.max(0, 8 - activeQuota))
+                ];
+                if (selected.length < 8 && activeItems.length > activeQuota) {
+                  selected.push(...activeItems.slice(activeQuota, activeQuota + (8 - selected.length)));
+                }
+                const shuffled = fisherYatesShuffle(selected.slice(0, 8));
                 const queue = shuffled.map((item: any, idx: number) => ({
                   stepId: `clf_${item.id}_${idx}`,
                   word: item.sourceWord || discoveredWords[idx % discoveredWords.length],
@@ -3079,7 +3314,34 @@ export default function App() {
                   return;
                 }
                 soundFX.playPop();
-                const shuffled = [...safePairs].sort(() => Math.random() - 0.5).slice(0, 8);
+                const activeSet = new Set<string>(
+                  (Array.isArray(activeWords) ? activeWords : [])
+                    .map((w: any) => w?.hanzi)
+                    .filter(Boolean)
+                );
+                const activePairs = fisherYatesShuffle(
+                  safePairs.filter((pair: any) => {
+                    const src = pair?.sourceWord?.hanzi;
+                    return (
+                      (src && activeSet.has(src)) ||
+                      (typeof pair?.questionHanzi === 'string' &&
+                        Array.from(activeSet).some((h) => pair.questionHanzi.includes(h)))
+                    );
+                  })
+                );
+                const activePairIdSet = new Set(activePairs.map((p: any) => p?.id));
+                const otherPairs = fisherYatesShuffle(
+                  safePairs.filter((pair: any) => !activePairIdSet.has(pair?.id))
+                );
+                const activeQuota = Math.min(activePairs.length, 6);
+                const selected = [
+                  ...activePairs.slice(0, activeQuota),
+                  ...otherPairs.slice(0, Math.max(0, 8 - activeQuota))
+                ];
+                if (selected.length < 8 && activePairs.length > activeQuota) {
+                  selected.push(...activePairs.slice(activeQuota, activeQuota + (8 - selected.length)));
+                }
+                const shuffled = fisherYatesShuffle(selected.slice(0, 8));
                 const queue = shuffled.map((pair: any, idx: number) => ({
                   stepId: `qa_${pair.id}_${idx}`,
                   word: pair.sourceWord || discoveredWords[idx % discoveredWords.length],
@@ -3133,7 +3395,7 @@ export default function App() {
                   return;
                 }
                 soundFX.playPop();
-                const shuffled = [...eligibleClozeWords].sort(() => Math.random() - 0.5).slice(0, 8);
+                const shuffled = fisherYatesShuffle(eligibleClozeWords).slice(0, 8);
                 const queue = shuffled.map((w: any, idx: number) => ({
                   stepId: `cloze_${w.id}_${idx}`,
                   word: w,
@@ -3227,10 +3489,11 @@ export default function App() {
                 const studiedInActive = activeWords.filter((w: any) =>
                   isWordEligibleForReview(w, progress, completedMapHanziSet, customDeckHanziSet)
                 );
-                const drillWords =
+                const rawDrillWords =
                   studiedInActive.length > 0
                     ? studiedInActive
-                    : discoveredWords.slice(0, 10);
+                    : fisherYatesShuffle(discoveredWords).slice(0, 10);
+                const drillWords = fisherYatesShuffle(rawDrillWords);
                 if (drillWords.length === 0) {
                   soundFX.playMistake();
                   triggerToast(
@@ -3509,12 +3772,16 @@ export default function App() {
                   return;
                 }
                 const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+                const prioritizedWeakWords = selectActivePriorityWeakWords(
+                  discoveredWeakWords,
+                  sessionCap
+                );
                 const weakModalities =
                   discoveredWordsCount >= 12
                     ? ['recognition', 'writing', 'listening', 'sentence_builder']
                     : ['recognition', 'writing', 'listening'];
                 const queue = buildDynamicModalityQueue(
-                  discoveredWeakWords.slice(0, sessionCap),
+                  prioritizedWeakWords,
                   weakModalities,
                   'Weakest Words Booster',
                   activeLessonIndex,
@@ -3743,6 +4010,7 @@ export default function App() {
         {activeModal?.type === 'blitz_match' && (
           <BlitzMatchModal
             words={activeModal.words || discoveredWords}
+            activeLessonWords={activeWords}
             speakMandarin={speakMandarin}
             onRecordStudySeconds={handleRecordStudySeconds}
             onClose={() => setActiveModal(null)}
@@ -3768,6 +4036,7 @@ export default function App() {
         {activeModal?.type === 'tone_sandhi_drill' && (
           <ToneSandhiDrillModal
             words={activeModal.words || discoveredWords}
+            activeLessonWords={activeWords}
             isSlowMode={progress.isSlowMode}
             onSetSlowMode={handleSetSlowMode}
             speakMandarin={speakMandarin}
@@ -3797,6 +4066,7 @@ export default function App() {
         {activeModal?.type === 'tone_pair_drill' && (
           <TonePairDrillModal
             words={activeModal.words || discoveredWords}
+            activeLessonWords={activeWords}
             courseWords={allUniqueWordsArray}
             tonePairStats={progress.tonePairStats || stableEmptyRecord}
             initialPairFilter={activeModal.initialPairFilter || null}

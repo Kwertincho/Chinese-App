@@ -1074,6 +1074,14 @@ export function SmartReviewArenaView({
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState(false);
   const [isLockedGrammarOpen, setIsLockedGrammarOpen] = useState(false);
   const [isLockedDrillsOpen, setIsLockedDrillsOpen] = useState(false);
+  const [sessionRotationSeed] = useState(() => Math.floor(Math.random() * 1_000_000) + 1);
+  const activeLessonHanziSet = useMemo(
+    () =>
+      new Set(
+        (activeWords || []).map((w) => String(w?.hanzi || '').trim()).filter(Boolean)
+      ),
+    [activeWords]
+  );
   const reviewSessionSize = normalizeReviewSessionSize(progress?.reviewSessionSize);
   const speechRecSupported = isSpeechRecognitionSupported();
   const [isOnline, setIsOnline] = useState(
@@ -1476,15 +1484,17 @@ export function SmartReviewArenaView({
       reviewFilter === 'writing_audio'
         ? [
             'writing',
-            'listening',
+            'dictation',
+            'reverse_meaning_mc',
             ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
             ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : [])
           ]
         : [
             'recognition',
+            'reverse_meaning_mc',
             'writing',
-            'listening',
+            'dictation',
             ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
             ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : []),
@@ -1492,8 +1502,20 @@ export function SmartReviewArenaView({
             ...(isDialogueQaUnlocked ? ['dialogue_qa'] : [])
           ];
 
+    const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+    const nowMs = Date.now();
+    const computeSessionJitter = (hanzi = '') => {
+      let h = sessionRotationSeed;
+      const str = String(hanzi || '');
+      for (let i = 0; i < str.length; i++) {
+        h = (h * 31 + str.charCodeAt(i)) % 1000003;
+      }
+      return (h % 1000) / 1000;
+    };
+
     const computeCandidatePriorityScore = (c) => {
       const pWeight = typeof c.priorityWeight === 'number' ? c.priorityWeight : 1.0;
+      const effectiveWeight = 1 + (pWeight - 1) * 0.45;
       const dueBonus = isSrsActive && c.isDue ? 85 : 0;
       const overdueDays =
         isSrsActive && c.isDue && c.overdueMs > 0
@@ -1516,11 +1538,20 @@ export function SmartReviewArenaView({
       const mistakeBonus = mistakesCount * 8 + modeMistakeRate * 45;
       const lowEaseBonus = Math.max(0, 2.5 - (typeof c.easeFactor === 'number' ? c.easeFactor : 2.0)) * 40;
       const leechBonus = c.isLeech ? 140 + Math.min(60, (c.lapseCount || 0) * 10) : 0;
-      const priorityMultiplierBonus = pWeight * 22;
+      const priorityMultiplierBonus = effectiveWeight * 22;
+      const lastReviewedAt = Number(c.srsEntry?.lastReviewedAt || 0);
+      const consecutiveCorrect = Number(c.srsEntry?.consecutiveCorrect || 0);
+      const recencyCooldownPenalty =
+        lastReviewedAt > 0 && nowMs - lastReviewedAt < FIFTEEN_MINUTES_MS && consecutiveCorrect > 0
+          ? 95
+          : 0;
+      const sessionJitter = computeSessionJitter(c.word?.hanzi) * 12;
       return (
-        (dueBonus + overdueBonus + lowMasteryScore + mistakeBonus + lowEaseBonus) * pWeight +
+        (dueBonus + overdueBonus + lowMasteryScore + mistakeBonus + lowEaseBonus) * effectiveWeight +
         priorityMultiplierBonus +
-        leechBonus
+        leechBonus -
+        recencyCooldownPenalty +
+        sessionJitter
       );
     };
 
@@ -1531,7 +1562,7 @@ export function SmartReviewArenaView({
       if (a.mastery !== b.mastery) return a.mastery - b.mastery;
       if (b.totalMistakes !== a.totalMistakes) return b.totalMistakes - a.totalMistakes;
       if (a.easeFactor !== b.easeFactor) return a.easeFactor - b.easeFactor;
-      return (b.priorityWeight || 1.0) - (a.priorityWeight || 1.0);
+      return computeSessionJitter(b.word?.hanzi) - computeSessionJitter(a.word?.hanzi);
     });
 
     const targetCount = Math.min(reviewSessionSize, sortedCandidates.length);
@@ -1539,25 +1570,60 @@ export function SmartReviewArenaView({
     const allCandidatesAreNiche = nonNicheCandidates.length === 0;
     const maxNicheAllowed = allCandidatesAreNiche ? targetCount : 1;
 
-    // Build capped candidate sequence strictly from discovered words:
-    // at most 1 'niche' step per session (unless all discovered words are niche)
+    // Split already-eligible candidates into active lesson (~75% quota) and past lessons (~25% sporadic spiral)
+    // Strictly intersects with `sortedCandidates` (already discovered/eligible) — NEVER adds unreached words
+    const currentLessonCandidates = sortedCandidates.filter((c) =>
+      activeLessonHanziSet.has(String(c.word?.hanzi || '').trim())
+    );
+    const pastLessonCandidates = sortedCandidates.filter(
+      (c) => !activeLessonHanziSet.has(String(c.word?.hanzi || '').trim())
+    );
+
     const selectedSessionCandidates = [];
+    const selectedHanziSet = new Set();
     let nicheStepsScheduled = 0;
 
-    for (let idx = 0; idx < sortedCandidates.length && selectedSessionCandidates.length < targetCount; idx++) {
-      const cand = sortedCandidates[idx];
-      if (!cand) continue;
-      if (cand.priorityTier === 'niche') {
-        if (nicheStepsScheduled >= maxNicheAllowed) continue;
-        nicheStepsScheduled += 1;
+    const appendFromPool = (pool, capCount) => {
+      let added = 0;
+      for (
+        let idx = 0;
+        idx < pool.length &&
+        selectedSessionCandidates.length < targetCount &&
+        added < capCount;
+        idx++
+      ) {
+        const cand = pool[idx];
+        const h = String(cand?.word?.hanzi || '').trim();
+        if (!cand || !h || selectedHanziSet.has(h)) continue;
+        const isCurrentLessonWord = activeLessonHanziSet.has(h);
+        if (cand.priorityTier === 'niche' && !isCurrentLessonWord) {
+          if (nicheStepsScheduled >= maxNicheAllowed) continue;
+          nicheStepsScheduled += 1;
+        }
+        selectedHanziSet.add(h);
+        selectedSessionCandidates.push(cand);
+        added += 1;
       }
-      selectedSessionCandidates.push(cand);
+    };
+
+    const currentLessonQuota = Math.ceil(targetCount * 0.75);
+    appendFromPool(currentLessonCandidates, currentLessonQuota);
+    appendFromPool(pastLessonCandidates, targetCount - selectedSessionCandidates.length);
+    if (selectedSessionCandidates.length < targetCount) {
+      appendFromPool(currentLessonCandidates, targetCount - selectedSessionCandidates.length);
     }
+
+    // Vary Step 1 order across sessions using per-session rotation seed (pure within memo)
+    const orderedSessionCandidates = [...selectedSessionCandidates].sort(
+      (a, b) =>
+        computeSessionJitter(`step_order_${a.word?.hanzi || ''}`) -
+        computeSessionJitter(`step_order_${b.word?.hanzi || ''}`)
+    );
 
     const queue = [];
 
-    for (let i = 0; i < selectedSessionCandidates.length; i++) {
-      const candidate = selectedSessionCandidates[i];
+    for (let i = 0; i < orderedSessionCandidates.length; i++) {
+      const candidate = orderedSessionCandidates[i];
       if (!candidate) break;
 
       const preferredModes = getPreferredModalitiesForMastery(candidate.mastery);
@@ -1603,13 +1669,18 @@ export function SmartReviewArenaView({
         const prefIdx = preferredModes.indexOf(mode);
         const tierPreferenceBonus =
           prefIdx !== -1
-            ? (preferredModes.length - prefIdx) * 4 + 6
+            ? prefIdx === 0
+              ? 4
+              : 2
             : candidate.mastery >= 7 && unlockedLv7GenerativeModes.includes(mode)
-            ? 14
+            ? 5
             : 0;
         const mistakeWeight = (telemetry.mistakes || 0) * 5;
         const completionPenalty = (telemetry.completions || 0) * 1.5;
-        return tierPreferenceBonus + mistakeWeight - completionPenalty;
+        const modeJitter = Math.floor(
+          computeSessionJitter(`${candHanzi}::${mode}::${sessionRotationSeed}`) * 5
+        );
+        return tierPreferenceBonus + mistakeWeight - completionPenalty + modeJitter;
       };
 
       const rankedModes = [...candidateModes].sort((mA, mB) => {
@@ -1728,7 +1799,9 @@ export function SmartReviewArenaView({
     dialogueStatus.pairs,
     generativeReadiness,
     reviewSessionSize,
-    progress
+    progress,
+    activeLessonHanziSet,
+    sessionRotationSeed
   ]);
 
   // Partition the 9 Generative Grammar Lab modes into Unlocked vs Locked

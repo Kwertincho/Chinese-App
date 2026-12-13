@@ -16,7 +16,11 @@ import {
   getMasterLexiconMap,
   getPreferredPolyphoneEntry
 } from '../engine/linguisticDataLoader.js';
-import { mineCorpusSentences } from '../engine/corpusMiner.js';
+import {
+  mineCorpusSentences,
+  recordRecentlyShownSentence,
+  isRecentlyShownSentence
+} from '../engine/corpusMiner.js';
 
 // ============================================================================
 // PINYIN NORMALIZATION, ANDROID KEYBOARD ('v' -> 'ü'), TONE & DICTATION HELPERS
@@ -976,17 +980,57 @@ export function extractPrimaryMeaning(rawMeaning = '') {
   return selected;
 }
 
+/**
+ * Standard unbiased Fisher-Yates shuffle returning a new array copy.
+ * @template T
+ * @param {T[]} [arr]
+ * @returns {T[]}
+ */
+export function fisherYatesShuffle(arr = []) {
+  if (!Array.isArray(arr) || arr.length <= 1) return Array.isArray(arr) ? [...arr] : [];
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+/**
+ * Selects pedagogical distractors prioritizing the current active lesson (Tier 1A),
+ * with controlled sporadic past-lesson spiral review (Tier 1B) and recency avoidance.
+ *
+ * @param {any} targetWord
+ * @param {number} [count]
+ * @param {{
+ *   currentLessonWords?: any[],
+ *   pastLessonWords?: any[],
+ *   discoveredWords?: any[],
+ *   lessonWords?: any[],
+ *   sameCourseWords?: any[],
+ *   sameHskBandWords?: any[],
+ *   unlockedWords?: any[],
+ *   excludeRecentlyUsedHanzi?: Set<string> | string[] | null,
+ *   seed?: number,
+ *   randomize?: boolean
+ * }} [options]
+ */
 export function selectPedagogicalDistractors(
   targetWord,
   count = 3,
   {
+    currentLessonWords = [],
+    pastLessonWords = [],
     discoveredWords = [],
     lessonWords = [],
     sameCourseWords = [],
     sameHskBandWords = [],
     unlockedWords = [],
+    excludeRecentlyUsedHanzi = null,
     seed = 0,
-    randomize = false
+    randomize = true
   } = {}
 ) {
   const safeCount = Math.max(0, Math.floor(Number(count) || 0));
@@ -998,14 +1042,40 @@ export function selectPedagogicalDistractors(
     normTarget?.meaning || normTarget?.english || ''
   ).toLowerCase();
 
+  const recentSet = new Set();
+  if (excludeRecentlyUsedHanzi instanceof Set) {
+    excludeRecentlyUsedHanzi.forEach((h) => {
+      const clean = String(h || '').trim();
+      if (clean) recentSet.add(clean);
+    });
+  } else if (Array.isArray(excludeRecentlyUsedHanzi)) {
+    excludeRecentlyUsedHanzi.forEach((h) => {
+      const clean = String(h || '').trim();
+      if (clean) recentSet.add(clean);
+    });
+  }
+
   const usedHanzi = new Set(targetHanzi ? [targetHanzi] : []);
   const usedPrimaryMeanings = new Set(targetPrimaryMeaning ? [targetPrimaryMeaning] : []);
   const picked = [];
 
-  const collectFromTier = (rawList, tierOffset = 0) => {
-    if (picked.length >= safeCount || !Array.isArray(rawList) || rawList.length === 0) return;
+  const orderTierGroup = (group, tierOffset) => {
+    if (group.length <= 1) return group;
+    if (randomize) {
+      return fisherYatesShuffle(group);
+    }
+    const shift = Math.abs(Math.floor((Number(seed) || 0) * 3 + tierOffset)) % group.length;
+    if (shift === 0) return group;
+    return group.map((_, idx) => group[(idx + shift) % group.length]);
+  };
 
-    const tierCandidates = [];
+  const collectFromTier = (rawList, tierOffset = 0, maxFromThisTier = Infinity) => {
+    if (picked.length >= safeCount || !Array.isArray(rawList) || rawList.length === 0) return;
+    const remainingBudget = Math.min(safeCount - picked.length, maxFromThisTier);
+    if (remainingBudget <= 0) return;
+
+    const freshCandidates = [];
+    const recentCandidates = [];
     const tierSeenHanzi = new Set();
     for (let i = 0; i < rawList.length; i++) {
       const raw = rawList[i];
@@ -1016,40 +1086,34 @@ export function selectPedagogicalDistractors(
       const primaryMeaning = extractPrimaryMeaning(cand.meaning || cand.english || '').toLowerCase();
       if (primaryMeaning && usedPrimaryMeanings.has(primaryMeaning)) continue;
       tierSeenHanzi.add(h);
-      tierCandidates.push({ cand, h, primaryMeaning });
-    }
-
-    if (tierCandidates.length === 0) return;
-
-    let ordered = tierCandidates;
-    if (randomize) {
-      ordered = [...tierCandidates];
-      for (let i = ordered.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = ordered[i];
-        ordered[i] = ordered[j];
-        ordered[j] = tmp;
-      }
-    } else if (tierCandidates.length > 1) {
-      const shift = Math.abs(Math.floor((Number(seed) || 0) * 3 + tierOffset)) % tierCandidates.length;
-      if (shift > 0) {
-        ordered = tierCandidates.map(
-          (_, idx) => tierCandidates[(idx + shift) % tierCandidates.length]
-        );
+      const item = { cand, h, primaryMeaning };
+      if (recentSet.has(h)) {
+        recentCandidates.push(item);
+      } else {
+        freshCandidates.push(item);
       }
     }
 
-    for (let i = 0; i < ordered.length && picked.length < safeCount; i++) {
+    if (freshCandidates.length === 0 && recentCandidates.length === 0) return;
+
+    const ordered = [
+      ...orderTierGroup(freshCandidates, tierOffset),
+      ...orderTierGroup(recentCandidates, tierOffset + 7)
+    ];
+
+    let added = 0;
+    for (let i = 0; i < ordered.length && picked.length < safeCount && added < remainingBudget; i++) {
       const { cand, h, primaryMeaning } = ordered[i];
       if (usedHanzi.has(h)) continue;
       if (primaryMeaning && usedPrimaryMeanings.has(primaryMeaning)) continue;
       usedHanzi.add(h);
       if (primaryMeaning) usedPrimaryMeanings.add(primaryMeaning);
       picked.push(cand);
+      added += 1;
     }
   };
 
-  // Build active HSK band Hanzi set so Tier 1 discoveredWords stay strictly within the active HSK band
+  // Build active HSK band Hanzi set so discoveredWords stay strictly within the active HSK band
   const activeBandHanziSet = new Set();
   const registerBandHanzi = (arr) => {
     if (!Array.isArray(arr)) return;
@@ -1061,6 +1125,8 @@ export function selectPedagogicalDistractors(
   registerBandHanzi(sameHskBandWords);
   registerBandHanzi(sameCourseWords);
   registerBandHanzi(lessonWords);
+  registerBandHanzi(currentLessonWords);
+  registerBandHanzi(pastLessonWords);
 
   const discoveredInBand =
     Array.isArray(discoveredWords) && discoveredWords.length > 0
@@ -1072,22 +1138,68 @@ export function selectPedagogicalDistractors(
         : discoveredWords
       : [];
 
-  // Tier 1 (Known / Active Context): discoveredWords in active band + lessonWords
-  collectFromTier([...discoveredInBand, ...(Array.isArray(lessonWords) ? lessonWords : [])], 0);
+  const safeCurrentLesson = Array.isArray(currentLessonWords) ? currentLessonWords : [];
+  const safePastLesson = Array.isArray(pastLessonWords) ? pastLessonWords : [];
+  const safeLessonWords = Array.isArray(lessonWords) ? lessonWords : [];
 
-  // Tier 2 (Same Course / Same HSK Band Familiarization)
-  collectFromTier(sameCourseWords, 1);
-  collectFromTier(sameHskBandWords, 2);
+  const currentLessonHanziSet = new Set(
+    safeCurrentLesson.map((w) => String(w?.hanzi || w?.simplified || '').trim()).filter(Boolean)
+  );
+  const pastSpiralPool = [
+    ...safePastLesson,
+    ...discoveredInBand.filter((w) => {
+      const h = String(w?.hanzi || w?.simplified || '').trim();
+      return Boolean(h && !currentLessonHanziSet.has(h));
+    })
+  ];
+
+  if (safeCurrentLesson.length > 0) {
+    const hasPastCandidates = pastSpiralPool.some((w) => {
+      const h = String(w?.hanzi || w?.simplified || '').trim();
+      return Boolean(h && h !== targetHanzi);
+    });
+    const reserveOneSporadicPastSlot =
+      safeCount >= 3 && hasPastCandidates && Math.random() < 0.3;
+
+    if (reserveOneSporadicPastSlot) {
+      // Tier 1A: Fill 2 slots from current active lesson first
+      collectFromTier(safeCurrentLesson, 0, safeCount - 1);
+      // Tier 1B: Reserve at most 1 sporadic slot for a past-lesson distractor
+      collectFromTier(pastSpiralPool, 1, 1);
+      // Top up from current lesson if past slot could not be filled, then past spiral fallback
+      collectFromTier(safeCurrentLesson, 0);
+      collectFromTier(pastSpiralPool, 1);
+    } else {
+      // Tier 1A: Current active lesson priority
+      collectFromTier(safeCurrentLesson, 0);
+      // Tier 1B: Past lessons spiral & small-group fallback (e.g. 3-word Group 1)
+      collectFromTier(pastSpiralPool, 1);
+    }
+    if (picked.length < safeCount && safeLessonWords.length > 0) {
+      collectFromTier(safeLessonWords, 2);
+    }
+  } else {
+    // Legacy callers without explicit currentLessonWords: prioritize lessonWords, then past/discovered
+    collectFromTier(safeLessonWords, 0);
+    collectFromTier(pastSpiralPool, 1);
+    collectFromTier(discoveredInBand, 2);
+  }
+
+  // Tier 2 (Same Course / Same HSK Band Familiarization — last-resort fallback)
+  collectFromTier(sameCourseWords, 3);
+  collectFromTier(sameHskBandWords, 4);
 
   // Tier 3 (Safe Fallback): unlockedWords
-  collectFromTier(unlockedWords, 3);
+  collectFromTier(unlockedWords, 5);
 
   // Relax primaryMeaning collision across caller's own pools before ever touching global fallbacks
   // so FALLBACK_CLOZE_DISTRACTORS / UNIT_1_WORDS are never injected when >= 4 unique caller words exist.
   if (picked.length < safeCount) {
     const callerPools = [
-      ...(Array.isArray(discoveredInBand) ? discoveredInBand : []),
-      ...(Array.isArray(lessonWords) ? lessonWords : []),
+      ...safeCurrentLesson,
+      ...safePastLesson,
+      ...discoveredInBand,
+      ...safeLessonWords,
       ...(Array.isArray(sameCourseWords) ? sameCourseWords : []),
       ...(Array.isArray(sameHskBandWords) ? sameHskBandWords : []),
       ...(Array.isArray(unlockedWords) ? unlockedWords : [])
@@ -1105,10 +1217,10 @@ export function selectPedagogicalDistractors(
 
   // Last-resort fallback ONLY when fewer than 4 unique words exist in the caller's pool
   if (picked.length < safeCount) {
-    collectFromTier(FALLBACK_CLOZE_DISTRACTORS, 4);
+    collectFromTier(FALLBACK_CLOZE_DISTRACTORS, 6);
   }
   if (picked.length < safeCount) {
-    collectFromTier(UNIT_1_WORDS, 5);
+    collectFromTier(UNIT_1_WORDS, 7);
   }
 
   return picked.slice(0, safeCount);
@@ -1257,11 +1369,19 @@ export function segmentSentenceIntoRealWords(
   return tokens;
 }
 
+/**
+ * @param {any} [word]
+ * @param {any[]} [knownWordsPool]
+ * @param {any} [prebuiltGenerativeSentence]
+ * @param {{ recordRecency?: boolean }} [options]
+ */
 export function buildSentenceBuilderPuzzle(
   word = UNIT_1_WORDS[0],
   knownWordsPool = [],
-  prebuiltGenerativeSentence = null
+  prebuiltGenerativeSentence = null,
+  options = {}
 ) {
+  const shouldRecordRecency = options?.recordRecency !== false;
   const norm = normalizeWordEntry(word);
   const safePool = Array.isArray(knownWordsPool) ? knownWordsPool : [];
   const hasPool = safePool.length > 0;
@@ -1308,38 +1428,37 @@ export function buildSentenceBuilderPuzzle(
   let isFallbackSimple = false;
   const genTokenPinyinMap = new Map();
 
-  // Priority 1: Prebuilt generative i+0 sentence
+  // Candidate A: Prebuilt generative i+0 sentence
+  let genCandidate = null;
   if (prebuiltGenerativeSentence && Array.isArray(prebuiltGenerativeSentence.tokens)) {
     const genTokens = extractCleanTokens(prebuiltGenerativeSentence.tokens);
     if (genTokens.length >= 2) {
-      prebuiltGenerativeSentence.tokens.forEach((tok) => {
-        if (tok && typeof tok === 'object') {
-          const k = stripSentPunct(tok.hanzi || tok.text || '');
-          if (k && tok.pinyin && !genTokenPinyinMap.has(k)) {
-            genTokenPinyinMap.set(k, tok.pinyin);
-          }
-        }
-      });
-      tokens = genTokens;
-      rawHanzi = String(prebuiltGenerativeSentence.hanzi || genTokens.join('')).trim();
-      cleanSentence = stripSentPunct(rawHanzi);
-      pinyinHint = String(prebuiltGenerativeSentence.pinyin || norm.pinyin || '').trim();
-      englishTranslation = String(
-        prebuiltGenerativeSentence.english || norm.meaning || norm.english || ''
-      ).trim();
+      const genHanzi = String(prebuiltGenerativeSentence.hanzi || genTokens.join('')).trim();
+      genCandidate = {
+        tokens: genTokens,
+        rawHanzi: genHanzi,
+        cleanSentence: stripSentPunct(genHanzi),
+        pinyinHint: String(prebuiltGenerativeSentence.pinyin || norm.pinyin || '').trim(),
+        englishTranslation: String(
+          prebuiltGenerativeSentence.english || norm.meaning || norm.english || ''
+        ).trim(),
+        rawTokenObjs: prebuiltGenerativeSentence.tokens,
+        isFresh: !isRecentlyShownSentence(genHanzi)
+      };
     }
   }
 
-  // Priority 2: i+0 Corpus Mining for target word
-  if (tokens.length < 2 && hasPool) {
+  // Candidate B: i+0 Corpus Mining for target word (limit: 8 so fresh sentences surface cleanly)
+  let corpusCandidate = null;
+  if (hasPool) {
     try {
       const corpusMatches = mineCorpusSentences(safePool, {
         mode: 'i0_only',
         targetWord: norm,
-        limit: 3
+        limit: 8
       });
       if (Array.isArray(corpusMatches) && corpusMatches.length > 0) {
-        const targetMatch = corpusMatches.find((m) => {
+        const validMatches = corpusMatches.filter((m) => {
           const cTokens = extractCleanTokens(m?.tokens);
           if (cTokens.length < 2) return false;
           return Boolean(
@@ -1349,19 +1468,63 @@ export function buildSentenceBuilderPuzzle(
                   String(m?.hanzi || '').includes(norm.hanzi)))
           );
         });
-        if (targetMatch) {
-          tokens = extractCleanTokens(targetMatch.tokens);
-          rawHanzi = String(targetMatch.hanzi || tokens.join('')).trim();
-          cleanSentence = stripSentPunct(rawHanzi);
-          pinyinHint = String(targetMatch.pinyin || norm.pinyin || '').trim();
-          englishTranslation = String(
-            targetMatch.english || norm.meaning || norm.english || ''
-          ).trim();
+        if (validMatches.length > 0) {
+          const freshMatches = validMatches.filter((m) => !isRecentlyShownSentence(m.hanzi));
+          const chosenMatch =
+            freshMatches.length > 0
+              ? freshMatches[Math.floor(Math.random() * freshMatches.length)]
+              : validMatches[Math.floor(Math.random() * validMatches.length)];
+          const cTokens = extractCleanTokens(chosenMatch.tokens);
+          const cHanzi = String(chosenMatch.hanzi || cTokens.join('')).trim();
+          corpusCandidate = {
+            tokens: cTokens,
+            rawHanzi: cHanzi,
+            cleanSentence: stripSentPunct(cHanzi),
+            pinyinHint: String(chosenMatch.pinyin || norm.pinyin || '').trim(),
+            englishTranslation: String(
+              chosenMatch.english || norm.meaning || norm.english || ''
+            ).trim(),
+            isFresh: freshMatches.length > 0
+          };
         }
       }
     } catch (err) {
       console.warn('[buildSentenceBuilderPuzzle] i+0 corpus mining failed:', err);
     }
+  }
+
+  // Alternate ~50/50 when both a valid prebuilt generative sentence and a fresh i+0 corpus sentence exist
+  let chosenSource = null;
+  if (genCandidate && corpusCandidate) {
+    if (corpusCandidate.isFresh && !genCandidate.isFresh) {
+      chosenSource = corpusCandidate;
+    } else if (genCandidate.isFresh && !corpusCandidate.isFresh) {
+      chosenSource = genCandidate;
+    } else {
+      chosenSource = Math.random() < 0.5 ? genCandidate : corpusCandidate;
+    }
+  } else if (genCandidate) {
+    chosenSource = genCandidate;
+  } else if (corpusCandidate) {
+    chosenSource = corpusCandidate;
+  }
+
+  if (chosenSource) {
+    if (Array.isArray(chosenSource.rawTokenObjs)) {
+      chosenSource.rawTokenObjs.forEach((tok) => {
+        if (tok && typeof tok === 'object') {
+          const k = stripSentPunct(tok.hanzi || tok.text || '');
+          if (k && tok.pinyin && !genTokenPinyinMap.has(k)) {
+            genTokenPinyinMap.set(k, tok.pinyin);
+          }
+        }
+      });
+    }
+    tokens = chosenSource.tokens;
+    rawHanzi = chosenSource.rawHanzi;
+    cleanSentence = chosenSource.cleanSentence;
+    pinyinHint = chosenSource.pinyinHint;
+    englishTranslation = chosenSource.englishTranslation;
   }
 
   // Priority 3: Verified Comprehensible Example segmented with real-word FMM
@@ -1401,6 +1564,10 @@ export function buildSentenceBuilderPuzzle(
   // Never synthesize placeholder sentences ("我学习..." / "这是...") — return null when no real sentence exists
   if (tokens.length < 2) {
     return null;
+  }
+
+  if (shouldRecordRecency && rawHanzi) {
+    recordRecentlyShownSentence(rawHanzi);
   }
 
   const masterLexiconMap =
@@ -1552,21 +1719,26 @@ export function buildClozeExerciseData(
   let englishPart = '';
   let pinyinPart = '';
 
-  // Priority 1: Mine a real strictly i+0 corpus sentence containing normTarget.hanzi
+  // Priority 1: Mine a real strictly i+0 corpus sentence containing normTarget.hanzi (preferring unseen sentences)
   if (studiedPool.length > 0 && normTarget.hanzi) {
     try {
       const corpusMatches = mineCorpusSentences(studiedPool, {
         mode: 'i0_only',
         targetWord: normTarget,
-        limit: 3
+        limit: 8
       });
       if (Array.isArray(corpusMatches) && corpusMatches.length > 0) {
-        const targetMatch = corpusMatches.find((m) => {
+        const validMatches = corpusMatches.filter((m) => {
           const h = String(m?.hanzi || '').trim();
           const cleanLen = h.replace(/[，。！？、；：“”‘’!?,.\s]/g, '').length;
           return Boolean(h && h.includes(normTarget.hanzi) && cleanLen > normTarget.hanzi.length);
         });
-        if (targetMatch) {
+        if (validMatches.length > 0) {
+          const freshMatches = validMatches.filter((m) => !isRecentlyShownSentence(m.hanzi));
+          const targetMatch =
+            freshMatches.length > 0
+              ? freshMatches[Math.floor(Math.random() * freshMatches.length)]
+              : validMatches[Math.floor(Math.random() * validMatches.length)];
           mandarinPart = String(targetMatch.hanzi || '').trim();
           englishPart = String(
             targetMatch.english || normTarget.meaning || normTarget.english || ''
@@ -1622,9 +1794,15 @@ export function buildClozeExerciseData(
     return null;
   }
 
+  if (ctxObj.recordRecency !== false) {
+    recordRecentlyShownSentence(mandarinPart);
+  }
+
   const blankSentence = mandarinPart.replace(normTarget.hanzi, '[ ___ ]');
 
   const distractors = selectPedagogicalDistractors(normTarget, 3, {
+    currentLessonWords: ctxObj.currentLessonWords || [],
+    pastLessonWords: ctxObj.pastLessonWords || [],
     discoveredWords: ctxObj.discoveredWords || [],
     lessonWords: [
       ...(Array.isArray(lessonPool) ? lessonPool : []),
@@ -1633,6 +1811,7 @@ export function buildClozeExerciseData(
     sameCourseWords: ctxObj.sameCourseWords || [],
     sameHskBandWords: ctxObj.sameHskBandWords || [],
     unlockedWords: ctxObj.unlockedWords || [],
+    excludeRecentlyUsedHanzi: ctxObj.excludeRecentlyUsedHanzi || null,
     seed: (Number(seed) || 0) + cleanNodeLevel * 3,
     randomize: true
   });
@@ -1654,13 +1833,7 @@ export function buildClozeExerciseData(
     }))
   ];
 
-  const options = [...rawOptions];
-  for (let i = options.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = options[i];
-    options[i] = options[j];
-    options[j] = tmp;
-  }
+  const options = fisherYatesShuffle(rawOptions);
   if (cleanNodeLevel > 0 && options.length > 1) {
     const extraShift = cleanNodeLevel % options.length;
     if (extraShift > 0) {
@@ -1693,7 +1866,7 @@ export function filterWordsWithRealSentenceBuilder(wordsPool = [], knownPool = n
   return wordsPool.filter((w) => {
     if (!w) return false;
     try {
-      return buildSentenceBuilderPuzzle(w, referencePool) !== null;
+      return buildSentenceBuilderPuzzle(w, referencePool, null, { recordRecency: false }) !== null;
     } catch {
       return false;
     }
@@ -1708,10 +1881,14 @@ export function filterWordsWithRealSentenceBuilder(wordsPool = [], knownPool = n
  */
 export function filterWordsWithRealCloze(wordsPool = [], distractorContext = null) {
   if (!Array.isArray(wordsPool) || wordsPool.length === 0) return [];
+  const probeContext =
+    distractorContext && typeof distractorContext === 'object' && !Array.isArray(distractorContext)
+      ? { ...distractorContext, recordRecency: false }
+      : { sameCourseWords: Array.isArray(distractorContext) ? distractorContext : [], recordRecency: false };
   return wordsPool.filter((w) => {
     if (!w) return false;
     try {
-      return buildClozeExerciseData(w, wordsPool, 0, 0, distractorContext) !== null;
+      return buildClozeExerciseData(w, wordsPool, 0, 0, probeContext) !== null;
     } catch {
       return false;
     }
@@ -1939,12 +2116,12 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
   }
 
   if (syllableCount === 1) {
-    const oneSyllablePool = [1, 2, 3, 4, 5].map(formatToneName);
+    const oneSyllablePool = fisherYatesShuffle([1, 2, 3, 4, 5].map(formatToneName));
     for (let i = 0; i < oneSyllablePool.length; i++) {
-      addCandidate(oneSyllablePool[(i + seed) % oneSyllablePool.length]);
+      addCandidate(oneSyllablePool[i]);
     }
   } else if (syllableCount === 2) {
-    const twoSyllablePool = [
+    const twoSyllablePool = fisherYatesShuffle([
       '2nd + 3rd (Sandhi from 3+3)',
       '4th + Neutral',
       '4th + 4th',
@@ -1959,27 +2136,25 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
       '3rd + 2nd',
       '2nd + 4th',
       '3rd + 1st'
-    ];
+    ]);
     for (let i = 0; i < twoSyllablePool.length; i++) {
-      addCandidate(twoSyllablePool[(i + seed) % twoSyllablePool.length]);
+      addCandidate(twoSyllablePool[i]);
     }
   } else {
     // Dynamically synthesize diverse distractors across ALL syllable positions (>= 3)
     // so remaining syllables are never leaked by identical prefixes/suffixes.
     const activeTones = correctPattern.spokenTones || baseTones;
-    const altTonesFor = (origTone, pos) => {
+    const altTonesFor = (origTone) => {
       if (origTone === 5) {
         // Neutral syllables (e.g. 不 in 对不起) are most naturally confused with 4th or 2nd tone
-        return [4, 2, 1, 3];
+        return [4, 2, ...fisherYatesShuffle([1, 3])];
       }
-      const nonOrig = [1, 2, 3, 4].filter((t) => t !== origTone);
-      const rot = Math.abs((Number(seed) || 0) + pos) % nonOrig.length;
-      return nonOrig.map((_, i) => nonOrig[(i + rot) % nonOrig.length]);
+      return fisherYatesShuffle([1, 2, 3, 4].filter((t) => t !== origTone));
     };
 
     // Bucket single-position mutations per syllable index
     const singleByPos = Array.from({ length: syllableCount }, (_, pos) => {
-      const alts = altTonesFor(activeTones[pos], pos);
+      const alts = altTonesFor(activeTones[pos]);
       const list = [];
       for (let i = 0; i < alts.length; i++) {
         const mutated = [...activeTones];
@@ -1990,19 +2165,14 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
       return list;
     });
 
-    // Order positions: prioritize neutral-tone positions first (e.g. middle 不), then rotate remaining by seed
+    // Order positions: prioritize neutral-tone positions first (e.g. middle 不), then shuffle remaining
     const neutralPositions = [];
     const fullPositions = [];
     for (let pos = 0; pos < syllableCount; pos++) {
       if (activeTones[pos] === 5) neutralPositions.push(pos);
       else fullPositions.push(pos);
     }
-    const rotFull =
-      fullPositions.length > 0 ? Math.abs(Number(seed) || 0) % fullPositions.length : 0;
-    const rotatedFull = fullPositions.map(
-      (_, idx) => fullPositions[(idx + rotFull) % fullPositions.length]
-    );
-    const posOrder = [...neutralPositions, ...rotatedFull];
+    const posOrder = [...neutralPositions, ...fisherYatesShuffle(fullPositions)];
 
     // Build 2-position mutations spanning distinct positions (especially combining the 3rd position + neutral/1st)
     const twoPosCandidates = [];
@@ -2059,10 +2229,9 @@ export function buildToneSandhiOptions(word = UNIT_1_WORDS[0], seed = 0) {
     }))
   ];
 
-  const shift = (seed + (word.hanzi?.charCodeAt(0) || 0)) % rawChoices.length;
   return {
     correctPattern,
-    choices: rawChoices.map((_, i) => rawChoices[(i + shift) % rawChoices.length])
+    choices: fisherYatesShuffle(rawChoices)
   };
 }
 
@@ -2074,20 +2243,18 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
 
   const distractorPool =
     basePool.length >= 4 ? basePool : [...basePool, ...FALLBACK_CLOZE_DISTRACTORS];
-  const shuffledSource = [...basePool].sort(() => Math.random() - 0.5);
+  const shuffledSource = fisherYatesShuffle(basePool);
 
-  const pickDistractors = (targetWord, count = 3, seed = 0) => {
+  const pickDistractors = (targetWord, count = 3) => {
     const picked = [];
     const targetPrimaryMeaning = extractPrimaryMeaning(
       targetWord.meaning || targetWord.english
     ).toLowerCase();
     const usedPrimaryMeanings = new Set(targetPrimaryMeaning ? [targetPrimaryMeaning] : []);
+    const shuffledDistractors = fisherYatesShuffle(distractorPool);
 
-    for (let i = 0; i < distractorPool.length && picked.length < count; i++) {
-      const cand = normalizeWordEntry(
-        distractorPool[(i + seed) % distractorPool.length],
-        i
-      );
+    for (let i = 0; i < shuffledDistractors.length && picked.length < count; i++) {
+      const cand = normalizeWordEntry(shuffledDistractors[i], i);
       const candPrimaryMeaning = extractPrimaryMeaning(
         cand.meaning || cand.english
       ).toLowerCase();
@@ -2111,7 +2278,7 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
       shuffledSource[i % shuffledSource.length],
       i
     );
-    const distractors = pickDistractors(word, 3, i * 3 + 1);
+    const distractors = pickDistractors(word, 3);
     const isSentenceListening = i % 2 === 1;
 
     const rawOptions = isSentenceListening
@@ -2144,10 +2311,7 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
           }))
         ];
 
-    const shift = (i + word.hanzi.charCodeAt(0)) % rawOptions.length;
-    const options = rawOptions.map(
-      (_, idx) => rawOptions[(idx + shift) % rawOptions.length]
-    );
+    const options = fisherYatesShuffle(rawOptions);
     const correctOption = options.find((o) => o.isCorrect) || options[0];
 
     questions.push({
@@ -2203,7 +2367,7 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
         correctAnswerText: `${word.hanzi} (${word.pinyin}) in "${cloze.mandarinSentence}"`
       });
     } else {
-      const distractors = pickDistractors(word, 3, j * 5 + 2);
+      const distractors = pickDistractors(word, 3);
       const rawOptions = [
         {
           id: `read_${qNum}_correct`,
@@ -2216,10 +2380,7 @@ export function buildHskMockExamQuestions(unlockedWords = UNIT_1_WORDS) {
           isCorrect: false
         }))
       ];
-      const shift = (j + word.hanzi.charCodeAt(0)) % rawOptions.length;
-      const options = rawOptions.map(
-        (_, idx) => rawOptions[(idx + shift) % rawOptions.length]
-      );
+      const options = fisherYatesShuffle(rawOptions);
       const correctOption = options.find((o) => o.isCorrect) || options[0];
 
       questions.push({
@@ -2923,9 +3084,31 @@ function shuffleArrayWithGuarantee(items = [], shiftFallback = 1) {
   return arr;
 }
 
+const MAX_RECENT_SPIRAL_WORDS = 12;
+const recentSpiralReviewWords = [];
+
+function isRecentSpiralReviewWord(hanzi) {
+  const key = String(hanzi || '').trim();
+  return Boolean(key) && recentSpiralReviewWords.includes(key);
+}
+
+function recordRecentSpiralReviewWords(words = []) {
+  if (!Array.isArray(words)) return;
+  for (let i = 0; i < words.length; i++) {
+    const key = String(words[i]?.hanzi || '').trim();
+    if (!key) continue;
+    const existingIdx = recentSpiralReviewWords.indexOf(key);
+    if (existingIdx !== -1) recentSpiralReviewWords.splice(existingIdx, 1);
+    recentSpiralReviewWords.push(key);
+    while (recentSpiralReviewWords.length > MAX_RECENT_SPIRAL_WORDS) {
+      recentSpiralReviewWords.shift();
+    }
+  }
+}
+
 /**
- * Samples up to `count` items without replacement using each word's
- * `priorityWeight` (`word.priorityWeight || word.linguistics?.priorityWeight || 1.0`).
+ * Samples up to `count` items without replacement using softened `priorityWeight`
+ * and down-weighting recently sampled spiral review words by 0.25x.
  */
 export function sampleWeightedWordsWithoutReplacement(words = [], count = 1) {
   if (!Array.isArray(words) || words.length === 0) return [];
@@ -2938,7 +3121,10 @@ export function sampleWeightedWordsWithoutReplacement(words = [], count = 1) {
   while (selected.length < safeCount && pool.length > 0) {
     const weights = pool.map((w) => {
       const rawW = Number(w?.priorityWeight ?? w?.linguistics?.priorityWeight ?? 1.0);
-      return Number.isFinite(rawW) && rawW > 0 ? rawW : 1.0;
+      const safeRaw = Number.isFinite(rawW) && rawW > 0 ? rawW : 1.0;
+      const softWeight = Math.max(0.25, 1 + (safeRaw - 1) * 0.4);
+      const recencyMult = isRecentSpiralReviewWord(w?.hanzi) ? 0.25 : 1.0;
+      return softWeight * recencyMult;
     });
     const totalWeight = weights.reduce((acc, w) => acc + w, 0);
 
@@ -2960,6 +3146,7 @@ export function sampleWeightedWordsWithoutReplacement(words = [], count = 1) {
     selected.push(pool.splice(chosenIdx, 1)[0]);
   }
 
+  recordRecentSpiralReviewWords(selected);
   return selected;
 }
 
@@ -3542,7 +3729,9 @@ export function buildDynamicModalityQueue(
       if (chosenModality === 'sentence_builder' && isSentenceBuilderPoolReady) {
         try {
           hasRealContextForStep =
-            buildSentenceBuilderPuzzle(stepWord, effectiveUnlockedPool) !== null;
+            buildSentenceBuilderPuzzle(stepWord, effectiveUnlockedPool, null, {
+              recordRecency: false
+            }) !== null;
         } catch {
           hasRealContextForStep = false;
         }
@@ -3550,7 +3739,8 @@ export function buildDynamicModalityQueue(
         try {
           hasRealContextForStep =
             buildClozeExerciseData(stepWord, effectiveUnlockedPool, i, cleanNodeLevel, {
-              discoveredWords: effectiveUnlockedPool
+              discoveredWords: effectiveUnlockedPool,
+              recordRecency: false
             }) !== null;
         } catch {
           hasRealContextForStep = false;
@@ -3727,7 +3917,9 @@ export function buildDynamicModalityQueue(
         if (safeReviewModality === 'sentence_builder' && isSentenceBuilderPoolReady) {
           try {
             hasRealContextForReview =
-              buildSentenceBuilderPuzzle(revStepWord, effectiveUnlockedPool) !== null;
+              buildSentenceBuilderPuzzle(revStepWord, effectiveUnlockedPool, null, {
+                recordRecency: false
+              }) !== null;
           } catch {
             hasRealContextForReview = false;
           }
@@ -3735,7 +3927,8 @@ export function buildDynamicModalityQueue(
           try {
             hasRealContextForReview =
               buildClozeExerciseData(revStepWord, effectiveUnlockedPool, rIdx, cleanNodeLevel, {
-                discoveredWords: effectiveUnlockedPool
+                discoveredWords: effectiveUnlockedPool,
+                recordRecency: false
               }) !== null;
           } catch {
             hasRealContextForReview = false;
@@ -3824,6 +4017,8 @@ export function buildBossQuestionsForWords(
     : {};
 
   const bossDistractorContext = {
+    currentLessonWords: normalizedPool,
+    pastLessonWords: normalizedPastPool,
     discoveredWords: ctxObj.discoveredWords || [],
     lessonWords: [
       ...normalizedPool,
@@ -3835,22 +4030,24 @@ export function buildBossQuestionsForWords(
     unlockedWords: ctxObj.unlockedWords || []
   };
 
+  const recentBossDistractors = new Set();
+
   const createQuestionForWord = (word, idx, isPastReview = false, questionType = 'meaning') => {
     const pickedDistractors = selectPedagogicalDistractors(word, 3, {
       ...bossDistractorContext,
+      excludeRecentlyUsedHanzi: recentBossDistractors,
       seed: idx + cleanNodeLevel * 5,
-      randomize: cleanNodeLevel >= 1
+      randomize: true
+    });
+    recentBossDistractors.clear();
+    pickedDistractors.forEach((d) => {
+      if (d?.hanzi) recentBossDistractors.add(d.hanzi);
     });
     const d1 = pickedDistractors[0] || UNIT_1_WORDS[0];
     const d2 = pickedDistractors[1] || UNIT_1_WORDS[1];
     const d3 = pickedDistractors[2] || UNIT_1_WORDS[2];
 
-    const permuteBossOptions = (opts, baseShift = 0) => {
-      if (cleanNodeLevel >= 1) {
-        return shuffleArrayWithGuarantee(opts, cleanNodeLevel + baseShift + 1);
-      }
-      return opts.map((_, oIdx) => opts[(oIdx + baseShift) % opts.length]);
-    };
+    const permuteBossOptions = (opts) => fisherYatesShuffle(opts);
 
     if (questionType === 'reverse_meaning') {
       const reverseOpts = [
@@ -3989,14 +4186,8 @@ export function buildBossQuestionsForWords(
     };
   };
 
-  // Shuffle normalizedPool BEFORE generating questions so large lessons sample across all words
-  const shuffledNormalizedPool = [...normalizedPool];
-  for (let i = shuffledNormalizedPool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    const tmp = shuffledNormalizedPool[i];
-    shuffledNormalizedPool[i] = shuffledNormalizedPool[j];
-    shuffledNormalizedPool[j] = tmp;
-  }
+  // Shuffle normalizedPool uniformly via Fisher-Yates so large lessons sample across all distinct words
+  const shuffledNormalizedPool = fisherYatesShuffle(normalizedPool);
 
   const questions = [];
   const usedPairs = new Set();
@@ -4006,31 +4197,37 @@ export function buildBossQuestionsForWords(
     usedPairs.add(`${word.id}__${qType}`);
   };
 
-  if (cleanNodeLevel === 0) {
-    // Run 1 (nodeLevel === 0): meaning (Hanzi -> English) and pinyin (Context -> Pinyin & Meaning)
-    shuffledNormalizedPool.forEach((word, idx) => {
-      pushDistinctQuestion(word, idx * 2, 'meaning');
-      pushDistinctQuestion(word, idx * 2 + 1, 'pinyin');
-    });
-  } else if (cleanNodeLevel === 1) {
-    // Run 2 (nodeLevel === 1): include reverse_meaning and cloze alongside shuffled meaning/pinyin turns
-    const run2PrimaryTypes = ['reverse_meaning', 'cloze'];
-    const run2SecondaryTypes = ['pinyin', 'meaning'];
-    shuffledNormalizedPool.forEach((word, idx) => {
-      const firstType = run2PrimaryTypes[idx % run2PrimaryTypes.length];
-      const secondType = run2SecondaryTypes[(idx + 1) % run2SecondaryTypes.length];
-      pushDistinctQuestion(word, idx * 2, firstType);
+  const runTypeCycle =
+    cleanNodeLevel === 0
+      ? ['meaning', 'pinyin']
+      : cleanNodeLevel === 1
+      ? ['reverse_meaning', 'cloze', 'pinyin', 'meaning']
+      : ['cloze', 'reverse_meaning', 'pinyin', 'meaning'];
+
+  // Pass 1: 1 question per distinct word across shuffledNormalizedPool up to baseQuestionCount
+  // (e.g., 15-word lesson covers 6/8/10 distinct words instead of 3-5 words repeated twice)
+  for (
+    let idx = 0;
+    idx < shuffledNormalizedPool.length && questions.length < bossCfg.baseQuestionCount;
+    idx++
+  ) {
+    const word = shuffledNormalizedPool[idx];
+    const firstType = runTypeCycle[idx % runTypeCycle.length];
+    pushDistinctQuestion(word, idx * 2, firstType);
+  }
+
+  // Pass 2: ONLY when the lesson has fewer distinct words than baseQuestionCount,
+  // add a second distinct question type per word before any extra-type filler loop
+  if (questions.length < bossCfg.baseQuestionCount) {
+    for (
+      let idx = 0;
+      idx < shuffledNormalizedPool.length && questions.length < bossCfg.baseQuestionCount;
+      idx++
+    ) {
+      const word = shuffledNormalizedPool[idx];
+      const secondType = runTypeCycle[(idx + 1) % runTypeCycle.length];
       pushDistinctQuestion(word, idx * 2 + 1, secondType);
-    });
-  } else {
-    // Run 3 MAX Trial (nodeLevel >= 2): full shuffled mix of reverse_meaning, cloze, pinyin, and meaning turns
-    const run3Types = ['cloze', 'reverse_meaning', 'pinyin', 'meaning'];
-    shuffledNormalizedPool.forEach((word, idx) => {
-      const firstType = run3Types[(idx * 2 + 1) % run3Types.length];
-      const secondType = run3Types[(idx * 2 + 2) % run3Types.length];
-      pushDistinctQuestion(word, idx * 2, firstType);
-      pushDistinctQuestion(word, idx * 2 + 1, secondType);
-    });
+    }
   }
 
   // If a smaller lesson produces fewer than baseQuestionCount items, expand with distinct
@@ -5329,12 +5526,23 @@ export function rankWeakestDiscoveredWords(candidateWords = [], progress = {}) {
         ? word.linguistics.priorityWeight
         : 1.0;
 
+    const effectiveWeight = 1 + (priorityWeight - 1) * 0.45;
+    const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+    const lastReviewedAt = Number(srsEntry?.lastReviewedAt || 0);
+    const consecutiveCorrect = Number(srsEntry?.consecutiveCorrect || 0);
+    const recencyCooldownPenalty =
+      lastReviewedAt > 0 && Date.now() - lastReviewedAt < FIFTEEN_MINUTES_MS && consecutiveCorrect > 0
+        ? 95
+        : 0;
+
     const lowMasteryScore = (10 - Math.min(10, mastery)) * 10;
     const mistakeScore = totalMistakes * 8 + mistakeRate * 45;
     const lowEaseScore = Math.max(0, 2.5 - easeFactor) * 40;
     const leechBonus = isLeech ? 120 + Math.min(60, lapseCount * 10) : 0;
     const weaknessScore =
-      (lowMasteryScore + mistakeScore + lowEaseScore) * priorityWeight + leechBonus;
+      (lowMasteryScore + mistakeScore + lowEaseScore) * effectiveWeight +
+      leechBonus -
+      recencyCooldownPenalty;
 
     scored.push({
       word,
@@ -6110,22 +6318,22 @@ export function buildClassifierExerciseData(classifierItem, seed = 0, unlockedCl
 
   const chosenDistractors = [];
   if (useStrictUnlockedOnly) {
-    for (let i = 0; i < validUnlockedPool.length && chosenDistractors.length < maxDistractors; i++) {
-      const pick =
-        validUnlockedPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % validUnlockedPool.length];
+    const shuffledUnlocked = fisherYatesShuffle(validUnlockedPool);
+    for (let i = 0; i < shuffledUnlocked.length && chosenDistractors.length < maxDistractors; i++) {
+      const pick = shuffledUnlocked[i];
       if (!chosenDistractors.includes(pick)) {
         chosenDistractors.push(pick);
       }
     }
   } else {
-    validUnlockedPool.forEach((clf) => {
+    fisherYatesShuffle(validUnlockedPool).forEach((clf) => {
       if (chosenDistractors.length < 3 && !chosenDistractors.includes(clf)) {
         chosenDistractors.push(clf);
       }
     });
-    for (let i = 0; i < fallbackPool.length && chosenDistractors.length < 3; i++) {
-      const pick =
-        fallbackPool[(i + seed * 2 + item.nounHanzi.charCodeAt(0)) % fallbackPool.length];
+    const shuffledFallback = fisherYatesShuffle(fallbackPool);
+    for (let i = 0; i < shuffledFallback.length && chosenDistractors.length < 3; i++) {
+      const pick = shuffledFallback[i];
       if (!chosenDistractors.includes(pick)) {
         chosenDistractors.push(pick);
       }
@@ -6149,8 +6357,7 @@ export function buildClassifierExerciseData(classifierItem, seed = 0, unlockedCl
     }))
   ];
 
-  const shift = (seed + item.classifier.charCodeAt(0)) % rawOptions.length;
-  const options = rawOptions.map((_, idx) => rawOptions[(idx + shift) % rawOptions.length]);
+  const options = fisherYatesShuffle(rawOptions);
 
   return {
     ...item,
@@ -6883,16 +7090,9 @@ export function buildDialogueQaExerciseData(dialoguePair, seed = 0, unlockedPair
     const diffTag = others.filter((p) => p.grammarTag !== pair.grammarTag);
     const sameTag = others.filter((p) => p.grammarTag === pair.grammarTag);
 
-    const rotate = (list, offset) => {
-      if (list.length <= 1) return list;
-      const r = Math.abs(Math.floor(offset)) % list.length;
-      return list.map((_, idx) => list[(idx + r) % list.length]);
-    };
-
-    const seedOffset = (Number(seed) || 0) + (pair.questionHanzi?.charCodeAt(0) || 0);
     const orderedCandidates = [
-      ...rotate(diffTag, seedOffset),
-      ...rotate(sameTag, seedOffset)
+      ...fisherYatesShuffle(diffTag),
+      ...fisherYatesShuffle(sameTag)
     ];
 
     for (let i = 0; i < orderedCandidates.length && chosenDistractors.length < 2; i++) {
@@ -6905,7 +7105,9 @@ export function buildDialogueQaExerciseData(dialoguePair, seed = 0, unlockedPair
   }
 
   // Fallback to built-in distractor replies only if fewer than 2 distinct studied replies were found
-  const fallbackReplies = Array.isArray(pair.distractorReplies) ? pair.distractorReplies : [];
+  const fallbackReplies = fisherYatesShuffle(
+    Array.isArray(pair.distractorReplies) ? pair.distractorReplies : []
+  );
   for (let i = 0; i < fallbackReplies.length && chosenDistractors.length < 2; i++) {
     const reply = fallbackReplies[i];
     const replyHz = String(reply?.hanzi || '').trim();
@@ -6931,8 +7133,7 @@ export function buildDialogueQaExerciseData(dialoguePair, seed = 0, unlockedPair
     }))
   ];
 
-  const shift = (seed + pair.questionHanzi.charCodeAt(0)) % rawOptions.length;
-  const options = rawOptions.map((_, idx) => rawOptions[(idx + shift) % rawOptions.length]);
+  const options = fisherYatesShuffle(rawOptions);
 
   return {
     ...pair,
@@ -7802,7 +8003,8 @@ function buildConfusableContextCloze(targetWord, targetHanzi) {
 export function buildConfusableDrillItems(
   unlockedWords = [],
   masterLexiconMap = {},
-  maxItems = 8
+  maxItems = 8,
+  activeLessonWords = []
 ) {
   const normalizedWords = (Array.isArray(unlockedWords) ? unlockedWords : [])
     .filter((w) => w && typeof w.hanzi === 'string' && w.hanzi.trim().length > 0)
@@ -7825,6 +8027,18 @@ export function buildConfusableDrillItems(
         unlockedCharOwners.set(ch, w);
       }
     });
+  });
+
+  // Track studied active-lesson words & characters for tier-1 prioritization (never leaks unstudied words)
+  const activeStudiedHanziSet = new Set();
+  const activeStudiedCharSet = new Set();
+  (Array.isArray(activeLessonWords) ? activeLessonWords : []).forEach((w) => {
+    const hz = String(typeof w === 'string' ? w : w?.hanzi || '').trim();
+    if (!hz || !unlockedByHanzi.has(hz)) return;
+    activeStudiedHanziSet.add(hz);
+    Array.from(hz)
+      .filter((ch) => /[\u4e00-\u9fff]/.test(ch))
+      .forEach((ch) => activeStudiedCharSet.add(ch));
   });
 
   const singleCharUnlockedList = normalizedWords.filter(
@@ -7948,14 +8162,27 @@ export function buildConfusableDrillItems(
     };
   };
 
-  // Strictly gate curated confusable groups to groups with >= 2 studied characters
-  const eligibleCuratedGroups = shuffleList(
-    CURATED_CONFUSABLE_GROUPS.filter((group) => countStudiedCharsInGroup(group) >= 2)
+  // Strictly gate curated confusable groups to groups with >= 2 studied characters,
+  // prioritizing groups containing at least one studied active-lesson character first
+  const rawEligibleCurated = CURATED_CONFUSABLE_GROUPS.filter(
+    (group) => countStudiedCharsInGroup(group) >= 2
   );
+  const groupHasActiveChar = (group) =>
+    activeStudiedCharSet.size > 0 &&
+    Array.isArray(group?.chars) &&
+    group.chars.some((ch) => activeStudiedCharSet.has(ch));
+  const eligibleCuratedGroups = [
+    ...shuffleList(rawEligibleCurated.filter(groupHasActiveChar)),
+    ...shuffleList(rawEligibleCurated.filter((g) => !groupHasActiveChar(g)))
+  ];
 
-  // Pass 1: Curated sets matching exact single-char unlocked words first
+  // Pass 1: Curated sets matching exact single-char unlocked words first (active-lesson chars first)
   for (const group of eligibleCuratedGroups) {
-    const exactMatches = shuffleList(group.chars.filter((ch) => unlockedByHanzi.has(ch)));
+    const allExact = group.chars.filter((ch) => unlockedByHanzi.has(ch));
+    const exactMatches = [
+      ...shuffleList(allExact.filter((ch) => activeStudiedCharSet.has(ch))),
+      ...shuffleList(allExact.filter((ch) => !activeStudiedCharSet.has(ch)))
+    ];
     for (const ch of exactMatches) {
       const built = buildCuratedItemForChar(group, ch, unlockedByHanzi.get(ch));
       if (built) {
@@ -7965,7 +8192,7 @@ export function buildConfusableDrillItems(
     }
   }
 
-  // Pass 2: Dynamic homophone / near-homophone mining across unlocked words (shuffled before slicing)
+  // Pass 2: Dynamic homophone / near-homophone mining across unlocked words (active-lesson buckets first)
   const tonelessBuckets = new Map();
   normalizedWords.forEach((w) => {
     const hz = w.hanzi.trim();
@@ -7983,9 +8210,22 @@ export function buildConfusableDrillItems(
     }
   });
 
-  const shuffledBucketEntries = shuffleList(Array.from(tonelessBuckets.entries()));
+  const rawBucketEntries = Array.from(tonelessBuckets.entries());
+  const bucketHasActive = ([, list]) =>
+    activeStudiedHanziSet.size > 0 &&
+    list.some((w) => activeStudiedHanziSet.has(w.hanzi.trim()));
+  const shuffledBucketEntries = [
+    ...shuffleList(rawBucketEntries.filter(bucketHasActive)),
+    ...shuffleList(rawBucketEntries.filter((e) => !bucketHasActive(e)))
+  ];
   shuffledBucketEntries.forEach(([bucketKey, rawBucketWords]) => {
-    const bucketWords = shuffleList(rawBucketWords);
+    const activeInBucket = shuffleList(
+      rawBucketWords.filter((w) => activeStudiedHanziSet.has(w.hanzi.trim()))
+    );
+    const otherInBucket = shuffleList(
+      rawBucketWords.filter((w) => !activeStudiedHanziSet.has(w.hanzi.trim()))
+    );
+    const bucketWords = [...activeInBucket, ...otherInBucket];
     if (bucketWords.length < 2) return;
     const baseSyllable = bucketKey.split('::')[1] || '';
     const targetWord = bucketWords.find((w) => !usedTargets.has(w.hanzi.trim()));
@@ -8104,17 +8344,40 @@ export function buildConfusableDrillItems(
     }
   }
 
-  // Interleave shuffled visual and homophone items cleanly, then cap to maxItems
-  const visualItems = shuffleList(items.filter((it) => it.contrastType === 'visual'));
-  const homophoneItems = shuffleList(items.filter((it) => it.contrastType === 'homophone'));
-  const interleaved = [];
-  const maxLen = Math.max(visualItems.length, homophoneItems.length);
-  for (let i = 0; i < maxLen; i++) {
-    if (visualItems[i]) interleaved.push(visualItems[i]);
-    if (homophoneItems[i]) interleaved.push(homophoneItems[i]);
-  }
+  // Interleave shuffled visual and homophone items, prioritizing active-lesson items first
+  const itemHasActiveOverlap = (it) => {
+    if (activeStudiedHanziSet.size === 0 && activeStudiedCharSet.size === 0) return false;
+    const tHz = String(it?.targetWord?.hanzi || '').trim();
+    if (activeStudiedHanziSet.has(tHz)) return true;
+    if (Array.from(tHz).some((ch) => activeStudiedCharSet.has(ch))) return true;
+    if (
+      Array.isArray(it?.options) &&
+      it.options.some((opt) => {
+        const oh = String(opt?.hanzi || '').trim();
+        return activeStudiedHanziSet.has(oh) || Array.from(oh).some((ch) => activeStudiedCharSet.has(ch));
+      })
+    ) {
+      return true;
+    }
+    return false;
+  };
 
-  return interleaved.slice(0, Math.max(1, maxItems));
+  const interleaveBucket = (bucket) => {
+    const visual = shuffleList(bucket.filter((it) => it.contrastType === 'visual'));
+    const homophone = shuffleList(bucket.filter((it) => it.contrastType === 'homophone'));
+    const out = [];
+    const maxLen = Math.max(visual.length, homophone.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (visual[i]) out.push(visual[i]);
+      if (homophone[i]) out.push(homophone[i]);
+    }
+    return out;
+  };
+
+  const activeTierItems = interleaveBucket(items.filter(itemHasActiveOverlap));
+  const pastTierItems = interleaveBucket(items.filter((it) => !itemHasActiveOverlap(it)));
+
+  return [...activeTierItems, ...pastTierItems].slice(0, Math.max(1, maxItems));
 }
 
 

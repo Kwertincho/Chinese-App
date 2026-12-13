@@ -25,7 +25,9 @@ import {
   mineCorpusSentences,
   minedSentenceToOpenClozeItem,
   minedSentenceToTranslationItem,
-  minedSentenceToMicroReadingPassage
+  minedSentenceToMicroReadingPassage,
+  recordRecentlyShownSentence,
+  isRecentlyShownSentence
 } from './corpusMiner.js';
 
 const SCHEMA_BY_ID = new Map(GRAMMAR_SCHEMAS.map((s) => [s.id, s]));
@@ -70,7 +72,7 @@ function weightedShuffleWords(arr = []) {
   const pool = [...arr];
   const ordered = [];
   while (pool.length > 0) {
-    const weights = pool.map((w) => getWordPriorityWeight(w));
+    const weights = pool.map((w) => Math.max(0.25, 1 + (getWordPriorityWeight(w) - 1) * 0.35));
     const total = weights.reduce((acc, w) => acc + w, 0);
     if (total <= 0) {
       ordered.push(...shuffleCopy(pool));
@@ -90,11 +92,11 @@ function weightedShuffleWords(arr = []) {
   return ordered;
 }
 
-function scoreCandidateWord(word, { focusSet, srsSet }) {
-  const priorityWeight = getWordPriorityWeight(word);
-  let score = (0.4 + Math.random()) * priorityWeight * 1.5;
-  if (focusSet?.has(word.hanzi)) score += 6 * Math.max(0.75, priorityWeight);
-  if (srsSet?.has(word.hanzi)) score += 3.5 * Math.max(0.75, priorityWeight);
+export function scoreCandidateWord(word, { focusSet = null, srsSet = null } = {}) {
+  const softWeight = Math.max(0.25, 1 + (getWordPriorityWeight(word) - 1) * 0.3);
+  let score = Math.random() * 2.4 * softWeight;
+  if (focusSet?.has(word.hanzi)) score += 2.2;
+  if (srsSet?.has(word.hanzi)) score += 1.4;
   return score;
 }
 
@@ -359,6 +361,8 @@ export function generateSentenceForWord(
     ];
   }
 
+  let fallbackRecent = null;
+
   for (let i = 0; i < candidateSchemas.length; i++) {
     const schema = candidateSchemas[i];
     try {
@@ -369,11 +373,24 @@ export function generateSentenceForWord(
       });
       if (slots) {
         const finalized = finalizeGeneratedSentence(schema, slots, poolMap, enrichedTarget);
-        if (finalized) return finalized;
+        if (finalized) {
+          if (!isRecentlyShownSentence(finalized.hanzi)) {
+            recordRecentlyShownSentence(finalized.hanzi);
+            return finalized;
+          }
+          if (!fallbackRecent) {
+            fallbackRecent = finalized;
+          }
+        }
       }
     } catch (err) {
       console.warn('[GrammarEngine] generateSentenceForWord schema failed:', schema?.id, err);
     }
+  }
+
+  if (fallbackRecent) {
+    recordRecentlyShownSentence(fallbackRecent.hanzi);
+    return fallbackRecent;
   }
 
   return null;
@@ -621,6 +638,7 @@ export function generateSyntaxTransformItem(enrichedUnlockedWords = [], focusWor
     : null;
 
   const shuffledPairs = shuffleCopy(SYNTAX_TRANSFORM_PAIRS);
+  let fallbackRecentItem = null;
 
   for (let i = 0; i < shuffledPairs.length; i++) {
     const pair = shuffledPairs[i];
@@ -692,7 +710,7 @@ export function generateSyntaxTransformItem(enrichedUnlockedWords = [], focusWor
       );
       if (!baseSentence || !expectedSentence) continue;
 
-      return {
+      const candidate = {
         id: `xform_${pair.transformType}_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
         transformType: pair.transformType,
         baseSentence,
@@ -700,9 +718,27 @@ export function generateSyntaxTransformItem(enrichedUnlockedWords = [], focusWor
         targetGrammarPoint: expectedSentence.grammarPoint,
         expectedSentence
       };
+
+      if (
+        isRecentlyShownSentence(baseSentence.hanzi) ||
+        isRecentlyShownSentence(expectedSentence.hanzi)
+      ) {
+        if (!fallbackRecentItem) fallbackRecentItem = candidate;
+        continue;
+      }
+
+      recordRecentlyShownSentence(baseSentence.hanzi);
+      recordRecentlyShownSentence(expectedSentence.hanzi);
+      return candidate;
     } catch (err) {
       console.warn('[GrammarEngine] generateSyntaxTransformItem pair failed:', pair?.transformType, err);
     }
+  }
+
+  if (fallbackRecentItem) {
+    recordRecentlyShownSentence(fallbackRecentItem.baseSentence?.hanzi);
+    recordRecentlyShownSentence(fallbackRecentItem.expectedSentence?.hanzi);
+    return fallbackRecentItem;
   }
 
   return null;
@@ -1013,13 +1049,25 @@ export function generateErrorSpotterItem(enrichedUnlockedWords = [], focusWord =
     }
   ]);
 
+  let fallbackRecentItem = null;
   for (let i = 0; i < builders.length; i++) {
     try {
       const item = builders[i]();
-      if (item) return item;
+      if (!item) continue;
+      if (isRecentlyShownSentence(item.correctedHanzi)) {
+        if (!fallbackRecentItem) fallbackRecentItem = item;
+        continue;
+      }
+      recordRecentlyShownSentence(item.correctedHanzi);
+      return item;
     } catch (err) {
       console.warn('[GrammarEngine] generateErrorSpotterItem builder failed:', err);
     }
+  }
+
+  if (fallbackRecentItem) {
+    recordRecentlyShownSentence(fallbackRecentItem.correctedHanzi);
+    return fallbackRecentItem;
   }
 
   return null;
@@ -1033,10 +1081,15 @@ export function generateErrorSpotterItem(enrichedUnlockedWords = [], focusWord =
  * Generates a targeted `离合词` exercise strictly gated on unlocked separable verbs
  * (e.g. 上课 → 上了课 / 上中文课, 睡觉 → 睡了觉, 看病 → 看了病).
  */
-export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
+export function generateSeparableVerbLabItem(enrichedUnlockedWords = [], focusWords = []) {
   const pool = normalizeUnlockedPool(enrichedUnlockedWords);
   if (pool.length === 0) return null;
   const poolMap = buildUnlockedPoolMap(pool);
+  const focusSet = new Set(
+    (Array.isArray(focusWords) ? focusWords : [])
+      .map((w) => (typeof w === 'string' ? w : w?.hanzi))
+      .filter(Boolean)
+  );
 
   const unlockedSeparables = pool.filter(
     (w) =>
@@ -1046,8 +1099,24 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
   );
   if (unlockedSeparables.length === 0) return null;
 
-  const shuffledSep = weightedShuffleWords(unlockedSeparables);
+  const focusSeparables = unlockedSeparables.filter((w) => focusSet.has(w.hanzi));
+  const otherSeparables = unlockedSeparables.filter((w) => !focusSet.has(w.hanzi));
+  const shuffledSep =
+    focusSeparables.length > 0 && Math.random() < 0.7
+      ? [...weightedShuffleWords(focusSeparables), ...weightedShuffleWords(otherSeparables)]
+      : weightedShuffleWords(unlockedSeparables);
   const le = getParticleEntry('了', poolMap);
+  let fallbackRecentItem = null;
+
+  const acceptOrDefer = (candidate) => {
+    if (!candidate) return null;
+    if (isRecentlyShownSentence(candidate.targetHanzi)) {
+      if (!fallbackRecentItem) fallbackRecentItem = candidate;
+      return null;
+    }
+    recordRecentlyShownSentence(candidate.targetHanzi);
+    return candidate;
+  };
 
   for (let i = 0; i < shuffledSep.length; i++) {
     try {
@@ -1056,15 +1125,19 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
       if (!parts) continue;
 
       // Try modifier insertion first if an unlocked modifier matches (e.g., 上中文课, 看汉语书)
-      const matchingMod = weightedShuffleWords(pool).find((m) =>
-        doesModifierMatchSeparable(sepWord, m)
-      );
+      const matchingMods = pool.filter((m) => doesModifierMatchSeparable(sepWord, m));
+      const focusMatchingMods = matchingMods.filter((m) => focusSet.has(m.hanzi));
+      const matchingMod =
+        focusMatchingMods.length > 0 && Math.random() < 0.7
+          ? weightedShuffleWords(focusMatchingMods)[0]
+          : weightedShuffleWords(matchingMods)[0];
       const preferModifier = Boolean(matchingMod) && (!le || Math.random() < 0.5);
 
       if (preferModifier && matchingMod) {
         const modSchema = SCHEMA_BY_ID.get('separable_modifier');
         const slots = findSlotAssignment(modSchema, pool, poolMap, {
-          fixedSlots: { separableVerb: sepWord, modifier: matchingMod }
+          fixedSlots: { separableVerb: sepWord, modifier: matchingMod },
+          focusSet: focusSet.size > 0 ? focusSet : null
         });
         if (slots) {
           const realized = finalizeGeneratedSentence(modSchema, slots, poolMap, sepWord);
@@ -1074,7 +1147,7 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
             const wrong2 = `${matchingMod.hanzi}${sepWord.hanzi}`;
             const wrong3 = `${parts.v2}${matchingMod.hanzi}${parts.v1}`;
 
-            return {
+            const accepted = acceptOrDefer({
               id: `seplab_mod_${sepWord.hanzi}_${Date.now()}`,
               labType: 'insert_modifier',
               separableWord: sepWord,
@@ -1093,7 +1166,8 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
                 { id: 'sep_w3', hanzi: wrong3, isCorrect: false }
               ]),
               explanation: `${sepWord.hanzi} splits into ${parts.v1} + ${parts.v2} (离合词), placing "${matchingMod.hanzi}" inside: ${correctForm} (${realized.hanzi}).`
-            };
+            });
+            if (accepted) return accepted;
           }
         }
       }
@@ -1102,7 +1176,8 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
       if (le) {
         const leSchema = SCHEMA_BY_ID.get('separable_le');
         const slots = findSlotAssignment(leSchema, pool, poolMap, {
-          fixedSlots: { separableVerb: sepWord }
+          fixedSlots: { separableVerb: sepWord },
+          focusSet: focusSet.size > 0 ? focusSet : null
         });
         const subj =
           slots?.subject ||
@@ -1117,7 +1192,7 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
             const wrong2 = `${parts.v2}了${parts.v1}`;
             const wrong3 = `${parts.v1}${parts.v2}了${parts.v2}`;
 
-            return {
+            const accepted = acceptOrDefer({
               id: `seplab_le_${sepWord.hanzi}_${Date.now()}`,
               labType: 'insert_le',
               separableWord: sepWord,
@@ -1136,7 +1211,8 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
                 { id: 'sep_w3', hanzi: wrong3, isCorrect: false }
               ]),
               explanation: `Insert aspect particle 了 directly after the verb character "${parts.v1}" inside ${sepWord.hanzi}: ${correctForm} (${realized.hanzi}).`
-            };
+            });
+            if (accepted) return accepted;
           }
         } else if (subj) {
           // Fallback when no past-time word (like 昨天) is unlocked yet: S + V1 + 了 + V2。
@@ -1153,7 +1229,7 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
             .join(' ');
           const english = `${subjText[0].toUpperCase()}${subjText.slice(1)} ${pastEn}.`;
 
-          return {
+          const accepted = acceptOrDefer({
             id: `seplab_le_short_${sepWord.hanzi}_${Date.now()}`,
             labType: 'insert_le',
             separableWord: sepWord,
@@ -1177,12 +1253,18 @@ export function generateSeparableVerbLabItem(enrichedUnlockedWords = []) {
               { id: 'sep_w3', hanzi: `${parts.v1}${parts.v2}了${parts.v2}`, isCorrect: false }
             ]),
             explanation: `Insert 了 between "${parts.v1}" and "${parts.v2}" in ${sepWord.hanzi} → ${correctForm} (${hanzi}).`
-          };
+          });
+          if (accepted) return accepted;
         }
       }
     } catch (err) {
       console.warn('[GrammarEngine] generateSeparableVerbLabItem failed:', err);
     }
+  }
+
+  if (fallbackRecentItem) {
+    recordRecentlyShownSentence(fallbackRecentItem.targetHanzi);
+    return fallbackRecentItem;
   }
 
   return null;
@@ -1356,21 +1438,30 @@ function buildComprehensionQuestionFromSentence(
   return null;
 }
 
-function buildProceduralMicroReadingPassage(pool) {
+function buildProceduralMicroReadingPassage(pool, focusWords = []) {
   const poolMap = buildUnlockedPoolMap(pool);
-
-  const protagonists = weightedShuffleWords(
-    pool.filter(
-      (w) =>
-        (getWordPos(w) === 'pron' &&
-          hasFeature(w, 'human') &&
-          hasFeature(w, 'singular') &&
-          ['我', '他', '她'].includes(w.hanzi)) ||
-        (getWordPos(w) === 'noun' &&
-          hasFeature(w, 'human') &&
-          ['爸爸', '妈妈', '朋友', '老师', '学生', '同学'].includes(w.hanzi))
-    )
+  const focusSet = new Set(
+    (Array.isArray(focusWords) ? focusWords : [])
+      .map((w) => (typeof w === 'string' ? w : w?.hanzi))
+      .filter(Boolean)
   );
+
+  const allProtagonists = pool.filter(
+    (w) =>
+      (getWordPos(w) === 'pron' &&
+        hasFeature(w, 'human') &&
+        hasFeature(w, 'singular') &&
+        ['我', '他', '她'].includes(w.hanzi)) ||
+      (getWordPos(w) === 'noun' &&
+        hasFeature(w, 'human') &&
+        ['爸爸', '妈妈', '朋友', '老师', '学生', '同学'].includes(w.hanzi))
+  );
+  const focusProtagonists = allProtagonists.filter((w) => focusSet.has(w.hanzi));
+  const otherProtagonists = allProtagonists.filter((w) => !focusSet.has(w.hanzi));
+  const protagonists =
+    focusProtagonists.length > 0 && Math.random() < 0.7
+      ? [...weightedShuffleWords(focusProtagonists), ...weightedShuffleWords(otherProtagonists)]
+      : weightedShuffleWords(allProtagonists);
   if (protagonists.length === 0) return null;
 
   const beatSchemaGroups = [
@@ -1391,6 +1482,8 @@ function buildProceduralMicroReadingPassage(pool) {
 
     for (let beat = 0; beat < beatSchemaGroups.length; beat++) {
       const schemaCandidates = shuffleCopy(beatSchemaGroups[beat]);
+      let beatFallbackRecent = null;
+      let pickedUnseen = false;
       for (let sIdx = 0; sIdx < schemaCandidates.length; sIdx++) {
         const sid = schemaCandidates[sIdx];
         if (usedSchemas.has(sid)) continue;
@@ -1402,20 +1495,32 @@ function buildProceduralMicroReadingPassage(pool) {
 
         try {
           const slots = findSlotAssignment(schema, pool, poolMap, {
-            fixedSlots: { subject: protagonist }
+            fixedSlots: { subject: protagonist },
+            focusSet: focusSet.size > 0 ? focusSet : null
           });
           if (!slots) continue;
 
           const realized = finalizeGeneratedSentence(schema, slots, poolMap, protagonist);
           if (!realized || seenHanzi.has(realized.hanzi)) continue;
 
+          if (isRecentlyShownSentence(realized.hanzi)) {
+            if (!beatFallbackRecent) beatFallbackRecent = { realized, sid };
+            continue;
+          }
+
           seenHanzi.add(realized.hanzi);
           usedSchemas.add(sid);
           sentences.push(realized);
+          pickedUnseen = true;
           break;
         } catch (err) {
           console.warn('[GrammarEngine] Micro-reading beat failed:', sid, err);
         }
+      }
+      if (!pickedUnseen && beatFallbackRecent) {
+        seenHanzi.add(beatFallbackRecent.realized.hanzi);
+        usedSchemas.add(beatFallbackRecent.sid);
+        sentences.push(beatFallbackRecent.realized);
       }
     }
 
@@ -1442,6 +1547,10 @@ function buildProceduralMicroReadingPassage(pool) {
 
     if (questions.length < 2) continue;
 
+    sentences.forEach((s) => {
+      if (s?.hanzi) recordRecentlyShownSentence(s.hanzi);
+    });
+
     return {
       id: `passage_${protagonist.hanzi}_${Date.now()}`,
       title: `Daily Snapshot • ${protagonist.hanzi}`,
@@ -1465,14 +1574,19 @@ function buildProceduralMicroReadingPassage(pool) {
  * ~50% procedural passages when both are available.
  * @param {any[]} [enrichedUnlockedWords]
  * @param {any} [focusWord]
+ * @param {any[]} [focusWords]
  */
-export function generateMicroReadingPassage(enrichedUnlockedWords = [], focusWord = null) {
+export function generateMicroReadingPassage(
+  enrichedUnlockedWords = [],
+  focusWord = null,
+  focusWords = []
+) {
   const pool = normalizeUnlockedPool(enrichedUnlockedWords);
   if (pool.length < 6) return null;
 
   const tryCorpus = () => {
     try {
-      const corpusPassage = minedSentenceToMicroReadingPassage(pool, focusWord);
+      const corpusPassage = minedSentenceToMicroReadingPassage(pool, focusWord, focusWords);
       if (
         corpusPassage &&
         Array.isArray(corpusPassage.sentences) &&
@@ -1490,9 +1604,9 @@ export function generateMicroReadingPassage(enrichedUnlockedWords = [], focusWor
 
   const preferCorpus = Math.random() < 0.5;
   if (preferCorpus) {
-    return tryCorpus() || buildProceduralMicroReadingPassage(pool);
+    return tryCorpus() || buildProceduralMicroReadingPassage(pool, focusWords);
   }
-  return buildProceduralMicroReadingPassage(pool) || tryCorpus();
+  return buildProceduralMicroReadingPassage(pool, focusWords) || tryCorpus();
 }
 
 // ============================================================================
@@ -1667,35 +1781,36 @@ function tokenizeSentenceForCloze(sentence, poolMap, maxWordLen = 4) {
   return tokens;
 }
 
-function scoreBlankCandidate(token, tier, rng = Math.random) {
+function scoreBlankCandidate(token, tier, rng = Math.random, excludeBlankHanziSet = null) {
   const h = token.hanzi;
   const pos = token.pos || '';
   const isDiscourse = PARAGRAPH_CLOZE_DISCOURSE_SET.has(h);
   const isParticle = PARAGRAPH_CLOZE_PARTICLE_SET.has(h);
   const nextRand = typeof rng === 'function' ? rng : Math.random;
-  let score = 5 + nextRand() * 6;
+  let score = 5 + nextRand() * 26;
 
   if (tier === 3) {
-    if (isDiscourse) score += 70;
-    else if (['conj', 'prep', 'modal', 'classifier', 'particle', 'verb'].includes(pos)) score += 32;
-    else if (isParticle) score += 26;
-    else if (['adj', 'adv'].includes(pos)) score += 18;
+    if (isDiscourse) score += 34;
+    else if (['conj', 'prep', 'modal', 'classifier', 'particle', 'verb'].includes(pos)) score += 22;
+    else if (isParticle) score += 20;
+    else if (['adj', 'adv'].includes(pos)) score += 16;
     else if (pos === 'noun' || pos === 'place' || pos === 'time') score += 12;
   } else if (tier === 2) {
-    if (['verb', 'particle', 'classifier', 'conj', 'prep', 'modal'].includes(pos)) score += 38;
-    else if (isDiscourse) score += 34;
-    else if (isParticle) score += 28;
-    else if (['adj', 'adv'].includes(pos)) score += 18;
+    if (['verb', 'particle', 'classifier', 'conj', 'prep', 'modal'].includes(pos)) score += 22;
+    else if (isDiscourse) score += 24;
+    else if (isParticle) score += 20;
+    else if (['adj', 'adv'].includes(pos)) score += 16;
     else if (['noun', 'place', 'time'].includes(pos)) score += 12;
   } else {
-    if (['verb', 'adj', 'noun', 'classifier', 'particle', 'time', 'place'].includes(pos)) score += 26;
-    else if (isDiscourse || isParticle) score += 20;
+    if (['verb', 'adj', 'noun', 'classifier', 'particle', 'time', 'place'].includes(pos)) score += 18;
+    else if (isDiscourse || isParticle) score += 16;
     else if (pos === 'pron') score += 4;
   }
 
   // Slight preference against blanking ultra-generic pronouns when richer tokens exist
   if (['我', '你', '他', '她'].includes(h)) score -= 10;
-  if (h.length >= 2) score += 4;
+  if (h.length >= 2) score += 3;
+  if (excludeBlankHanziSet && excludeBlankHanziSet.has(h)) score -= 30;
   return score;
 }
 
@@ -1704,12 +1819,24 @@ function scoreBlankCandidate(token, tier, rng = Math.random) {
  * or converts custom lesson dialogue/essay lines into an interactive cloze card.
  *
  * @param {any[]} [enrichedStudiedWords]
- * @param {{ customSentences?: any[] | null, title?: string, seed?: number }} [options]
+ * @param {{ customSentences?: any[] | null, title?: string, seed?: number, focusWords?: any[], excludeBlankHanziSet?: Set<string> | string[] | null }} [options]
  */
 export function generateParagraphClozeItem(enrichedStudiedWords = [], options = {}) {
   try {
     const pool = normalizeUnlockedPool(enrichedStudiedWords);
     const poolMap = buildUnlockedPoolMap(pool);
+    const focusWordsList = Array.isArray(options?.focusWords) ? options.focusWords : [];
+    const focusSet = new Set(
+      focusWordsList
+        .map((w) => (typeof w === 'string' ? w : w?.hanzi))
+        .filter(Boolean)
+    );
+    const excludeBlankHanziSet =
+      options?.excludeBlankHanziSet instanceof Set
+        ? options.excludeBlankHanziSet
+        : Array.isArray(options?.excludeBlankHanziSet)
+        ? new Set(options.excludeBlankHanziSet.filter(Boolean))
+        : null;
     const customSentences = Array.isArray(options?.customSentences)
       ? options.customSentences.filter((s) => s && typeof s.hanzi === 'string' && s.hanzi.trim())
       : null;
@@ -1789,6 +1916,8 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
         speaker: String(rawSent?.speaker || '').trim(),
         tokens,
         sourceType: srcType,
+        hasFocus: focusSet.size > 0 && tokens.some((t) => focusSet.has(t.hanzi)),
+        isRecent: !isCustom && !hasSeed && isRecentlyShownSentence(h),
         hasDiscourse: tokens.some((t) => t.isStudied && PARAGRAPH_CLOZE_DISCOURSE_SET.has(t.hanzi))
       });
     };
@@ -1796,9 +1925,13 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
     if (isCustom) {
       activeCustomWindow.forEach((line) => pushCandidate(line, 'custom_dialogue'));
     } else {
-      // 1. Mine strictly i+0 natural corpus sentences
+      // 1. Mine strictly i+0 natural corpus sentences (prioritizing focusWords when supplied)
       try {
-        const mined = mineCorpusSentences(pool, { mode: 'i0_only', limit: 14 });
+        const mined = mineCorpusSentences(pool, {
+          mode: 'i0_only',
+          focusHanziSet: focusSet.size > 0 ? focusSet : null,
+          limit: 14
+        });
         for (let i = 0; i < mined.length; i++) {
           pushCandidate(mined[i], 'corpus');
         }
@@ -1812,19 +1945,27 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
         for (let i = 0; i < discourseSchemas.length && candidateSentences.length < 14; i++) {
           const schema = SCHEMA_BY_ID.get(discourseSchemas[i]);
           if (!schema || !checkRequiredParticlesUnlocked(schema, poolMap)) continue;
-          const slots = findSlotAssignment(schema, pool, poolMap, { deterministic: hasSeed });
+          const slots = findSlotAssignment(schema, pool, poolMap, {
+            deterministic: hasSeed,
+            focusSet: focusSet.size > 0 ? focusSet : null
+          });
           if (!slots) continue;
           const realized = finalizeGeneratedSentence(schema, slots, poolMap);
           if (realized) pushCandidate(realized, 'procedural');
         }
       }
 
-      // 3. Supplement with diverse schema-generated sentences from the studied pool
-      const shuffledPool = hasSeed ? shuffleCopyWithRng(pool, rng) : weightedShuffleWords(pool);
+      // 3. Supplement with diverse schema-generated sentences prioritizing focusWords first
+      const focusPool = pool.filter((w) => focusSet.has(w.hanzi));
+      const nonFocusPool = pool.filter((w) => !focusSet.has(w.hanzi));
+      const shuffledPool = hasSeed
+        ? [...shuffleCopyWithRng(focusPool, rng), ...shuffleCopyWithRng(nonFocusPool, rng)]
+        : [...weightedShuffleWords(focusPool), ...weightedShuffleWords(nonFocusPool)];
       const usedSchemas = [];
       for (let i = 0; i < shuffledPool.length && candidateSentences.length < 12; i++) {
         const sent = generateSentenceForWord(shuffledPool[i], pool, {
-          excludeSchemaIds: usedSchemas
+          excludeSchemaIds: usedSchemas,
+          focusWords: focusWordsList
         });
         if (sent) {
           usedSchemas.push(sent.schemaId);
@@ -1834,7 +1975,9 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
 
       // 4. Second pass allowing schema reuse (ensures small 12-18 word pools still get 2-3 sentences)
       for (let i = 0; i < shuffledPool.length && candidateSentences.length < Math.max(targetSentences + 2, 5); i++) {
-        const sent = generateSentenceForWord(shuffledPool[i], pool);
+        const sent = generateSentenceForWord(shuffledPool[i], pool, {
+          focusWords: focusWordsList
+        });
         if (sent) pushCandidate(sent, 'procedural');
       }
     }
@@ -1843,18 +1986,42 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
       return null;
     }
 
-    // Order candidates: for Tier 3 prefer sentences containing studied discourse connectors
-    const orderedCandidates = isCustom
-      ? candidateSentences
-      : tier === 3
+    // Order candidates: prioritize fresh unseen sentences containing focusWords (~70% target) while rotating via recency
+    const orderGroup = (list) =>
+      tier === 3
         ? [
-            ...shuffleCopyWithRng(candidateSentences.filter((s) => s.hasDiscourse), rng),
-            ...shuffleCopyWithRng(candidateSentences.filter((s) => !s.hasDiscourse), rng)
+            ...shuffleCopyWithRng(list.filter((s) => s.hasDiscourse), rng),
+            ...shuffleCopyWithRng(list.filter((s) => !s.hasDiscourse), rng)
           ]
-        : shuffleCopyWithRng(candidateSentences, rng);
+        : shuffleCopyWithRng(list, rng);
+
+    let orderedCandidates;
+    if (isCustom) {
+      orderedCandidates = candidateSentences;
+    } else if (focusSet.size > 0) {
+      const freshFocus = orderGroup(candidateSentences.filter((s) => s.hasFocus && !s.isRecent));
+      const freshOther = orderGroup(candidateSentences.filter((s) => !s.hasFocus && !s.isRecent));
+      const recentFocus = orderGroup(candidateSentences.filter((s) => s.hasFocus && s.isRecent));
+      const recentOther = orderGroup(candidateSentences.filter((s) => !s.hasFocus && s.isRecent));
+      const focusBucket = [...freshFocus, ...recentFocus];
+      const otherBucket = [...freshOther, ...recentOther];
+      const focusQuota = Math.min(focusBucket.length, Math.ceil(targetSentences * 0.7));
+      const primaryFocus = focusBucket.slice(0, focusQuota);
+      const remainingFocus = focusBucket.slice(focusQuota);
+      orderedCandidates = [...primaryFocus, ...otherBucket, ...remainingFocus];
+    } else {
+      const freshAll = orderGroup(candidateSentences.filter((s) => !s.isRecent));
+      const recentAll = orderGroup(candidateSentences.filter((s) => s.isRecent));
+      orderedCandidates = [...freshAll, ...recentAll];
+    }
 
     // Pick initial passage sentences (2-4, or up to 6 for custom dialogues)
     const selectedSentences = orderedCandidates.slice(0, Math.min(targetSentences, orderedCandidates.length));
+    if (!isCustom && !hasSeed) {
+      selectedSentences.forEach((s) => {
+        if (s?.hanzi) recordRecentlyShownSentence(s.hanzi);
+      });
+    }
 
     // Helper to pick unique blanks from a sentence list
     const pickBlanksForSentences = (sentList, desiredCount) => {
@@ -1883,7 +2050,7 @@ export function generateParagraphClozeItem(enrichedStudiedWords = [], options = 
               tokenIdx: tIdx,
               answerHanzi: tok.hanzi,
               posHint: tok.pos || 'word',
-              score: scoreBlankCandidate(tok, tier, rng) + studiedBonus
+              score: scoreBlankCandidate(tok, tier, rng, excludeBlankHanziSet) + studiedBonus
             });
           });
         });

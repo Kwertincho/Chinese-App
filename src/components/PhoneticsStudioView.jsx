@@ -101,50 +101,49 @@ function resolveRepresentativeSyllableTone(initialId, finalId, preferredTone, co
   return { ...primary, toneUsed: preferredTone };
 }
 
-function createInitialDrillQuestion(previousSetId = '') {
-  const pool =
-    INITIAL_MINIMAL_PAIR_SETS.length > 1
-      ? INITIAL_MINIMAL_PAIR_SETS.filter((s) => s.id !== previousSetId)
-      : INITIAL_MINIMAL_PAIR_SETS;
-  const chosenSet = pool[Math.floor(Math.random() * pool.length)] || INITIAL_MINIMAL_PAIR_SETS[0];
+function drawFromShuffleBag(bagRef, fullPool, getKey, lastKey = '') {
+  const safePool = Array.isArray(fullPool) ? fullPool : [];
+  if (safePool.length === 0) return null;
+  if (!Array.isArray(bagRef.current) || bagRef.current.length === 0) {
+    const fresh = shuffleArray(safePool);
+    // Avoid immediate back-to-back repeat across bag refill boundary
+    if (fresh.length > 1 && lastKey && getKey(fresh[0]) === lastKey) {
+      const swapIdx = fresh.length - 1;
+      const tmp = fresh[0];
+      fresh[0] = fresh[swapIdx];
+      fresh[swapIdx] = tmp;
+    }
+    bagRef.current = fresh;
+  }
+  return bagRef.current.shift() || safePool[0];
+}
+
+function buildInitialDrillQuestionFromSet(chosenSet) {
+  const safeSet = chosenSet || INITIAL_MINIMAL_PAIR_SETS[0];
   const targetChoice =
-    chosenSet.choices[Math.floor(Math.random() * chosenSet.choices.length)] || chosenSet.choices[0];
+    safeSet.choices[Math.floor(Math.random() * safeSet.choices.length)] || safeSet.choices[0];
   return {
-    setId: chosenSet.id,
-    contrastLabel: chosenSet.contrastLabel,
-    tip: chosenSet.tip,
+    setId: safeSet.id,
+    contrastLabel: safeSet.contrastLabel,
+    tip: safeSet.tip,
     target: targetChoice,
-    choices: shuffleArray(chosenSet.choices)
+    choices: shuffleArray(safeSet.choices)
   };
 }
 
-function createFinalDrillQuestion(filterKind = 'all', previousId = '') {
-  const basePool =
-    filterKind === 'all'
-      ? FINAL_AND_ALLOPHONE_DRILL_SETS
-      : FINAL_AND_ALLOPHONE_DRILL_SETS.filter((item) => item.kind === filterKind);
-  const safeBase = basePool.length > 0 ? basePool : FINAL_AND_ALLOPHONE_DRILL_SETS;
-  const candidates =
-    safeBase.length > 1 ? safeBase.filter((item) => item.id !== previousId) : safeBase;
-  const chosen = candidates[Math.floor(Math.random() * candidates.length)] || safeBase[0];
+function buildFinalDrillQuestionFromItem(chosen) {
+  const safeItem = chosen || FINAL_AND_ALLOPHONE_DRILL_SETS[0];
   return {
-    ...chosen,
-    choices: shuffleArray(chosen.choices)
+    ...safeItem,
+    choices: shuffleArray(safeItem.choices)
   };
 }
 
-function createRuleQuizQuestion(categoryFilter = 'all', previousId = '') {
-  const basePool =
-    categoryFilter === 'all'
-      ? PHONOLOGY_RULES_QUIZ_ITEMS
-      : PHONOLOGY_RULES_QUIZ_ITEMS.filter((item) => item.category === categoryFilter);
-  const safeBase = basePool.length > 0 ? basePool : PHONOLOGY_RULES_QUIZ_ITEMS;
-  const candidates =
-    safeBase.length > 1 ? safeBase.filter((item) => item.id !== previousId) : safeBase;
-  const chosen = candidates[Math.floor(Math.random() * candidates.length)] || safeBase[0];
+function buildRuleQuizQuestionFromItem(chosen) {
+  const safeItem = chosen || PHONOLOGY_RULES_QUIZ_ITEMS[0];
   return {
-    ...chosen,
-    options: shuffleArray(chosen.options)
+    ...safeItem,
+    options: shuffleArray(safeItem.options)
   };
 }
 
@@ -268,29 +267,62 @@ export function PhoneticsStudioView({
   const playRate = isSlowMode ? SLOW_SPEECH_RATE : NORMAL_SPEECH_RATE;
 
   // ==========================================================================
-  // PRACTICE 1: INITIALS MINIMAL-PAIR EAR DRILL STATE
+  // PRACTICE 1: INITIALS MINIMAL-PAIR EAR DRILL STATE (BAG WITHOUT REPLACEMENT)
   // ==========================================================================
-  const [initialQuestion, setInitialQuestion] = useState(() => createInitialDrillQuestion(''));
+  const initialBagRef = useRef([]);
+  const drawNextInitialQuestion = useCallback((lastSetId = '') => {
+    const chosenSet = drawFromShuffleBag(
+      initialBagRef,
+      INITIAL_MINIMAL_PAIR_SETS,
+      (s) => s.id,
+      lastSetId
+    );
+    return buildInitialDrillQuestionFromSet(chosenSet);
+  }, []);
+  const [initialQuestion, setInitialQuestion] = useState(() => drawNextInitialQuestion(''));
   const [selectedInitialAnswer, setSelectedInitialAnswer] = useState(null);
   const [initialDrillStats, setInitialDrillStats] = useState({ correct: 0, total: 0, streak: 0 });
 
   // ==========================================================================
-  // PRACTICE 2: FINALS & ALLOPHONES DRILL STATE
+  // PRACTICE 2: FINALS & ALLOPHONES DRILL STATE (BAG WITHOUT REPLACEMENT)
   // ==========================================================================
   const [finalDrillFilter, setFinalDrillFilter] = useState('all'); // 'all' | 'ear' | 'allophone'
-  const [finalQuestion, setFinalQuestion] = useState(() => createFinalDrillQuestion('all', ''));
+  const finalBagRef = useRef([]);
+  const finalBagFilterRef = useRef('all');
+  const drawNextFinalQuestion = useCallback((filterKind = 'all', lastId = '') => {
+    if (finalBagFilterRef.current !== filterKind) {
+      finalBagFilterRef.current = filterKind;
+      finalBagRef.current = [];
+    }
+    const basePool =
+      filterKind === 'all'
+        ? FINAL_AND_ALLOPHONE_DRILL_SETS
+        : FINAL_AND_ALLOPHONE_DRILL_SETS.filter((item) => item.kind === filterKind);
+    const safeBase = basePool.length > 0 ? basePool : FINAL_AND_ALLOPHONE_DRILL_SETS;
+    const chosen = drawFromShuffleBag(finalBagRef, safeBase, (item) => item.id, lastId);
+    return buildFinalDrillQuestionFromItem(chosen);
+  }, []);
+  const [finalQuestion, setFinalQuestion] = useState(() => drawNextFinalQuestion('all', ''));
   const [selectedFinalAnswer, setSelectedFinalAnswer] = useState(null);
   const [finalDrillStats, setFinalDrillStats] = useState({ correct: 0, total: 0, streak: 0 });
 
   // ==========================================================================
-  // PRACTICE 3: 4-TONE EAR DRILL STATE (ABSORBED INTO COMBO LAB)
+  // PRACTICE 3: 4-TONE EAR DRILL STATE (BAG WITHOUT REPLACEMENT)
   // ==========================================================================
+  const toneSyllableBagRef = useRef([]);
+  const toneNumBagRef = useRef([]);
   const createNextToneQuestion = useCallback(
-    (excludeSyllableKey = '') => {
-      const candidates = QUIZ_ATTESTED_4_TONE_SYLLABLES.filter((k) => k !== excludeSyllableKey);
-      const pool = candidates.length > 0 ? candidates : QUIZ_ATTESTED_4_TONE_SYLLABLES;
-      const chosenKey = pool[Math.floor(Math.random() * pool.length)];
-      const randomTone = Math.floor(Math.random() * 4) + 1;
+    (excludeSyllableKey = '', excludeToneNum = 0) => {
+      const chosenKey =
+        drawFromShuffleBag(
+          toneSyllableBagRef,
+          QUIZ_ATTESTED_4_TONE_SYLLABLES,
+          (k) => k,
+          excludeSyllableKey
+        ) || QUIZ_ATTESTED_4_TONE_SYLLABLES[0];
+      const randomTone =
+        drawFromShuffleBag(toneNumBagRef, [1, 2, 3, 4], (t) => String(t), String(excludeToneNum || '')) ||
+        1;
 
       const targetResolved = resolveSyllableToneHanzi('∅', chosenKey, randomTone, loadedCourseWords);
       const allFourTones = [1, 2, 3, 4].map((tNum) => {
@@ -315,15 +347,30 @@ export function PhoneticsStudioView({
     [loadedCourseWords]
   );
 
-  const [toneQuestion, setToneQuestion] = useState(() => createNextToneQuestion(''));
+  const [toneQuestion, setToneQuestion] = useState(() => createNextToneQuestion('', 0));
   const [selectedToneAnswer, setSelectedToneAnswer] = useState(null);
   const [toneQuizStats, setToneQuizStats] = useState({ correct: 0, total: 0, streak: 0 });
 
   // ==========================================================================
-  // PRACTICE 4: PHONOLOGY & SANDHI RULES QUIZ STATE
+  // PRACTICE 4: PHONOLOGY & SANDHI RULES QUIZ STATE (BAG WITHOUT REPLACEMENT)
   // ==========================================================================
   const [ruleQuizCategory, setRuleQuizCategory] = useState('all');
-  const [ruleQuestion, setRuleQuestion] = useState(() => createRuleQuizQuestion('all', ''));
+  const ruleBagRef = useRef([]);
+  const ruleBagCategoryRef = useRef('all');
+  const drawNextRuleQuestion = useCallback((categoryFilter = 'all', lastId = '') => {
+    if (ruleBagCategoryRef.current !== categoryFilter) {
+      ruleBagCategoryRef.current = categoryFilter;
+      ruleBagRef.current = [];
+    }
+    const basePool =
+      categoryFilter === 'all'
+        ? PHONOLOGY_RULES_QUIZ_ITEMS
+        : PHONOLOGY_RULES_QUIZ_ITEMS.filter((item) => item.category === categoryFilter);
+    const safeBase = basePool.length > 0 ? basePool : PHONOLOGY_RULES_QUIZ_ITEMS;
+    const chosen = drawFromShuffleBag(ruleBagRef, safeBase, (item) => item.id, lastId);
+    return buildRuleQuizQuestionFromItem(chosen);
+  }, []);
+  const [ruleQuestion, setRuleQuestion] = useState(() => drawNextRuleQuestion('all', ''));
   const [selectedRuleAnswer, setSelectedRuleAnswer] = useState(null);
   const [ruleQuizStats, setRuleQuizStats] = useState({ correct: 0, total: 0, streak: 0 });
 
@@ -519,7 +566,7 @@ export function PhoneticsStudioView({
     soundFX.playPop();
     autoPlayKeyRef.current = '';
     setSelectedInitialAnswer(null);
-    setInitialQuestion((prev) => createInitialDrillQuestion(prev.setId));
+    setInitialQuestion((prev) => drawNextInitialQuestion(prev.setId));
   };
 
   const handleChangeFinalDrillFilter = (nextKind) => {
@@ -527,7 +574,7 @@ export function PhoneticsStudioView({
     autoPlayKeyRef.current = '';
     setFinalDrillFilter(nextKind);
     setSelectedFinalAnswer(null);
-    setFinalQuestion(createFinalDrillQuestion(nextKind, ''));
+    setFinalQuestion(drawNextFinalQuestion(nextKind, ''));
   };
 
   const handleSubmitFinalAnswer = (choice) => {
@@ -557,7 +604,7 @@ export function PhoneticsStudioView({
     soundFX.playPop();
     autoPlayKeyRef.current = '';
     setSelectedFinalAnswer(null);
-    setFinalQuestion((prev) => createFinalDrillQuestion(finalDrillFilter, prev.id));
+    setFinalQuestion((prev) => drawNextFinalQuestion(finalDrillFilter, prev.id));
   };
 
   const handlePlayToneQuizPrompt = useCallback(
@@ -597,14 +644,14 @@ export function PhoneticsStudioView({
     soundFX.playPop();
     autoPlayKeyRef.current = '';
     setSelectedToneAnswer(null);
-    setToneQuestion((prev) => createNextToneQuestion(prev.syllableKey));
+    setToneQuestion((prev) => createNextToneQuestion(prev.syllableKey, prev.targetTone));
   };
 
   const handleChangeRuleQuizCategory = (nextCat) => {
     soundFX.playPop();
     setRuleQuizCategory(nextCat);
     setSelectedRuleAnswer(null);
-    setRuleQuestion(createRuleQuizQuestion(nextCat, ''));
+    setRuleQuestion(drawNextRuleQuestion(nextCat, ''));
   };
 
   const handleSubmitRuleAnswer = (opt) => {
@@ -630,7 +677,7 @@ export function PhoneticsStudioView({
   const handleNextRuleQuestion = () => {
     soundFX.playPop();
     setSelectedRuleAnswer(null);
-    setRuleQuestion((prev) => createRuleQuizQuestion(ruleQuizCategory, prev.id));
+    setRuleQuestion((prev) => drawNextRuleQuestion(ruleQuizCategory, prev.id));
   };
 
   // ==========================================================================

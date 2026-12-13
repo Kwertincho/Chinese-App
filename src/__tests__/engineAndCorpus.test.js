@@ -19,7 +19,9 @@ import { enrichWordEntry } from '../engine/lexiconEnricher.js';
 import {
   getActiveGrammarSchemas,
   generateSentenceForWord,
-  generateParagraphClozeItem
+  generateParagraphClozeItem,
+  scoreCandidateWord,
+  generateGenerativeBatch
 } from '../engine/grammarEngine.js';
 import { buildParticleContrastLabItem } from '../components/Phase4GenerativeCards.jsx';
 import { toTraditionalHanzi } from '../utils/mandarinHelpers.js';
@@ -669,5 +671,164 @@ describe('standalone hsk_dialogues.json loader & graceful 404 handling', () => {
     }
   });
 });
+
+describe('active-lesson focusWords balance & Paragraph Cloze blank rotation', () => {
+  it('surfaces standard and niche active-lesson words alongside core words in scoreCandidateWord and generateGenerativeBatch', () => {
+    const coreFocused = {
+      ...enrichWordEntry({ hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' }),
+      priorityWeight: 1.5,
+      priorityTier: 'core'
+    };
+    const standardFocused = {
+      ...enrichWordEntry({ hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' }),
+      priorityWeight: 1.0,
+      priorityTier: 'standard'
+    };
+    const nicheFocused = {
+      ...enrichWordEntry({ hanzi: '苹果', pinyin: 'píngguǒ', meaning: 'apple' }),
+      priorityWeight: 0.35,
+      priorityTier: 'niche'
+    };
+    const unfocusedCore = {
+      ...enrichWordEntry({ hanzi: '学生', pinyin: 'xuésheng', meaning: 'student' }),
+      priorityWeight: 1.5,
+      priorityTier: 'core'
+    };
+
+    const focusSet = new Set([coreFocused.hanzi, standardFocused.hanzi, nicheFocused.hanzi]);
+
+    let standardBeatsUnfocusedCore = 0;
+    let nicheBeatsUnfocusedCore = 0;
+    let standardBeatsFocusedCore = 0;
+    let nicheBeatsFocusedCore = 0;
+    for (let i = 0; i < 120; i++) {
+      const sCoreF = scoreCandidateWord(coreFocused, { focusSet });
+      const sStdF = scoreCandidateWord(standardFocused, { focusSet });
+      const sNicheF = scoreCandidateWord(nicheFocused, { focusSet });
+      const sCoreU = scoreCandidateWord(unfocusedCore, { focusSet });
+      if (sStdF > sCoreU) standardBeatsUnfocusedCore++;
+      if (sNicheF > sCoreU) nicheBeatsUnfocusedCore++;
+      if (sStdF > sCoreF) standardBeatsFocusedCore++;
+      if (sNicheF > sCoreF) nicheBeatsFocusedCore++;
+    }
+
+    // Active-lesson standard/niche words should regularly outrank unfocused core words
+    expect(standardBeatsUnfocusedCore).toBeGreaterThan(70);
+    expect(nicheBeatsUnfocusedCore).toBeGreaterThan(55);
+    // Within the active lesson, standard & niche words must also surface alongside core words (not 0%)
+    expect(standardBeatsFocusedCore).toBeGreaterThan(25);
+    expect(nicheBeatsFocusedCore).toBeGreaterThan(10);
+
+    // End-to-end generative batch check with core + standard + niche words in active lesson
+    const studiedPool = [
+      { hanzi: '我', pinyin: 'wǒ', meaning: 'I', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '你', pinyin: 'nǐ', meaning: 'you', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '他', pinyin: 'tā', meaning: 'he', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '是', pinyin: 'shì', meaning: 'to be', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '很', pinyin: 'hěn', meaning: 'very', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '吃', pinyin: 'chī', meaning: 'to eat', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '喝', pinyin: 'hē', meaning: 'to drink', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '买', pinyin: 'mǎi', meaning: 'to buy', priorityWeight: 1.0, priorityTier: 'standard' },
+      { hanzi: '看', pinyin: 'kàn', meaning: 'to read/watch', priorityWeight: 1.0, priorityTier: 'standard' },
+      { hanzi: '茶', pinyin: 'chá', meaning: 'tea', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '水', pinyin: 'shuǐ', meaning: 'water', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '米饭', pinyin: 'mǐfàn', meaning: 'rice', priorityWeight: 1.0, priorityTier: 'standard' },
+      { hanzi: '苹果', pinyin: 'píngguǒ', meaning: 'apple', priorityWeight: 0.35, priorityTier: 'niche' },
+      { hanzi: '咖啡', pinyin: 'kāfēi', meaning: 'coffee', priorityWeight: 0.35, priorityTier: 'niche' },
+      { hanzi: '书', pinyin: 'shū', meaning: 'book', priorityWeight: 1.0, priorityTier: 'standard' },
+      { hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend', priorityWeight: 1.0, priorityTier: 'standard' },
+      { hanzi: '学生', pinyin: 'xuésheng', meaning: 'student', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '好', pinyin: 'hǎo', meaning: 'good', priorityWeight: 1.5, priorityTier: 'core' },
+      { hanzi: '贵', pinyin: 'guì', meaning: 'expensive', priorityWeight: 0.35, priorityTier: 'niche' },
+      { hanzi: '便宜', pinyin: 'piányi', meaning: 'cheap', priorityWeight: 0.35, priorityTier: 'niche' }
+    ].map((w) => ({
+      ...enrichWordEntry(w),
+      priorityWeight: w.priorityWeight,
+      priorityTier: w.priorityTier
+    }));
+
+    const activeFocusWords = studiedPool.filter((w) =>
+      ['老师', '朋友', '买', '米饭', '苹果', '咖啡', '贵', '便宜'].includes(w.hanzi)
+    );
+    const nonCoreFocusHanzi = new Set(['朋友', '买', '米饭', '苹果', '咖啡', '贵', '便宜']);
+
+    let generatedTotal = 0;
+    let sentencesWithNonCoreActive = 0;
+    for (let round = 0; round < 4; round++) {
+      const batch = generateGenerativeBatch(studiedPool, {
+        count: 6,
+        focusWords: activeFocusWords,
+        mode: 'translation_prod'
+      });
+      batch.forEach((item) => {
+        generatedTotal++;
+        const tokHanzi = (item.tokens || []).map((t) => t.hanzi);
+        if (tokHanzi.some((h) => nonCoreFocusHanzi.has(h))) {
+          sentencesWithNonCoreActive++;
+        }
+      });
+    }
+
+    expect(generatedTotal).toBeGreaterThanOrEqual(8);
+    expect(sentencesWithNonCoreActive).toBeGreaterThan(0);
+  });
+
+  it('rotates selected blanks in generateParagraphClozeItem across different seeds and excludeBlankHanziSet', () => {
+    const dialoguePool = [
+      { hanzi: '我', pinyin: 'wǒ', meaning: 'I' },
+      { hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+      { hanzi: '今天', pinyin: 'jīntiān', meaning: 'today' },
+      { hanzi: '明天', pinyin: 'míngtiān', meaning: 'tomorrow' },
+      { hanzi: '去', pinyin: 'qù', meaning: 'to go' },
+      { hanzi: '学校', pinyin: 'xuéxiào', meaning: 'school' },
+      { hanzi: '学习', pinyin: 'xuéxí', meaning: 'to study' },
+      { hanzi: '汉语', pinyin: 'hànyǔ', meaning: 'Chinese' },
+      { hanzi: '喝', pinyin: 'hē', meaning: 'to drink' },
+      { hanzi: '茶', pinyin: 'chá', meaning: 'tea' },
+      { hanzi: '买', pinyin: 'mǎi', meaning: 'to buy' },
+      { hanzi: '苹果', pinyin: 'píngguǒ', meaning: 'apple' },
+      { hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' },
+      { hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' },
+      { hanzi: '很', pinyin: 'hěn', meaning: 'very' },
+      { hanzi: '高兴', pinyin: 'gāoxìng', meaning: 'happy' }
+    ].map((w) => enrichWordEntry(w));
+
+    const customSentences = [
+      { hanzi: '今天我去学校学习汉语。', pinyin: 'jīntiān wǒ qù xuéxiào xuéxí hànyǔ.', english: 'Today I go to school to study Chinese.' },
+      { hanzi: '老师和朋友都很高兴。', pinyin: 'lǎoshī hé péngyou dōu hěn gāoxìng.', english: 'The teacher and friends are all very happy.' },
+      { hanzi: '明天我去买苹果喝茶。', pinyin: 'míngtiān wǒ qù mǎi píngguǒ hē chá.', english: 'Tomorrow I will go buy apples and drink tea.' }
+    ];
+
+    const distinctBlankSignatures = new Set();
+    let firstItem = null;
+    for (let seed = 0; seed < 8; seed++) {
+      const item = generateParagraphClozeItem(dialoguePool, {
+        customSentences,
+        seed
+      });
+      expect(item).not.toBeNull();
+      if (seed === 0) firstItem = item;
+      const sig = item.blanks.map((b) => `${b.sentenceIdx}:${b.tokenIdx}:${b.answerHanzi}`).join('|');
+      distinctBlankSignatures.add(sig);
+    }
+
+    // Multiple seeds on the same dialogue must produce varied blank positions/words
+    expect(distinctBlankSignatures.size).toBeGreaterThanOrEqual(2);
+
+    // Passing excludeBlankHanziSet from seed 0 should shift away from those exact blanks
+    const prevBlanks = new Set(firstItem.blanks.map((b) => b.answerHanzi));
+    const rotated = generateParagraphClozeItem(dialoguePool, {
+      customSentences,
+      seed: 1,
+      excludeBlankHanziSet: prevBlanks
+    });
+    expect(rotated).not.toBeNull();
+    const firstSig = firstItem.blanks.map((b) => b.answerHanzi).sort().join(',');
+    const rotatedSig = rotated.blanks.map((b) => b.answerHanzi).sort().join(',');
+    expect(rotatedSig).not.toBe(firstSig);
+  });
+});
+
 
 

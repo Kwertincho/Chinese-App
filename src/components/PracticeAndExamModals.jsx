@@ -61,7 +61,8 @@ import {
   CJK_SINGLE_CHAR_REGEX,
   extractWritableCjkChars,
   isWordDiscovered,
-  isSpeechRecognitionSupported
+  isSpeechRecognitionSupported,
+  fisherYatesShuffle
 } from '../utils/mandarinHelpers.js';
 import {
   ChaoToneVisualizer,
@@ -928,6 +929,7 @@ function ConfusableCharsExerciseCard({
 // ============================================================================
 export function ToneSandhiDrillModal({
   words = UNIT_1_WORDS,
+  activeLessonWords = [],
   isSlowMode,
   onSetSlowMode,
   speakMandarin,
@@ -940,6 +942,11 @@ export function ToneSandhiDrillModal({
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const [drillQueue] = useState(() => {
     const rawList = Array.isArray(words) && words.length > 0 ? words : UNIT_1_WORDS;
+    const activeLessonSet = new Set(
+      (Array.isArray(activeLessonWords) ? activeLessonWords : [])
+        .map((w) => w?.hanzi)
+        .filter(Boolean)
+    );
     const seenHanzi = new Set();
     const uniqueWords = [];
     for (let i = 0; i < rawList.length; i++) {
@@ -949,34 +956,49 @@ export function ToneSandhiDrillModal({
         uniqueWords.push(norm);
       }
     }
-    const shuffleInPlace = (arr) => {
-      const copy = [...arr];
-      for (let i = copy.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = copy[i];
-        copy[i] = copy[j];
-        copy[j] = tmp;
-      }
-      return copy;
-    };
-    const priorityWords = [];
-    const standardWords = [];
+    const activePriority = [];
+    const pastPriority = [];
+    const activeStandard = [];
+    const pastStandard = [];
     for (let i = 0; i < uniqueWords.length; i++) {
       const w = uniqueWords[i];
       const pattern = deriveWordTonePattern(w);
       if (!Array.isArray(pattern.tones) || pattern.tones.length < 1) {
         continue;
       }
+      const isCurrentLesson = activeLessonSet.has(w.hanzi);
       if (pattern.isSandhi || pattern.tones.length >= 3) {
-        priorityWords.push(w);
+        if (isCurrentLesson) activePriority.push(w);
+        else pastPriority.push(w);
       } else {
-        standardWords.push(w);
+        if (isCurrentLesson) activeStandard.push(w);
+        else pastStandard.push(w);
       }
     }
-    const ordered = [...shuffleInPlace(priorityWords), ...shuffleInPlace(standardWords)];
+    const orderedPriority = [
+      ...fisherYatesShuffle(activePriority),
+      ...fisherYatesShuffle(pastPriority)
+    ];
+    const orderedStandard = [
+      ...fisherYatesShuffle(activeStandard),
+      ...fisherYatesShuffle(pastStandard)
+    ];
+    const TARGET_LEN = 10;
+    const priorityCap = Math.min(6, orderedPriority.length);
+    const selectedPriority = orderedPriority.slice(0, priorityCap);
+    const remainingSlots = Math.max(0, TARGET_LEN - selectedPriority.length);
+    const selectedStandard = orderedStandard.slice(0, remainingSlots);
+    const backfillCount = Math.max(0, TARGET_LEN - selectedPriority.length - selectedStandard.length);
+    const backfillPriority =
+      backfillCount > 0 ? orderedPriority.slice(priorityCap, priorityCap + backfillCount) : [];
+    const combined = fisherYatesShuffle([
+      ...selectedPriority,
+      ...selectedStandard,
+      ...backfillPriority
+    ]);
     const safeOrdered =
-      ordered.length > 0 ? ordered : UNIT_1_WORDS.map((w, idx) => normalizeWordEntry(w, idx));
-    const cap = Math.min(10, safeOrdered.length);
+      combined.length > 0 ? combined : UNIT_1_WORDS.map((w, idx) => normalizeWordEntry(w, idx));
+    const cap = Math.min(TARGET_LEN, safeOrdered.length);
     return safeOrdered.slice(0, cap);
   });
 
@@ -2011,6 +2033,7 @@ export function AdaptiveMixedSessionModal({
   currentItemRef.current = currentItem;
   const currentWordRef = useRef(currentWord);
   currentWordRef.current = currentWord;
+  const recentDistractorsRef = useRef([]);
 
   const baseStepMemoKey = `${stepIdx}::${currentItem?.stepId || ''}::${currentWord?.id || currentWord?.hanzi || ''}::${currentModality}::${nodeLevel}`;
 
@@ -2209,13 +2232,23 @@ export function AdaptiveMixedSessionModal({
       enrichedUnlockedWordsRef.current.length > 0
         ? enrichedUnlockedWordsRef.current
         : activeWordsRef.current;
-    return buildClozeExerciseData(
+    const dCtx = distractorContextRef.current || {};
+    const built = buildClozeExerciseData(
       currentWordRef.current,
       clozePool,
       stepIdx,
       nodeLevel,
-      distractorContextRef.current
+      {
+        ...dCtx,
+        excludeRecentlyUsedHanzi: recentDistractorsRef.current
+      }
     );
+    if (built && Array.isArray(built.options)) {
+      recentDistractorsRef.current = built.options
+        .filter((o) => o && !o.isCorrect && o.hanzi)
+        .map((o) => o.hanzi);
+    }
+    return built;
   }, [baseStepMemoKey, activeGenerativeItem]);
 
   const fallbackContextModality = nodeLevel >= 1 ? 'reverse_meaning_mc' : 'meaning_mc';
@@ -2396,17 +2429,26 @@ export function AdaptiveMixedSessionModal({
     const isReverse = effectiveModality === 'reverse_meaning_mc';
 
     const uniqueDistractors = selectPedagogicalDistractors(word, 3, {
+      currentLessonWords: Array.isArray(dCtx?.currentLessonWords) ? dCtx.currentLessonWords : [],
+      pastLessonWords: Array.isArray(dCtx?.pastLessonWords) ? dCtx.pastLessonWords : [],
       discoveredWords: dCtx?.discoveredWords || [],
-      lessonWords: [
-        ...activePool,
-        ...(Array.isArray(dCtx?.lessonWords) ? dCtx.lessonWords : [])
-      ],
+      lessonWords:
+        Array.isArray(dCtx?.currentLessonWords) && dCtx.currentLessonWords.length > 0
+          ? dCtx.currentLessonWords
+          : [
+              ...activePool,
+              ...(Array.isArray(dCtx?.lessonWords) ? dCtx.lessonWords : [])
+            ],
       sameCourseWords: dCtx?.sameCourseWords || [],
       sameHskBandWords: dCtx?.sameHskBandWords || [],
       unlockedWords: dCtx?.unlockedWords || unlocked || [],
+      excludeRecentlyUsedHanzi: recentDistractorsRef.current,
       seed: stepIdx,
-      randomize: nodeLevel >= 1
+      randomize: true
     });
+    recentDistractorsRef.current = uniqueDistractors
+      .map((d) => d?.hanzi)
+      .filter(Boolean);
     const safeUnit1Distractors = UNIT_1_WORDS.filter((w) => w.hanzi !== word.hanzi);
     while (uniqueDistractors.length < 3 && safeUnit1Distractors.length > 0) {
       uniqueDistractors.push(
@@ -2457,18 +2499,7 @@ export function AdaptiveMixedSessionModal({
         isCorrect: false
       }
     ];
-    if (nodeLevel >= 1) {
-      const shuffledOpts = [...rawOpts];
-      for (let i = shuffledOpts.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = shuffledOpts[i];
-        shuffledOpts[i] = shuffledOpts[j];
-        shuffledOpts[j] = tmp;
-      }
-      return shuffledOpts;
-    }
-    const shift = (stepIdx + (isReverse ? 1 : 0)) % rawOpts.length;
-    return rawOpts.map((_, idx) => rawOpts[(idx + shift) % rawOpts.length]);
+    return fisherYatesShuffle(rawOpts);
   }, [stepMemoKey]);
 
 
@@ -4824,6 +4855,7 @@ const SUPPLEMENTAL_BLITZ_WORDS = [
 
 export function BlitzMatchModal({
   words = UNIT_1_WORDS,
+  activeLessonWords = [],
   speakMandarin,
   onRecordStudySeconds,
   onClose,
@@ -4851,6 +4883,8 @@ export function BlitzMatchModal({
   const redealTimerRef = useRef(null);
   const mismatchTimerRef = useRef(null);
   const failedWordKeysRef = useRef(new Set());
+  const remainingBagRef = useRef([]);
+  const firstBagDealtRef = useRef(false);
 
   const clearBlitzTimers = useCallback(() => {
     if (redealTimerRef.current) {
@@ -4886,26 +4920,70 @@ export function BlitzMatchModal({
     return Array.from(map.values());
   }, [words]);
 
-  const dealFourPairsBoard = useCallback(() => {
-    const shuffledPool = [...fullPool].sort(() => Math.random() - 0.5);
-    const chosenFour = shuffledPool.slice(0, 4);
+  const activeLessonHanziSet = useMemo(
+    () =>
+      new Set(
+        (Array.isArray(activeLessonWords) ? activeLessonWords : [])
+          .map((w) => w?.hanzi)
+          .filter(Boolean)
+      ),
+    [activeLessonWords]
+  );
 
-    const left = chosenFour
-      .map((w, idx) => ({
+  useEffect(() => {
+    remainingBagRef.current = [];
+    firstBagDealtRef.current = false;
+  }, [fullPool]);
+
+  const dealFourPairsBoard = useCallback(() => {
+    const buildFreshBag = (prioritizeActive) => {
+      if (prioritizeActive && activeLessonHanziSet.size > 0) {
+        const activeBucket = [];
+        const restBucket = [];
+        fullPool.forEach((w) => {
+          if (activeLessonHanziSet.has(w.hanzi)) activeBucket.push(w);
+          else restBucket.push(w);
+        });
+        return [...fisherYatesShuffle(activeBucket), ...fisherYatesShuffle(restBucket)];
+      }
+      return fisherYatesShuffle(fullPool);
+    };
+
+    if (remainingBagRef.current.length === 0) {
+      remainingBagRef.current = buildFreshBag(!firstBagDealtRef.current);
+      firstBagDealtRef.current = true;
+    }
+
+    const chosenFour = [];
+    const chosenHanzi = new Set();
+    let safety = 0;
+    while (chosenFour.length < Math.min(4, fullPool.length) && safety < 16) {
+      safety += 1;
+      if (remainingBagRef.current.length === 0) {
+        remainingBagRef.current = buildFreshBag(false);
+      }
+      const nextWord = remainingBagRef.current.shift();
+      if (!nextWord?.hanzi || chosenHanzi.has(nextWord.hanzi)) continue;
+      chosenHanzi.add(nextWord.hanzi);
+      chosenFour.push(nextWord);
+    }
+
+    const left = fisherYatesShuffle(
+      chosenFour.map((w, idx) => ({
         pairId: `pair_${w.hanzi}_${idx}`,
         word: w,
         hanzi: w.hanzi
       }))
-      .sort(() => Math.random() - 0.5);
+    );
 
-    const right = left
-      .map((item) => ({
+    const right = fisherYatesShuffle(
+      left.map((item) => ({
         pairId: item.pairId,
         word: item.word,
         pinyin: item.word.pinyin,
         meaningShort: extractPrimaryMeaning(item.word.meaning || item.word.english || '')
       }))
-      .sort(() => Math.random() - 0.5);
+    );
 
     setLeftCards(left);
     setRightCards(right);
@@ -6601,6 +6679,7 @@ function formatPairBadge(pairKey) {
 /** @param {any} props */
 export function TonePairDrillModal({
   words = UNIT_1_WORDS,
+  activeLessonWords = [],
   courseWords = [],
   tonePairStats = {},
   initialPairFilter = null,
@@ -6617,10 +6696,20 @@ export function TonePairDrillModal({
   const { elapsedSeconds, flushSessionTime } = useSessionTimer(true, onRecordStudySeconds);
   const [viewMode, setViewMode] = useState('drill'); // 'drill' | 'matrix'
   const [focusedPairKey, setFocusedPairKey] = useState(initialPairFilter || null);
-  const [sessionSeed, setSessionSeed] = useState(0);
+  const [sessionSeed, setSessionSeed] = useState(() => Math.floor(Math.random() * 10000));
 
   const tonePairStatsRef = useRef(tonePairStats);
   tonePairStatsRef.current = tonePairStats;
+
+  const activeLessonHanziSet = useMemo(
+    () =>
+      new Set(
+        (Array.isArray(activeLessonWords) ? activeLessonWords : [])
+          .map((w) => w?.hanzi)
+          .filter(Boolean)
+      ),
+    [activeLessonWords]
+  );
 
   const [disyllabicEntries] = useState(() => {
     const extracted = extractDisyllabicTonePairWords(words);
@@ -6656,38 +6745,58 @@ export function TonePairDrillModal({
 
     if (sourceEntries.length === 0) return [];
 
+    // Shuffle candidates within any tone pair, preferring active-lesson words first while rotating uniformly
+    const shufflePairEntries = (list) => {
+      if (activeLessonHanziSet.size === 0) return fisherYatesShuffle(list);
+      const activeBucket = [];
+      const pastBucket = [];
+      list.forEach((entry) => {
+        if (activeLessonHanziSet.has(entry?.word?.hanzi)) activeBucket.push(entry);
+        else pastBucket.push(entry);
+      });
+      return [...fisherYatesShuffle(activeBucket), ...fisherYatesShuffle(pastBucket)];
+    };
+
+    const SESSION_LEN = Math.min(8, sourceEntries.length);
+    if (activeFocusedPairKey) {
+      return shufflePairEntries(sourceEntries).slice(0, SESSION_LEN);
+    }
+
     // Prioritize weaker or untested tone pairs using ref snapshot (never reshuffles mid-round on stat update)
     const latestStats = tonePairStatsRef.current || {};
-    const scored = sourceEntries.map((entry, idx) => {
-      const st = latestStats?.[entry.citationPair];
+    const pairBuckets = Object.entries(entriesByPair).map(([pairKey, entries], idx) => {
+      const st = latestStats?.[pairKey];
       const total = Number(st?.total || 0);
       const acc = total > 0 ? Number(st?.correct || 0) / total : -0.15;
       const jitter = ((idx * 17 + sessionSeed * 31) % 13) * 0.03;
-      return { entry, sortScore: acc + jitter };
+      const shuffledEntries = shufflePairEntries(entries);
+      const hasActive = shuffledEntries.some((e) => activeLessonHanziSet.has(e?.word?.hanzi));
+      return {
+        pairKey,
+        entries: shuffledEntries,
+        sortScore: acc + jitter - (hasActive ? 0.08 : 0)
+      };
     });
-    scored.sort((a, b) => a.sortScore - b.sortScore);
+    pairBuckets.sort((a, b) => a.sortScore - b.sortScore);
 
-    // Spread distinct pairs first when not filtering to a single pair
+    // Spread distinct pairs first via round-robin across shuffled per-pair buckets
     const ordered = [];
-    if (!activeFocusedPairKey) {
-      const usedPairs = new Set();
-      const rest = [];
-      for (const item of scored) {
-        if (!usedPairs.has(item.entry.citationPair)) {
-          usedPairs.add(item.entry.citationPair);
-          ordered.push(item.entry);
-        } else {
-          rest.push(item.entry);
+    let round = 0;
+    while (ordered.length < SESSION_LEN) {
+      let addedInRound = false;
+      for (let i = 0; i < pairBuckets.length && ordered.length < SESSION_LEN; i++) {
+        const entry = pairBuckets[i].entries[round];
+        if (entry) {
+          ordered.push(entry);
+          addedInRound = true;
         }
       }
-      ordered.push(...rest);
-    } else {
-      ordered.push(...scored.map((s) => s.entry));
+      if (!addedInRound) break;
+      round += 1;
     }
 
-    const SESSION_LEN = Math.min(8, ordered.length);
-    return ordered.slice(0, SESSION_LEN);
-  }, [disyllabicEntries, entriesByPair, activeFocusedPairKey, sessionSeed]);
+    return ordered;
+  }, [disyllabicEntries, entriesByPair, activeFocusedPairKey, sessionSeed, activeLessonHanziSet]);
 
   const [stepIdx, setStepIdx] = useState(0);
   const [firstTone, setFirstTone] = useState(null);
@@ -7437,6 +7546,7 @@ export function LessonDialogueReaderModal({
   const [practiceLineIdx, setPracticeLineIdx] = useState(null);
   const [quizAnswers, setQuizAnswers] = useState({});
   const [clozeSeed, setClozeSeed] = useState(0);
+  const [prevClozeBlanks, setPrevClozeBlanks] = useState([]);
   const canRecordVoice = isMediaRecorderSupported();
 
   const playRunIdRef = useRef(0);
@@ -7473,6 +7583,7 @@ export function LessonDialogueReaderModal({
     setPracticeLineIdx(null);
     setQuizAnswers({});
     setClozeSeed(0);
+    setPrevClozeBlanks([]);
   }, [lesson?.id, stopSequentialPlayback]);
 
   // Resolve dialogues in priority order:
@@ -7731,9 +7842,10 @@ export function LessonDialogueReaderModal({
     return generateParagraphClozeItem(vocabPool, {
       customSentences: activeLines,
       title: activeDialogue?.title ? `${activeDialogue.title} • 短文填空` : 'Lesson Cloze • 短文填空',
-      seed: clozeSeed
+      seed: clozeSeed,
+      excludeBlankHanziSet: prevClozeBlanks.length > 0 ? new Set(prevClozeBlanks) : null
     });
-  }, [effectiveMode, activeLines, lessonWords, studiedWords, activeDialogue?.title, clozeSeed]);
+  }, [effectiveMode, activeLines, lessonWords, studiedWords, activeDialogue?.title, clozeSeed, prevClozeBlanks]);
 
   // Map distinct speakers to consistent color badges
   const speakerStyleMap = useMemo(() => {
@@ -7756,6 +7868,7 @@ export function LessonDialogueReaderModal({
     setActiveMode('read');
     setQuizAnswers({});
     setClozeSeed(0);
+    setPrevClozeBlanks([]);
   };
 
   const handleSwitchMode = (nextMode) => {
@@ -7960,6 +8073,10 @@ export function LessonDialogueReaderModal({
                 type="button"
                 onClick={() => {
                   soundFX.playPop();
+                  const currentBlankHanzi = Array.isArray(dialogueClozeItem?.blanks)
+                    ? dialogueClozeItem.blanks.map((b) => b?.answerHanzi).filter(Boolean)
+                    : [];
+                  setPrevClozeBlanks(currentBlankHanzi);
                   setClozeSeed((s) => s + 1);
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/60 text-xs font-extrabold text-cyan-200 shrink-0"

@@ -18,8 +18,15 @@ import {
   computeDualSrsBreakdown,
   diagnoseWeakestStudyTarget,
   buildDynamicModalityQueue,
-  getWordSkillTelemetry
+  getWordSkillTelemetry,
+  buildBossQuestionsForWords,
+  fisherYatesShuffle
 } from '../utils/mandarinHelpers.js';
+import {
+  mineCorpusSentences,
+  recordRecentlyShownSentence,
+  isRecentlyShownSentence
+} from '../engine/corpusMiner.js';
 import { normalizeLessonDialogueQuestions } from '../components/PracticeAndExamModals.jsx';
 import { CURRENT_SCHEMA_VERSION } from '../data/curriculumData.js';
 
@@ -813,5 +820,175 @@ describe('Real-sentence gating (no synthetic 我学习/这是 placeholders)', ()
     ).toBe(false);
   });
 });
+
+describe('anti-repetition, current-lesson priority & boss coverage', () => {
+  const currentLessonWords = [
+    { id: 'c1', hanzi: '水果', pinyin: 'shuǐguǒ', meaning: 'fruit' },
+    { id: 'c2', hanzi: '苹果', pinyin: 'píngguǒ', meaning: 'apple' },
+    { id: 'c3', hanzi: '米饭', pinyin: 'mǐfàn', meaning: 'cooked rice' },
+    { id: 'c4', hanzi: '喝茶', pinyin: 'hēchá', meaning: 'drink tea' },
+    { id: 'c5', hanzi: '杯子', pinyin: 'bēizi', meaning: 'cup; glass' },
+    { id: 'c6', hanzi: '桌子', pinyin: 'zhuōzi', meaning: 'table; desk' },
+    { id: 'c7', hanzi: '椅子', pinyin: 'yǐzi', meaning: 'chair' },
+    { id: 'c8', hanzi: '菜', pinyin: 'cài', meaning: 'dish; vegetable' }
+  ];
+
+  const pastLessonWords = [
+    { id: 'p1', hanzi: '你好', pinyin: 'nǐhǎo', meaning: 'hello' },
+    { id: 'p2', hanzi: '谢谢', pinyin: 'xièxie', meaning: 'thank you' },
+    { id: 'p3', hanzi: '再见', pinyin: 'zàijiàn', meaning: 'goodbye' },
+    { id: 'p4', hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' },
+    { id: 'p5', hanzi: '学生', pinyin: 'xuésheng', meaning: 'student' },
+    { id: 'p6', hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' }
+  ];
+
+  it('selectPedagogicalDistractors prioritizes currentLessonWords over pastLessonWords and rotates uniformly across the lesson', () => {
+    const currentSet = new Set(currentLessonWords.map((w) => w.hanzi));
+    const pastSet = new Set(pastLessonWords.map((w) => w.hanzi));
+    const target = currentLessonWords[0];
+    const seenCurrentDistractors = new Set();
+    let recentUsed = [];
+
+    for (let trial = 0; trial < 30; trial++) {
+      const picked = selectPedagogicalDistractors(target, 3, {
+        currentLessonWords,
+        pastLessonWords,
+        discoveredWords: [...currentLessonWords, ...pastLessonWords],
+        excludeRecentlyUsedHanzi: recentUsed,
+        randomize: true,
+        targetHskBand: 1
+      });
+      expect(picked).toHaveLength(3);
+      expect(picked.some((w) => w.hanzi === target.hanzi)).toBe(false);
+
+      const fromCurrent = picked.filter((w) => currentSet.has(w.hanzi));
+      const fromPast = picked.filter((w) => pastSet.has(w.hanzi));
+      // At least 2 of 3 distractors must come from currentLessonWords, at most 1 sporadic past-lesson slot
+      expect(fromCurrent.length).toBeGreaterThanOrEqual(2);
+      expect(fromPast.length).toBeLessThanOrEqual(1);
+
+      fromCurrent.forEach((w) => seenCurrentDistractors.add(w.hanzi));
+      recentUsed = picked.map((w) => w.hanzi);
+    }
+
+    // Must rotate across > 3 distinct words from the current lesson instead of locking onto the first 3
+    expect(seenCurrentDistractors.size).toBeGreaterThanOrEqual(6);
+  });
+
+  it('buildBossQuestionsForWords covers 6 distinct words in Run 1 on a 12-word lesson without repeating the same 3 words twice', () => {
+    const twelveWordLesson = [
+      { id: 'b1', hanzi: '我', pinyin: 'wǒ', meaning: 'I; me' },
+      { id: 'b2', hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+      { id: 'b3', hanzi: '他', pinyin: 'tā', meaning: 'he; him' },
+      { id: 'b4', hanzi: '好', pinyin: 'hǎo', meaning: 'good' },
+      { id: 'b5', hanzi: '大', pinyin: 'dà', meaning: 'big' },
+      { id: 'b6', hanzi: '小', pinyin: 'xiǎo', meaning: 'small' },
+      { id: 'b7', hanzi: '水', pinyin: 'shuǐ', meaning: 'water' },
+      { id: 'b8', hanzi: '茶', pinyin: 'chá', meaning: 'tea' },
+      { id: 'b9', hanzi: '书', pinyin: 'shū', meaning: 'book' },
+      { id: 'b10', hanzi: '人', pinyin: 'rén', meaning: 'person' },
+      { id: 'b11', hanzi: '猫', pinyin: 'māo', meaning: 'cat' },
+      { id: 'b12', hanzi: '狗', pinyin: 'gǒu', meaning: 'dog' }
+    ];
+
+    const questions = buildBossQuestionsForWords(twelveWordLesson, {
+      nodeLevel: 0,
+      pastLessonWords: [],
+      targetHskBand: 1
+    });
+
+    expect(questions).toHaveLength(6);
+    const distinctWordIds = new Set(questions.map((q) => q.wordId));
+    expect(distinctWordIds.size).toBe(6);
+
+    // Every question must have 4 unique option texts with exactly one correct answer
+    questions.forEach((q) => {
+      expect(q.options).toHaveLength(4);
+      expect(new Set(q.options.map((o) => o.text)).size).toBe(4);
+      expect(q.options.filter((o) => o.isCorrect)).toHaveLength(1);
+    });
+
+    // Fisher-Yates returns same element set without mutating input
+    const originalIds = twelveWordLesson.map((w) => w.id);
+    const shuffled = fisherYatesShuffle(twelveWordLesson);
+    expect(shuffled).toHaveLength(12);
+    expect(twelveWordLesson.map((w) => w.id)).toEqual(originalIds);
+  });
+
+  it('mineCorpusSentences and buildSentenceBuilderPuzzle rotate across multiple distinct i+0 sentences using the recency ring buffer', () => {
+    const richHsk1Pool = [
+      { id: 'r1', hanzi: '我', pinyin: 'wǒ', meaning: 'I; me' },
+      { id: 'r2', hanzi: '你', pinyin: 'nǐ', meaning: 'you' },
+      { id: 'r3', hanzi: '他', pinyin: 'tā', meaning: 'he' },
+      { id: 'r4', hanzi: '她', pinyin: 'tā', meaning: 'she' },
+      { id: 'r5', hanzi: '是', pinyin: 'shì', meaning: 'to be' },
+      { id: 'r6', hanzi: '好', pinyin: 'hǎo', meaning: 'good' },
+      { id: 'r7', hanzi: '很', pinyin: 'hěn', meaning: 'very' },
+      { id: 'r8', hanzi: '不', pinyin: 'bù', meaning: 'not' },
+      { id: 'r9', hanzi: '的', pinyin: 'de', meaning: 'possessive particle' },
+      { id: 'r10', hanzi: '了', pinyin: 'le', meaning: 'aspect particle' },
+      { id: 'r11', hanzi: '吗', pinyin: 'ma', meaning: 'question particle' },
+      { id: 'r12', hanzi: '在', pinyin: 'zài', meaning: 'at; in' },
+      { id: 'r13', hanzi: '去', pinyin: 'qù', meaning: 'to go' },
+      { id: 'r14', hanzi: '来', pinyin: 'lái', meaning: 'to come' },
+      { id: 'r15', hanzi: '吃', pinyin: 'chī', meaning: 'to eat' },
+      { id: 'r16', hanzi: '喝', pinyin: 'hē', meaning: 'to drink' },
+      { id: 'r17', hanzi: '水', pinyin: 'shuǐ', meaning: 'water' },
+      { id: 'r18', hanzi: '茶', pinyin: 'chá', meaning: 'tea' },
+      { id: 'r19', hanzi: '中国', pinyin: 'zhōngguó', meaning: 'China' },
+      { id: 'r20', hanzi: '北京', pinyin: 'běijīng', meaning: 'Beijing' },
+      { id: 'r21', hanzi: '汉语', pinyin: 'hànyǔ', meaning: 'Mandarin Chinese' },
+      { id: 'r22', hanzi: '学习', pinyin: 'xuéxí', meaning: 'to study' },
+      { id: 'r23', hanzi: '喜欢', pinyin: 'xǐhuan', meaning: 'to like' },
+      { id: 'r24', hanzi: '学生', pinyin: 'xuésheng', meaning: 'student' },
+      { id: 'r25', hanzi: '老师', pinyin: 'lǎoshī', meaning: 'teacher' },
+      { id: 'r26', hanzi: '朋友', pinyin: 'péngyou', meaning: 'friend' },
+      { id: 'r27', hanzi: '学校', pinyin: 'xuéxiào', meaning: 'school' },
+      { id: 'r28', hanzi: '明天', pinyin: 'míngtiān', meaning: 'tomorrow' },
+      { id: 'r29', hanzi: '今天', pinyin: 'jīntiān', meaning: 'today' },
+      { id: 'r30', hanzi: '叫', pinyin: 'jiào', meaning: 'to be called' },
+      { id: 'r31', hanzi: '什么', pinyin: 'shénme', meaning: 'what' },
+      { id: 'r32', hanzi: '名字', pinyin: 'míngzi', meaning: 'name' },
+      { id: 'r33', hanzi: '请问', pinyin: 'qǐngwèn', meaning: 'excuse me' },
+      { id: 'r34', hanzi: '天气', pinyin: 'tiānqì', meaning: 'weather' },
+      { id: 'r35', hanzi: '冷', pinyin: 'lěng', meaning: 'cold' },
+      { id: 'r36', hanzi: '热', pinyin: 'rè', meaning: 'hot' },
+      { id: 'r37', hanzi: '想', pinyin: 'xiǎng', meaning: 'to want' },
+      { id: 'r38', hanzi: '看', pinyin: 'kàn', meaning: 'to look; read' },
+      { id: 'r39', hanzi: '书', pinyin: 'shū', meaning: 'book' },
+      { id: 'r40', hanzi: '人', pinyin: 'rén', meaning: 'person' }
+    ];
+
+    const targetWord = richHsk1Pool[0]; // 我
+    const initialMined = mineCorpusSentences(richHsk1Pool, {
+      mode: 'i0_only',
+      targetWord,
+      limit: 8
+    });
+    expect(initialMined.length).toBeGreaterThanOrEqual(2);
+
+    // Marking the current top sentence as recently shown demotes it below unseen sentences
+    const topHanzi = initialMined[0].hanzi;
+    recordRecentlyShownSentence(topHanzi);
+    expect(isRecentlyShownSentence(topHanzi)).toBe(true);
+
+    const afterRecencyMined = mineCorpusSentences(richHsk1Pool, {
+      mode: 'i0_only',
+      targetWord,
+      limit: 8
+    });
+    expect(afterRecencyMined[0].hanzi).not.toBe(topHanzi);
+
+    // Calling buildSentenceBuilderPuzzle repeatedly rotates across >= 2 distinct real sentences
+    const seenSentences = new Set();
+    for (let i = 0; i < 6; i++) {
+      const puzzle = buildSentenceBuilderPuzzle(targetWord, richHsk1Pool);
+      expect(puzzle).not.toBeNull();
+      seenSentences.add(puzzle.targetHanziSentence);
+    }
+    expect(seenSentences.size).toBeGreaterThanOrEqual(2);
+  });
+});
+
 
 

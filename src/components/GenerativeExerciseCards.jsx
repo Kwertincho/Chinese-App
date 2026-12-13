@@ -181,7 +181,7 @@ function buildShuffledBlockBank(
   return shuffleWithVariation([...realTiles, ...distractorTiles], true);
 }
 
-function selectOpenClozeBlankIndex(item) {
+function selectOpenClozeBlankIndex(item, randomOffset = 0) {
   const tokens = Array.isArray(item?.tokens) ? item.tokens : [];
   if (tokens.length === 0) return -1;
 
@@ -206,7 +206,8 @@ function selectOpenClozeBlankIndex(item) {
 
   if (poolIndices.length === 0) return -1;
 
-  const seed = hashStringSeed(item?.id || item?.hanzi || 'cloze');
+  const seed =
+    Math.abs(hashStringSeed(item?.id || item?.hanzi || 'cloze') + (Number(randomOffset) || 0));
 
   const grammarFocused = poolIndices.filter((i) => {
     const t = tokens[i];
@@ -757,7 +758,11 @@ export function OpenClozeCard({
     [item]
   );
 
-  const blankIndex = useMemo(() => selectOpenClozeBlankIndex(item), [item]);
+  const [blankRandomOffset] = useState(() => Math.floor(Math.random() * 1000));
+  const blankIndex = useMemo(
+    () => selectOpenClozeBlankIndex(item, blankRandomOffset),
+    [item, blankRandomOffset]
+  );
   const blankToken = blankIndex >= 0 ? tokens[blankIndex] : null;
 
   const acceptedAnswers = useMemo(() => {

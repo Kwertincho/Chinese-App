@@ -881,6 +881,38 @@ function classifyCorpusInputLevel(knownTokens, unknownTokens) {
   return 'i+2+';
 }
 
+const RECENT_SENTENCE_RING_MAX = 24;
+const recentSentenceRing = [];
+
+/**
+ * Records a shown Mandarin sentence into the RAM-only 24-entry ring buffer so
+ * subsequent queries naturally rotate through fresh unseen sentences first.
+ * @param {string} hanzi
+ */
+export function recordRecentlyShownSentence(hanzi) {
+  const clean = String(hanzi || '').trim();
+  if (!clean) return;
+  const existingIdx = recentSentenceRing.indexOf(clean);
+  if (existingIdx !== -1) {
+    recentSentenceRing.splice(existingIdx, 1);
+  }
+  recentSentenceRing.push(clean);
+  while (recentSentenceRing.length > RECENT_SENTENCE_RING_MAX) {
+    recentSentenceRing.shift();
+  }
+}
+
+/**
+ * Returns true if `hanzi` is currently inside the 24-entry recent-sentence ring buffer.
+ * @param {string} hanzi
+ * @returns {boolean}
+ */
+export function isRecentlyShownSentence(hanzi) {
+  const clean = String(hanzi || '').trim();
+  if (!clean) return false;
+  return recentSentenceRing.includes(clean);
+}
+
 /**
  * Mines natural Mandarin sentences matching the learner's unlocked vocabulary
  * at either strict `i+0` (`mode: 'i0_only'`) or `i+0 / i+1` (`mode: 'i0_and_i1'`).
@@ -890,6 +922,7 @@ function classifyCorpusInputLevel(knownTokens, unknownTokens) {
  *   mode?: 'i0_only' | 'i0_and_i1',
  *   targetWord?: any,
  *   srsDueHanziSet?: Set<string> | string[] | null,
+ *   focusHanziSet?: Set<string> | string[] | null,
  *   topic?: string | null,
  *   limit?: number
  * }} [options]
@@ -899,6 +932,7 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
     mode = 'i0_only',
     targetWord = null,
     srsDueHanziSet = null,
+    focusHanziSet = null,
     topic = null,
     limit = 8
   } = options || {};
@@ -913,6 +947,7 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
     typeof targetWord === 'string'
       ? targetWord.trim()
       : String(targetWord?.hanzi || '').trim();
+  const focusSet = normalizeSrsSet(focusHanziSet);
   const srsSet = normalizeSrsSet(srsDueHanziSet);
   const topicFilter = typeof topic === 'string' && topic.trim() ? topic.trim() : null;
 
@@ -967,7 +1002,21 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
     pushUniqueIndices(shuffleWithExternalPriority(posting));
   }
 
-  // 2. Pull SRS-due word matches via inverted index next (shuffled with external priority)
+  // 2. Pull active-lesson / focus word matches via inverted index next
+  if (focusSet.size > 0) {
+    const focusIndices = [];
+    focusSet.forEach((fHanzi) => {
+      const posting = corpusTokenIndex.get(fHanzi);
+      if (posting) {
+        for (let i = 0; i < posting.length; i++) {
+          if (!seenSentenceIdx.has(posting[i])) focusIndices.push(posting[i]);
+        }
+      }
+    });
+    pushUniqueIndices(shuffleWithExternalPriority(focusIndices));
+  }
+
+  // 3. Pull SRS-due word matches via inverted index next (shuffled with external priority)
   if (srsSet.size > 0) {
     const srsIndices = [];
     srsSet.forEach((dueHanzi) => {
@@ -981,7 +1030,7 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
     pushUniqueIndices(shuffleWithExternalPriority(srsIndices));
   }
 
-  // 3. Shuffle remaining corpus entries (giving external sentences equal/higher sampling priority) BEFORE evaluation cap
+  // 4. Shuffle remaining corpus entries (giving external sentences equal/higher sampling priority) BEFORE evaluation cap
   const remainingIndices = [];
   for (let idx = 0; idx < activeCorpusSentences.length; idx++) {
     if (!seenSentenceIdx.has(idx)) remainingIndices.push(idx);
@@ -1006,6 +1055,12 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
     }
 
     const matchedTarget = Boolean(targetHanzi && sent.tokens.includes(targetHanzi));
+    let focusHits = 0;
+    if (focusSet.size > 0) {
+      for (let t = 0; t < sent.tokens.length; t++) {
+        if (focusSet.has(sent.tokens[t])) focusHits += 1;
+      }
+    }
     let srsHits = 0;
     if (srsSet.size > 0) {
       for (let t = 0; t < sent.tokens.length; t++) {
@@ -1015,13 +1070,16 @@ export function mineCorpusSentences(unlockedWords = [], options = {}) {
 
     const lengthBonus = sent.tokens.length >= 4 && sent.tokens.length <= 8 ? 15 : 5;
     const externalBonus = sent.isExternal ? 8 : 0;
+    const recencyPenalty = isRecentlyShownSentence(sent.hanzi) ? 350 : 0;
     const score =
       (matchedTarget ? 1000 : 0) +
+      focusHits * 240 +
       srsHits * 200 +
       (inputLevel === 'i+0' ? 120 : 40) +
       lengthBonus +
-      externalBonus +
-      Math.random() * 12;
+      externalBonus -
+      recencyPenalty +
+      Math.random() * 90;
 
     scoredMatches.push({
       score,
@@ -1337,11 +1395,21 @@ export function minedSentenceToTranslationItem(minedSentence, enrichedUnlockedWo
  * (or anchored on `focusWord`) and converts them into a `MicroReadingCard`-compatible
  * passage with 2 strict anti-spoiler English comprehension questions.
  */
-export function minedSentenceToMicroReadingPassage(unlockedWords = [], focusWord = null) {
+export function minedSentenceToMicroReadingPassage(
+  unlockedWords = [],
+  focusWord = null,
+  focusWords = []
+) {
   try {
+    const focusHanziSet = new Set(
+      (Array.isArray(focusWords) ? focusWords : [])
+        .map((w) => (typeof w === 'string' ? w : w?.hanzi))
+        .filter(Boolean)
+    );
     const candidates = mineCorpusSentences(unlockedWords, {
       mode: 'i0_and_i1',
       targetWord: focusWord,
+      focusHanziSet: focusHanziSet.size > 0 ? focusHanziSet : null,
       limit: 30
     });
 
@@ -1371,11 +1439,16 @@ export function minedSentenceToMicroReadingPassage(unlockedWords = [], focusWord
     let selectedTrio = null;
     let selectedTopic = 'general';
 
-    // Prefer a topic containing a focusWord match first
+    // Prefer a topic containing a focusWord or active-lesson focusWords match first
     const topicEntries = Array.from(byTopic.entries()).sort((a, b) => {
-      const aHasFocus = a[1].some((s) => s.matchedTarget) ? 1 : 0;
-      const bHasFocus = b[1].some((s) => s.matchedTarget) ? 1 : 0;
-      if (bHasFocus !== aHasFocus) return bHasFocus - aHasFocus;
+      const aHasTarget = a[1].some((s) => s.matchedTarget) ? 1 : 0;
+      const bHasTarget = b[1].some((s) => s.matchedTarget) ? 1 : 0;
+      if (bHasTarget !== aHasTarget) return bHasTarget - aHasTarget;
+      if (focusHanziSet.size > 0) {
+        const aFocusHits = a[1].filter((s) => (s.tokens || []).some((tok) => focusHanziSet.has(tok))).length;
+        const bFocusHits = b[1].filter((s) => (s.tokens || []).some((tok) => focusHanziSet.has(tok))).length;
+        if (bFocusHits !== aFocusHits) return bFocusHits - aFocusHits;
+      }
       return b[1].length - a[1].length;
     });
 
