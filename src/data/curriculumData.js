@@ -306,9 +306,14 @@ export const MODALITY_META = {
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
   },
   dictation: {
-    label: 'Audio Dictation',
+    label: 'Pinyin Dictation',
     shortLabel: 'Dictation',
     badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+  },
+  tone_choice: {
+    label: 'Spoken Tones & Sandhi',
+    shortLabel: 'Tones',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-400/40'
   },
   speaking: {
     label: 'Oral Speaking',

@@ -21,6 +21,7 @@ import {
   recordRecentlyShownSentence,
   isRecentlyShownSentence
 } from '../engine/corpusMiner.js';
+import { applyToneMarkToPinyin } from '../data/pinyinToneHanziMap.ts';
 
 // ============================================================================
 // PINYIN NORMALIZATION, ANDROID KEYBOARD ('v' -> 'ü'), TONE & DICTATION HELPERS
@@ -665,8 +666,10 @@ export function validateDictationInput(
   userInput = '',
   targetWord = UNIT_1_WORDS[0],
   subMode = 'pinyin',
-  _masteryLevel = 0
+  _masteryLevel = 0,
+  options = {}
 ) {
+  const requireTones = Boolean(options?.requireTones);
   const raw = String(userInput || '').trim();
   if (!raw) {
     return {
@@ -712,6 +715,31 @@ export function validateDictationInput(
     )
   );
   const strippedUserRaw = stripEmbeddedNonCjkTokens(raw, targetWord.hanzi) || raw;
+
+  if (!requireTones) {
+    const userToneless = stripToneMarks(raw);
+    const userStrippedToneless = stripToneMarks(strippedUserRaw);
+    const matchesAnyTonelessVariant =
+      pinyinVariants.some((variant) => stripToneMarks(variant) === userToneless) ||
+      candidateVariants.some((variant) => stripToneMarks(variant) === userToneless) ||
+      strippedCandidateVariants.some(
+        (variant) => stripToneMarks(variant) === userStrippedToneless
+      );
+
+    if ((userToneless || userStrippedToneless) && matchesAnyTonelessVariant) {
+      return {
+        isValid: true,
+        matchType: 'Pinyin Match',
+        feedback: `Spot on! ${targetWord.hanzi} (${targetWord.pinyin}) — ${targetWord.meaning}`
+      };
+    }
+
+    return {
+      isValid: false,
+      matchType: 'Incorrect',
+      feedback: `Expected "${targetWord.pinyin}" for ${targetWord.hanzi}.`
+    };
+  }
 
   const hanziChars = Array.from(cleanTargetHanzi).filter((ch) => /[\u4e00-\u9fff]/.test(ch));
   const isNeutralOnlyParticle =
@@ -2041,6 +2069,227 @@ export function deriveWordTonePattern(word = UNIT_1_WORDS[0]) {
 }
 
 /**
+ * Generates a 4-option Spoken-Tone & Active Sandhi Selection question (`tone_choice`).
+ * Always grades the REAL spoken Mandarin pronunciation (with tone sandhi applied) as correct,
+ * includes the dictionary citation form as a didactic distractor when sandhi applies,
+ * and includes an over-applied sandhi distractor on multi-syllable 不/一 exception words.
+ */
+export function buildToneChoiceOptions(word = UNIT_1_WORDS[0]) {
+  const norm = normalizeWordEntry(word);
+  const rawHanziChars = extractWritableCjkChars(norm.hanzi || '');
+  if (rawHanziChars.length === 0) return null;
+
+  const primaryDisplayPinyin = splitPinyinVariants(norm.pinyin || '')[0] || '';
+  const primaryNumPinyin = splitPinyinVariants(norm.pinyinNum || '')[0] || '';
+  const hasDisplayPinyin = Boolean(primaryDisplayPinyin) && !/[\u4e00-\u9fff]/.test(primaryDisplayPinyin);
+  const rawPrimary = hasDisplayPinyin ? primaryDisplayPinyin : primaryNumPinyin;
+  if (!rawPrimary) return null;
+
+  const hanziStr = String(norm.hanzi || '').trim();
+  const leadingAsciiMatch = hanziStr.match(/^([A-Za-z0-9]+)\s*(?=[\u4e00-\u9fff])/);
+  const leadingAsciiPrefix = leadingAsciiMatch ? leadingAsciiMatch[1] : '';
+
+  const mandarinPinyinSource = stripEmbeddedNonCjkTokens(rawPrimary, norm.hanzi || '');
+  if (!mandarinPinyinSource) return null;
+
+  const trimmedSource = mandarinPinyinSource.trim();
+  const usesSpaces = /\s+/.test(trimmedSource);
+  const firstSourceChar = Array.from(trimmedSource)[0] || '';
+  const startsWithUpper =
+    Boolean(firstSourceChar) &&
+    firstSourceChar !== firstSourceChar.toLowerCase() &&
+    firstSourceChar === firstSourceChar.toUpperCase();
+
+  const segmentedTokens = segmentMandarinPinyin(trimmedSource);
+  const pattern = deriveWordTonePattern(norm);
+  const spokenTones = Array.isArray(pattern?.spokenTones) ? pattern.spokenTones : [];
+  const citationTones = Array.isArray(pattern?.citationTones) ? pattern.citationTones : spokenTones;
+
+  const sylCount = Math.min(segmentedTokens.length, spokenTones.length);
+  if (sylCount === 0) return null;
+
+  const baseSyllables = segmentedTokens.slice(0, sylCount).map((tok) => {
+    const clean = stripToneMarks(tok);
+    return clean || String(tok || '').toLowerCase();
+  });
+  if (baseSyllables.some((b) => !b)) return null;
+
+  const alignedSpoken = spokenTones.slice(0, sylCount);
+  const alignedCitation = citationTones.slice(0, sylCount);
+  const alignedHanziChars =
+    rawHanziChars.length > sylCount && rawHanziChars[rawHanziChars.length - 1] === '儿'
+      ? rawHanziChars.slice(0, rawHanziChars.length - 1)
+      : rawHanziChars;
+
+  const formatTonesToPinyin = (toneTuple = []) => {
+    const renderedParts = baseSyllables.map((base, idx) => {
+      const t = Number(toneTuple[idx] ?? 5);
+      if (t === 5) return base;
+      // Handle trailing erhua 'r' cleanly (e.g. 'dianr' -> 'diǎnr', preserving 'er' as 'ér')
+      if (base.length > 2 && base.endsWith('r') && !base.endsWith('er')) {
+        return `${applyToneMarkToPinyin(base.slice(0, -1), t)}r`;
+      }
+      return applyToneMarkToPinyin(base, t);
+    });
+
+    let joined = '';
+    if (usesSpaces) {
+      joined = renderedParts.join(' ');
+    } else {
+      for (let i = 0; i < renderedParts.length; i++) {
+        const part = renderedParts[i];
+        const base = baseSyllables[i];
+        if (i > 0 && /^[aoe]/i.test(base)) {
+          joined += `'${part}`;
+        } else {
+          joined += part;
+        }
+      }
+    }
+
+    if (startsWithUpper && joined) {
+      const chars = Array.from(joined);
+      chars[0] = chars[0].toUpperCase();
+      joined = chars.join('');
+    }
+
+    return leadingAsciiPrefix ? `${leadingAsciiPrefix} ${joined}` : joined;
+  };
+
+  const spokenPinyin = formatTonesToPinyin(alignedSpoken);
+  const citationPinyin = formatTonesToPinyin(alignedCitation);
+  if (!spokenPinyin) return null;
+
+  const rawOptions = [
+    {
+      id: 'tc_correct',
+      label: spokenPinyin,
+      isCorrect: true,
+      isCitationDistractor: false,
+      isOverappliedSandhi: false
+    }
+  ];
+  const seenLabels = new Set([spokenPinyin]);
+
+  const tryAddDistractor = (toneTuple, meta = {}) => {
+    if (rawOptions.length >= 4) return false;
+    const lbl = formatTonesToPinyin(toneTuple);
+    if (!lbl || seenLabels.has(lbl)) return false;
+    seenLabels.add(lbl);
+    rawOptions.push({
+      id: `tc_opt_${rawOptions.length}`,
+      label: lbl,
+      isCorrect: false,
+      isCitationDistractor: Boolean(meta.isCitationDistractor),
+      isOverappliedSandhi: Boolean(meta.isOverappliedSandhi),
+      ...(meta.exceptionHint ? { exceptionHint: meta.exceptionHint } : {})
+    });
+    return true;
+  };
+
+  // 1. When sandhi applies, ALWAYS include the dictionary citation form as a didactic distractor
+  if (pattern.isSandhi && citationPinyin !== spokenPinyin) {
+    tryAddDistractor(alignedCitation, { isCitationDistractor: true });
+  }
+
+  // 2. When sandhi does NOT apply on multi-syllable 不/一 exception words, include an over-applied sandhi distractor
+  if (!pattern.isSandhi && sylCount >= 2) {
+    const buIdx = alignedHanziChars.findIndex((ch) => ch === '不');
+    const yiIdx = alignedHanziChars.findIndex((ch) => ch === '一');
+
+    if (buIdx >= 0 && buIdx < sylCount) {
+      const mutated = [...alignedSpoken];
+      const wasNeutral = alignedSpoken[buIdx] === 5;
+      mutated[buIdx] = 2;
+      const exceptionHint = wasNeutral
+        ? 'In potential complements (V + 不 + C like 对不起) and A-not-A forms, 不 stays neutral (bu) — do not raise it to 2nd tone.'
+        : '不 (bù) only shifts to 2nd tone (bú) before a 4th-tone syllable — before 1st, 2nd, or 3rd tones it stays 4th tone (bù).';
+      tryAddDistractor(mutated, { isOverappliedSandhi: true, exceptionHint });
+    } else if (yiIdx >= 0 && yiIdx < sylCount) {
+      const mutated = [...alignedSpoken];
+      const nextTone = yiIdx + 1 < sylCount ? alignedSpoken[yiIdx + 1] : null;
+      // Before Tone 4 (e.g. 一月, 一号), over-applied sandhi would raise 一 to Tone 2 (yí); otherwise Tone 4 (yì)
+      mutated[yiIdx] = nextTone === 4 ? 2 : 4;
+      const exceptionHint =
+        'In ordinals (第一), dates/months (一月, 一号), and counting, 一 keeps its original 1st tone (yī) with no sandhi shift.';
+      tryAddDistractor(mutated, { isOverappliedSandhi: true, exceptionHint });
+    }
+  }
+
+  // 3. Fill remaining distractor slots (up to 3 total wrong options)
+  if (sylCount === 1) {
+    const cur = alignedSpoken[0];
+    const candidateTones = fisherYatesShuffle([1, 2, 3, 4].filter((t) => t !== cur));
+    for (let i = 0; i < candidateTones.length && rawOptions.length < 4; i++) {
+      tryAddDistractor([candidateTones[i]]);
+    }
+  } else {
+    const singleMutationsByPos = [];
+    for (let pos = 0; pos < sylCount; pos++) {
+      const cur = alignedSpoken[pos];
+      const altTones = fisherYatesShuffle([1, 2, 3, 4].filter((t) => t !== cur));
+      singleMutationsByPos.push(
+        altTones.map((t) => {
+          const copy = [...alignedSpoken];
+          copy[pos] = t;
+          return copy;
+        })
+      );
+    }
+
+    const twoPosMutations = [];
+    const posPairs = [];
+    for (let a = 0; a < sylCount; a++) {
+      for (let b = a + 1; b < sylCount; b++) {
+        posPairs.push([a, b]);
+      }
+    }
+    const shuffledPairs = fisherYatesShuffle(posPairs);
+    for (let p = 0; p < shuffledPairs.length; p++) {
+      const [a, b] = shuffledPairs[p];
+      const altsA = fisherYatesShuffle([1, 2, 3, 4].filter((t) => t !== alignedSpoken[a]));
+      const altsB = fisherYatesShuffle([1, 2, 3, 4].filter((t) => t !== alignedSpoken[b]));
+      for (let k = 0; k < Math.min(2, altsA.length, altsB.length); k++) {
+        const copy = [...alignedSpoken];
+        copy[a] = altsA[k];
+        copy[b] = altsB[k];
+        twoPosMutations.push(copy);
+      }
+    }
+
+    // Mix single-syllable mutations on distinct positions + a two-syllable mutation so no single syllable leaks the answer
+    const posOrder = fisherYatesShuffle(Array.from({ length: sylCount }, (_, i) => i));
+    if (rawOptions.length < 4 && posOrder.length > 0 && singleMutationsByPos[posOrder[0]]?.length > 0) {
+      tryAddDistractor(singleMutationsByPos[posOrder[0]].shift());
+    }
+    if (rawOptions.length < 4 && twoPosMutations.length > 0) {
+      tryAddDistractor(twoPosMutations.shift());
+    }
+    for (let r = 0; r < 3 && rawOptions.length < 4; r++) {
+      for (let idx = 0; idx < posOrder.length && rawOptions.length < 4; idx++) {
+        const list = singleMutationsByPos[posOrder[idx]];
+        if (list && list.length > 0) {
+          tryAddDistractor(list.shift());
+        }
+      }
+    }
+    for (let i = 0; i < twoPosMutations.length && rawOptions.length < 4; i++) {
+      tryAddDistractor(twoPosMutations[i]);
+    }
+  }
+
+  if (rawOptions.length < 2) return null;
+
+  return {
+    spokenPinyin,
+    citationPinyin,
+    isSandhi: Boolean(pattern.isSandhi),
+    pattern,
+    options: fisherYatesShuffle(rawOptions)
+  };
+}
+
+/**
  * Extracts strictly 2-character CJK disyllabic words from a vocabulary pool
  * and enriches each with its citation and spoken (sandhi-adjusted) tone pair
  * keys ("1-1" .. "4-5") for the 20-Pair Tone Pair Drill & 4×5 Heatmap Matrix.
@@ -2690,6 +2939,10 @@ export function getWordSkillTelemetry(telemetryMap = {}, word = {}) {
       mistakes: entry.dictation?.mistakes || 0,
       completions: entry.dictation?.completions || 0
     },
+    tone_choice: {
+      mistakes: entry.tone_choice?.mistakes || 0,
+      completions: entry.tone_choice?.completions || 0
+    },
     speaking: {
       mistakes: entry.speaking?.mistakes || 0,
       completions: entry.speaking?.completions || 0
@@ -2987,20 +3240,20 @@ export function buildProportionalUnitNodes(lessonWords = UNIT_1_WORDS) {
     });
     nextNodeId += 1;
 
-    // Node D — Skill Mix (mixed): Interleaved Listening Dictation, Speaking, Cloze (选词填空), and Sentence Builder
+    // Node D — Skill Mix (mixed): Interleaved Pinyin Dictation, Spoken Tones, Speaking, Cloze (选词填空), and Sentence Builder
     nodes.push({
       id: nextNodeId,
       title: `Stage ${nextNodeId} • Skill Mix${partLabel}`,
       shortTitle: `${nextNodeId}. Skill Mix`,
-      subtitle: `Listening, Speaking, Cloze & Sentence (${chunkHanziPreview})`,
-      description: `Interleaves Listening Dictation, Speaking, Cloze (选词填空), and Sentence Builder for ${chunkHanziPreview}.`,
+      subtitle: `Dictation, Tones, Speaking, Cloze & Sentence (${chunkHanziPreview})`,
+      description: `Interleaves Pinyin Dictation, Spoken Tones & Sandhi, Speaking, Cloze (选词填空), and Sentence Builder for ${chunkHanziPreview}.`,
       iconName: 'Headphones',
       accentColor: 'from-emerald-500 to-teal-600',
       nodeCategory: 'mix',
       badgeText: `${shortPartBadge}Skill Mix`,
       xpReward: 25,
       launchType: 'mixed',
-      allowedModalities: ['listening', 'speaking', 'cloze', 'sentence_builder'],
+      allowedModalities: ['dictation', 'tone_choice', 'speaking', 'cloze', 'sentence_builder'],
       words: chunkWords,
       chunkIndex: chunkIdx
     });
@@ -3020,14 +3273,14 @@ export function buildProportionalUnitNodes(lessonWords = UNIT_1_WORDS) {
         title: `Stage ${nextNodeId} • Checkpoint Gauntlet`,
         shortTitle: `${nextNodeId}. Checkpoint Gauntlet`,
         subtitle: `6-Word Synthesis Gauntlet (${gauntletPreview})`,
-        description: `Synthesize meaning, listening, grammar, and sentence context across ${gauntletWords.length} unit words.`,
+        description: `Synthesize meaning, dictation, spoken tones, grammar, and sentence context across ${gauntletWords.length} unit words.`,
         iconName: 'Flame',
         accentColor: 'from-fuchsia-600 to-rose-600',
         nodeCategory: 'gauntlet',
         badgeText: 'Checkpoint Gauntlet • Cloze & Order',
         xpReward: 25,
         launchType: 'mixed',
-        allowedModalities: ['meaning_mc', 'listening', 'cloze', 'sentence_builder'],
+        allowedModalities: ['meaning_mc', 'dictation', 'tone_choice', 'cloze', 'sentence_builder'],
         words: gauntletWords,
         chunkIndex: chunkIdx
       });
@@ -3060,6 +3313,8 @@ const NON_WRITING_REVIEW_MODALITIES = [
   'meaning_mc',
   'reverse_meaning_mc',
   'listening',
+  'dictation',
+  'tone_choice',
   'speaking',
   'cloze',
   'sentence_builder',
@@ -3590,6 +3845,8 @@ export function buildDynamicModalityQueue(
     'cloze',
     'sentence_builder',
     'reverse_meaning_mc',
+    'dictation',
+    'tone_choice',
     'listening',
     'speaking',
     'meaning_mc',
@@ -3822,13 +4079,15 @@ export function buildDynamicModalityQueue(
       cleanNodeLevel >= 1
         ? [
             'reverse_meaning_mc',
-            'listening',
+            'tone_choice',
+            'dictation',
             'cloze',
             ...(speechRecAvailable ? ['speaking'] : [])
           ]
         : [
             'meaning_mc',
-            'listening',
+            'tone_choice',
+            'dictation',
             ...(speechRecAvailable ? ['speaking'] : []),
             'cloze'
           ];
@@ -4344,6 +4603,8 @@ export function canExposeAudioBeforeAnswer(modality, optionsHavePinyin = false) 
   const audioAllowedModalities = [
     'flashcards',
     'listening',
+    'dictation',
+    'tone_choice',
     'speaking',
     'tone_sandhi_drill',
     'tone_pair_drill',
@@ -4357,6 +4618,8 @@ export function canExposeAudioBeforeAnswer(modality, optionsHavePinyin = false) 
   if (
     optionsHavePinyin &&
     normalized !== 'listening' &&
+    normalized !== 'dictation' &&
+    normalized !== 'tone_choice' &&
     normalized !== 'hsk_mock_listening' &&
     normalized !== 'tone_sandhi_drill' &&
     normalized !== 'tone_pair_drill'
@@ -5101,6 +5364,7 @@ export function diagnoseWeakestStudyTarget({
   ];
   const unlockedReceptiveModalities = [
     'recognition',
+    'tone_choice',
     'listening',
     ...(studiedWords.length >= (ADVANCED_MODE_UNLOCK_THRESHOLDS?.cloze ?? 6) ? ['cloze'] : [])
   ];
@@ -5137,6 +5401,7 @@ export function diagnoseWeakestStudyTarget({
     'writing',
     'listening',
     'dictation',
+    'tone_choice',
     'reverse_meaning_mc',
     ...(speechRecAvailable ? ['speaking'] : [])
   ]);
@@ -8379,6 +8644,29 @@ export function buildConfusableDrillItems(
 
   return [...activeTierItems, ...pastTierItems].slice(0, Math.max(1, maxItems));
 }
+
+export function computePostAnswerAutoAdvanceMs({
+  isCorrect = true,
+  explanationText = '',
+  hasSandhiNote = false,
+  hasSubstantiveExplanation = false
+} = {}) {
+  const cleanText = String(explanationText || '').trim();
+  const hasExplanation = Boolean(
+    hasSubstantiveExplanation || hasSandhiNote || cleanText.length > 0
+  );
+  if (isCorrect && !hasExplanation) {
+    return 1600;
+  }
+  if (!isCorrect && !hasExplanation) {
+    return 2600;
+  }
+  const base = isCorrect ? 3000 : 3800;
+  const sandhiBonus = hasSandhiNote ? 600 : 0;
+  const readingBonus = Math.min(2200, Math.ceil(cleanText.length / 20) * 320);
+  return Math.min(6000, base + sandhiBonus + readingBonus);
+}
+
 
 
 

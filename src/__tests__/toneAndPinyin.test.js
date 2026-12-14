@@ -6,6 +6,7 @@ import {
   parsePinyinToBaseAndToneList,
   isPhonologicallyEquivalentPinyin,
   validateDictationInput,
+  buildToneChoiceOptions,
   computeSpeechSimilarity,
   extractDisyllabicTonePairWords
 } from '../utils/mandarinHelpers.js';
@@ -196,13 +197,35 @@ describe('isPhonologicallyEquivalentPinyin & dictation validation', () => {
     const zhongguoTarget = parsePinyinToBaseAndToneList('zhong1 guo2');
     expect(isPhonologicallyEquivalentPinyin(zhongguoUser, zhongguoTarget, ['中', '国'])).toBe(false);
 
-    const zaijianCheck = validateDictationInput('zai4 jian', {
-      hanzi: '再见',
-      pinyin: 'zàijiàn',
-      pinyinNum: 'zai4 jian4',
-      meaning: 'goodbye'
-    });
+    const zaijianCheck = validateDictationInput(
+      'zai4 jian',
+      {
+        hanzi: '再见',
+        pinyin: 'zàijiàn',
+        pinyinNum: 'zai4 jian4',
+        meaning: 'goodbye'
+      },
+      'pinyin',
+      0,
+      { requireTones: true }
+    );
     expect(zaijianCheck.isValid).toBe(false);
+  });
+
+  it('accepts toneless Pinyin by default (requireTones: false) and rejects wrong base spelling', () => {
+    const nihao = { hanzi: '你好', pinyin: 'nǐ hǎo', pinyinNum: 'ni3 hao3', meaning: 'hello' };
+    const zaijian = { hanzi: '再见', pinyin: 'zàijiàn', pinyinNum: 'zai4 jian4', meaning: 'goodbye' };
+    const lv = { hanzi: '绿', pinyin: 'lǜ', pinyinNum: 'lv4', meaning: 'green' };
+    const aiGlasses = { hanzi: 'AI眼镜', pinyin: 'AI yǎnjìng', pinyinNum: 'AI yan3 jing4', meaning: 'AI glasses' };
+
+    expect(validateDictationInput('ni hao', nihao).isValid).toBe(true);
+    expect(validateDictationInput('zai jian', zaijian).isValid).toBe(true);
+    expect(validateDictationInput('lv', lv).isValid).toBe(true);
+    expect(validateDictationInput('AI yanjing', aiGlasses).isValid).toBe(true);
+    expect(validateDictationInput('yanjing', aiGlasses).isValid).toBe(true);
+
+    expect(validateDictationInput('ni hoa', nihao).isValid).toBe(false);
+    expect(validateDictationInput('zai chan', zaijian).isValid).toBe(false);
   });
 
   it('accepts reduplicated neutral final syllable (xie4 xie for 谢谢)', () => {
@@ -294,5 +317,107 @@ describe('resolveSyllableToneHanzi phonotactic & diacritic resolution', () => {
     expect(resolveSyllableToneHanzi('d', 'ei', 3).hanzi).toBe('得');
     expect(resolveSyllableToneHanzi('zh', 'ei', 4).hanzi).toBe('这');
     expect(resolveSyllableToneHanzi('gē', '', 1).hanzi).toBe('哥');
+  });
+});
+
+describe('buildToneChoiceOptions (Spoken Tones & Active Sandhi)', () => {
+  it('renders real spoken sandhi as correct and includes dictionary citation form as citation distractor', () => {
+    const cases = [
+      {
+        word: { hanzi: '你好', pinyin: 'nǐ hǎo', pinyinNum: 'ni3 hao3', meaning: 'hello' },
+        expectedSpoken: 'ní hǎo',
+        expectedCitation: 'nǐ hǎo'
+      },
+      {
+        word: { hanzi: '不是', pinyin: 'bùshì', pinyinNum: 'bu4 shi4', meaning: 'is not' },
+        expectedSpoken: 'búshì',
+        expectedCitation: 'bùshì'
+      },
+      {
+        word: { hanzi: '一样', pinyin: 'yīyàng', pinyinNum: 'yi1 yang4', meaning: 'the same' },
+        expectedSpoken: 'yíyàng',
+        expectedCitation: 'yīyàng'
+      },
+      {
+        word: { hanzi: '一天', pinyin: 'yītiān', pinyinNum: 'yi1 tian1', meaning: 'one day' },
+        expectedSpoken: 'yìtiān',
+        expectedCitation: 'yītiān'
+      }
+    ];
+
+    for (const { word, expectedSpoken, expectedCitation } of cases) {
+      const data = buildToneChoiceOptions(word);
+      expect(data).not.toBeNull();
+      expect(data.isSandhi).toBe(true);
+      expect(data.options).toHaveLength(4);
+      expect(new Set(data.options.map((o) => o.label)).size).toBe(4);
+
+      const correct = data.options.find((o) => o.isCorrect);
+      expect(correct?.label).toBe(expectedSpoken);
+
+      const citation = data.options.find((o) => o.isCitationDistractor);
+      expect(citation?.label).toBe(expectedCitation);
+      expect(citation?.isCorrect).toBe(false);
+    }
+  });
+
+  it('includes an over-applied sandhi distractor for non-sandhi 不/一 exception words', () => {
+    const exceptions = [
+      {
+        word: { hanzi: '不好', pinyin: 'bù hǎo', pinyinNum: 'bu4 hao3', meaning: 'not good' },
+        expectedCorrect: 'bù hǎo',
+        expectedOverapplied: 'bú hǎo'
+      },
+      {
+        word: { hanzi: '一月', pinyin: 'yīyuè', pinyinNum: 'yi1 yue4', meaning: 'January' },
+        expectedCorrect: 'yīyuè',
+        expectedOverapplied: 'yíyuè'
+      },
+      {
+        word: { hanzi: '对不起', pinyin: 'duìbuqǐ', pinyinNum: 'dui4 bu5 qi3', meaning: 'sorry' },
+        expectedCorrect: 'duìbuqǐ',
+        expectedOverapplied: 'duìbúqǐ'
+      }
+    ];
+
+    for (const { word, expectedCorrect, expectedOverapplied } of exceptions) {
+      const data = buildToneChoiceOptions(word);
+      expect(data).not.toBeNull();
+      expect(data.isSandhi).toBe(false);
+      expect(data.options).toHaveLength(4);
+      expect(new Set(data.options.map((o) => o.label)).size).toBe(4);
+
+      const correct = data.options.find((o) => o.isCorrect);
+      expect(correct?.label).toBe(expectedCorrect);
+
+      const overapplied = data.options.find((o) => o.isOverappliedSandhi);
+      expect(overapplied?.label).toBe(expectedOverapplied);
+      expect(overapplied?.isCorrect).toBe(false);
+      expect(typeof overapplied?.exceptionHint).toBe('string');
+      expect(overapplied.exceptionHint.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('handles single-syllable, neutral-tone, hybrid alphanumeric words, and skips pure ASCII acronyms', () => {
+    const single = buildToneChoiceOptions({ hanzi: '水', pinyin: 'shuǐ', pinyinNum: 'shui3', meaning: 'water' });
+    expect(single).not.toBeNull();
+    expect(single.options).toHaveLength(4);
+    expect(new Set(single.options.map((o) => o.label)).size).toBe(4);
+    expect(single.options.find((o) => o.isCorrect)?.label).toBe('shuǐ');
+
+    const neutral = buildToneChoiceOptions({ hanzi: '谢谢', pinyin: 'xièxie', pinyinNum: 'xie4 xie5', meaning: 'thanks' });
+    expect(neutral).not.toBeNull();
+    expect(neutral.options).toHaveLength(4);
+    expect(new Set(neutral.options.map((o) => o.label)).size).toBe(4);
+    expect(neutral.options.find((o) => o.isCorrect)?.label).toBe('xièxie');
+
+    const hybrid = buildToneChoiceOptions({ hanzi: 'AI眼镜', pinyin: 'AI yǎnjìng', pinyinNum: 'AI yan3 jing4', meaning: 'AI glasses' });
+    expect(hybrid).not.toBeNull();
+    expect(hybrid.options).toHaveLength(4);
+    expect(new Set(hybrid.options.map((o) => o.label)).size).toBe(4);
+    expect(hybrid.options.find((o) => o.isCorrect)?.label).toBe('AI yǎnjìng');
+
+    const acronym = buildToneChoiceOptions({ hanzi: 'APP', pinyin: 'APP', pinyinNum: 'APP', meaning: 'mobile app' });
+    expect(acronym).toBeNull();
   });
 });

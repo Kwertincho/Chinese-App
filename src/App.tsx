@@ -2402,7 +2402,7 @@ export default function App() {
     ];
     const recModes = [
       'recognition',
-      'listening',
+      'tone_choice',
       ...(discoveredWordsCount >= 6 ? ['cloze'] : [])
     ];
 
@@ -3515,6 +3515,54 @@ export default function App() {
                     stageId: null,
                     words: drillWords,
                     focusMode: 'dictation'
+                  });
+                } else if (activityType === 'tone_choice') {
+                  const sessionCap = normalizeReviewSessionSize(progress?.reviewSessionSize);
+                  const activeSet = new Set(
+                    activeWords.map((w: any) => String(w?.hanzi || '').trim()).filter(Boolean)
+                  );
+                  const eligibleDiscovered = discoveredWords.filter((w: any) =>
+                    isWordEligibleForReview(w, progress, completedMapHanziSet, customDeckHanziSet)
+                  );
+                  const toneEligiblePool =
+                    eligibleDiscovered.length > 0 ? eligibleDiscovered : discoveredWords;
+                  const activeBucket = fisherYatesShuffle(
+                    toneEligiblePool.filter((w: any) => activeSet.has(String(w?.hanzi || '').trim()))
+                  );
+                  const pastBucket = fisherYatesShuffle(
+                    toneEligiblePool.filter((w: any) => !activeSet.has(String(w?.hanzi || '').trim()))
+                  );
+                  const activeQuota = Math.min(activeBucket.length, Math.ceil(sessionCap * 0.75));
+                  const chosen = [
+                    ...activeBucket.slice(0, activeQuota),
+                    ...pastBucket.slice(0, Math.max(0, sessionCap - activeQuota))
+                  ];
+                  if (chosen.length < sessionCap && activeBucket.length > activeQuota) {
+                    chosen.push(
+                      ...activeBucket.slice(activeQuota, activeQuota + (sessionCap - chosen.length))
+                    );
+                  }
+                  const toneWords = fisherYatesShuffle(chosen.slice(0, sessionCap));
+                  const queue = buildDynamicModalityQueue(
+                    toneWords,
+                    ['tone_choice'],
+                    'Spoken Tones & Sandhi',
+                    activeLessonIndex,
+                    [],
+                    0,
+                    enrichedDiscoveredWords,
+                    generativeReadiness,
+                    { maxSteps: sessionCap }
+                  );
+                  setActiveModal({
+                    type: 'mixed_session',
+                    stageId: null,
+                    sessionConfig: {
+                      title: 'Spoken Tones & Sandhi',
+                      badgeText: `${queue.length} Word${queue.length === 1 ? '' : 's'}`,
+                      xpReward: 25,
+                      queue
+                    }
                   });
                 } else if (activityType === 'speaking_only') {
                   setActiveModal({

@@ -1267,6 +1267,7 @@ export function SmartReviewArenaView({
       'writing',
       'listening',
       'dictation',
+      'tone_choice',
       'speaking',
       'sentence_builder',
       'cloze',
@@ -1410,6 +1411,7 @@ export function SmartReviewArenaView({
         mod.key === 'writing' ||
         mod.key === 'listening' ||
         mod.key === 'dictation' ||
+        mod.key === 'tone_choice' ||
         mod.key === 'speaking' ||
         mod.key === 'sentence_builder' ||
         mod.key === 'cloze'
@@ -1485,6 +1487,7 @@ export function SmartReviewArenaView({
         ? [
             'writing',
             'dictation',
+            'tone_choice',
             'reverse_meaning_mc',
             ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
@@ -1495,6 +1498,7 @@ export function SmartReviewArenaView({
             'reverse_meaning_mc',
             'writing',
             'dictation',
+            'tone_choice',
             ...(canAutoScheduleSpeaking ? ['speaking'] : []),
             ...(isClozeUnlocked ? ['cloze'] : []),
             ...(isSentenceBuilderUnlocked ? ['sentence_builder'] : []),
@@ -2772,10 +2776,23 @@ export function SmartReviewArenaView({
                 className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-left"
               >
                 <span className="text-[10px] font-black uppercase text-emerald-400 block">
-                  Ear Training
+                  Pinyin Dictation
                 </span>
                 <span className="text-xs font-extrabold text-white">
-                  Pinyin / Hanzi Dictation
+                  Pinyin (No Tones) / Hanzi
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onLaunchActivity('tone_choice')}
+                className="game-btn-3d p-3 rounded-xl bg-slate-900 hover:bg-slate-800 border border-amber-400/40 text-left"
+              >
+                <span className="text-[10px] font-black uppercase text-amber-300 block">
+                  Spoken Tones &amp; Sandhi
+                </span>
+                <span className="text-xs font-extrabold text-white">
+                  Audio + Hanzi → Spoken Tones
                 </span>
               </button>
 

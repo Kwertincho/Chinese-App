@@ -20,7 +20,8 @@ import {
   buildDynamicModalityQueue,
   getWordSkillTelemetry,
   buildBossQuestionsForWords,
-  fisherYatesShuffle
+  fisherYatesShuffle,
+  computePostAnswerAutoAdvanceMs
 } from '../utils/mandarinHelpers.js';
 import {
   mineCorpusSentences,
@@ -989,6 +990,55 @@ describe('anti-repetition, current-lesson priority & boss coverage', () => {
     expect(seenSentences.size).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe('computePostAnswerAutoAdvanceMs', () => {
+  it('returns 1600ms for a plain correct answer without explanation', () => {
+    expect(computePostAnswerAutoAdvanceMs({ isCorrect: true })).toBe(1600);
+    expect(
+      computePostAnswerAutoAdvanceMs({
+        isCorrect: true,
+        explanationText: '   ',
+        hasSandhiNote: false,
+        hasSubstantiveExplanation: false
+      })
+    ).toBe(1600);
+  });
+
+  it('scales to 3600–6000ms for a correct answer with a sandhi note or grammar explanation', () => {
+    const withSandhi = computePostAnswerAutoAdvanceMs({
+      isCorrect: true,
+      hasSandhiNote: true,
+      explanationText: 'Tone 3 + Tone 3 shifts the first syllable to Tone 2 in natural speech.'
+    });
+    expect(withSandhi).toBeGreaterThanOrEqual(3600);
+    expect(withSandhi).toBeLessThanOrEqual(6000);
+
+    const withGrammar = computePostAnswerAutoAdvanceMs({
+      isCorrect: true,
+      hasSubstantiveExplanation: true,
+      explanationText: 'Measure word 本 (běn) is used for bound items such as books and magazines.'
+    });
+    expect(withGrammar).toBeGreaterThanOrEqual(3600);
+    expect(withGrammar).toBeLessThanOrEqual(6000);
+  });
+
+  it('gives incorrect answers with long diagnostics more time than plain correct answers and caps at 6000ms', () => {
+    const plainCorrect = computePostAnswerAutoAdvanceMs({ isCorrect: true });
+    const plainWrong = computePostAnswerAutoAdvanceMs({ isCorrect: false });
+    expect(plainWrong).toBe(2600);
+    expect(plainWrong).toBeGreaterThan(plainCorrect);
+
+    const wrongWithLongDiagnostic = computePostAnswerAutoAdvanceMs({
+      isCorrect: false,
+      hasSubstantiveExplanation: true,
+      explanationText:
+        'In Mandarin, time phrases like 明天 (tomorrow) must appear before the verb, and 不 shifts to 2nd tone only before a 4th-tone syllable—never before 1st, 2nd, or 3rd tone syllables.'
+    });
+    expect(wrongWithLongDiagnostic).toBeGreaterThan(plainCorrect);
+    expect(wrongWithLongDiagnostic).toBe(6000);
+  });
+});
+
 
 
 

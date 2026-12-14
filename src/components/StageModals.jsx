@@ -30,6 +30,8 @@ import {
 } from '../data/curriculumData.js';
 import {
   validateDictationInput,
+  deriveWordTonePattern,
+  computePostAnswerAutoAdvanceMs,
   computeSpeechSimilarity,
   getWordMasteryLevel,
   getWordWritingCompletions,
@@ -1677,10 +1679,20 @@ export function AudioSpeechStageModal({
   }, [stepIndex, currentWord.hanzi, speakMandarin, clearFeedbackTimer]);
 
   const scheduleAutoAdvanceIfReady = useCallback(
-    (wasCorrectAnswer, nextDictationDone, nextSpeakingDone, updatedBonusXp, updatedMaxCombo) => {
+    (
+      wasCorrectAnswer,
+      nextDictationDone,
+      nextSpeakingDone,
+      updatedBonusXp,
+      updatedMaxCombo,
+      customDelayMs = null
+    ) => {
       if (!nextDictationDone || !nextSpeakingDone) return;
       clearFeedbackTimer();
-      const delayMs = wasCorrectAnswer ? 1400 : 1800;
+      const delayMs =
+        typeof customDelayMs === 'number' && Number.isFinite(customDelayMs)
+          ? customDelayMs
+          : computePostAnswerAutoAdvanceMs({ isCorrect: Boolean(wasCorrectAnswer) });
       pendingAdvancePayloadRef.current = { updatedBonusXp, updatedMaxCombo, delayMs };
       feedbackTimerRef.current = setTimeout(() => {
         advanceAudioSpeechNow(updatedBonusXp, updatedMaxCombo);
@@ -1721,7 +1733,7 @@ export function AudioSpeechStageModal({
       const { updatedBonusXp, updatedMaxCombo, delayMs } = pendingAdvancePayloadRef.current;
       feedbackTimerRef.current = setTimeout(() => {
         advanceAudioSpeechNow(updatedBonusXp, updatedMaxCombo);
-      }, delayMs || 1400);
+      }, Math.min(2600, delayMs || 2200));
     }
   }, [isInspectingExample, clearFeedbackTimer, advanceAudioSpeechNow]);
 
@@ -1733,7 +1745,8 @@ export function AudioSpeechStageModal({
       dictationInput,
       currentWord,
       dictationSubMode,
-      masteryLevel
+      masteryLevel,
+      { requireTones: false }
     );
     setDictationResult(res);
     setDictationSubmitted(true);
@@ -1767,8 +1780,18 @@ export function AudioSpeechStageModal({
       setTimeout(() => setDictationAnim('idle'), 450);
     }
 
+    const wordPattern = deriveWordTonePattern(currentWord);
+    const delayMs = computePostAnswerAutoAdvanceMs({
+      isCorrect: Boolean(res.isValid),
+      hasSandhiNote: Boolean(wordPattern?.isSandhi),
+      explanationText: !res.isValid
+        ? res.feedback || ''
+        : wordPattern?.isSandhi
+        ? wordPattern.detailNote || ''
+        : ''
+    });
     const speakingAlreadyDone = !showSpeaking || speakingSkipped || speakingEvaluated;
-    scheduleAutoAdvanceIfReady(res.isValid, true, speakingAlreadyDone, nextBonus, nextMax);
+    scheduleAutoAdvanceIfReady(res.isValid, true, speakingAlreadyDone, nextBonus, nextMax, delayMs);
   };
 
   const handleStartSpeechRecognition = () => {
@@ -1841,8 +1864,21 @@ export function AudioSpeechStageModal({
           liveRecordSkillEvent?.(liveWord, 'speaking', { mistakesDelta: 1, completionsDelta: 0 });
         }
 
+        const liveWordPattern = deriveWordTonePattern(liveWord);
+        const showSandhiOnCard = Boolean(
+          liveShowDictation && liveDictationSubmitted && liveWordPattern?.isSandhi
+        );
+        const delayMs = computePostAnswerAutoAdvanceMs({
+          isCorrect: isPass,
+          hasSandhiNote: showSandhiOnCard,
+          explanationText: !isPass
+            ? computed.feedback || ''
+            : showSandhiOnCard
+            ? liveWordPattern.detailNote || ''
+            : ''
+        });
         const dictationAlreadyDone = !liveShowDictation || liveDictationSubmitted;
-        liveScheduleAdvance(isPass, dictationAlreadyDone, true, nextBonus, nextMax);
+        liveScheduleAdvance(isPass, dictationAlreadyDone, true, nextBonus, nextMax, delayMs);
       };
 
       recognition.onerror = (event) => {
@@ -1961,10 +1997,10 @@ export function AudioSpeechStageModal({
           title={
             initialFocusMode === 'dictation'
               ? isMasteryTrial
-                ? 'Listening • Trial 3/3'
+                ? 'Pinyin Dictation • Trial 3/3'
                 : isRun2OrHigher
-                ? 'Listening • Run 2/3'
-                : 'Listening (Dictation)'
+                ? 'Pinyin Dictation • Run 2/3'
+                : 'Pinyin Dictation'
               : initialFocusMode === 'speaking'
               ? isMasteryTrial
                 ? 'Speaking • Trial 3/3'
@@ -2009,9 +2045,7 @@ export function AudioSpeechStageModal({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 shrink-0">
                   <Headphones className="w-3 h-3" />
-                  <span>
-                    {masteryLevel >= 7 ? 'Lv.7+ Strict Dictation' : 'Listening (Dictation)'}
-                  </span>
+                  <span>Pinyin Dictation</span>
                 </span>
                 <span className="font-clarity text-[15px] font-semibold text-slate-300 truncate">
                   Meaning:{' '}
@@ -2085,7 +2119,7 @@ export function AudioSpeechStageModal({
                     onChange={(e) => setDictationInput(e.target.value)}
                     placeholder={
                       dictationSubMode === 'pinyin'
-                        ? 'e.g. nǐ hǎo or ni3 hao3 (tones required)'
+                        ? 'e.g. ni hao (tones optional — use v for ü)'
                         : 'Type Chinese characters (e.g. 你好)'
                     }
                     className={`flex-1 bg-slate-950 border rounded-xl px-3.5 py-2.5 text-xs font-bold text-white placeholder:text-slate-500 outline-none ${
@@ -2107,12 +2141,14 @@ export function AudioSpeechStageModal({
 
                 <p className="text-[11px] text-slate-400">
                   {dictationSubMode === 'pinyin'
-                    ? 'Tones required: use tone marks (nǐ hǎo) or tone numbers (ni3 hao3). Sandhi & neutral tones accepted.'
+                    ? 'Type the Pinyin spelling of what you hear — tones are optional (use v for ü).'
                     : `${currentWord.chars?.length || Array.from(currentWord.hanzi || '').length} character(s) — Meaning: ${extractPrimaryMeaning(currentWord.meaning || currentWord.english || '')}`}
                 </p>
               </form>
 
-              {dictationResult && (
+              {dictationResult && (() => {
+                const dictationTonePattern = deriveWordTonePattern(currentWord);
+                return (
                 <motion.div
                   initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -2133,12 +2169,17 @@ export function AudioSpeechStageModal({
                   </div>
 
                   {/* Chao Tone Contour Visualizer & Sandhi Hint on Listening Feedback */}
-                  <div className="pt-1 border-t border-white/10">
+                  <div className="pt-1 border-t border-white/10 space-y-1.5">
                     <ChaoToneVisualizer
                       pinyin={currentWord.pinyin}
                       hanzi={currentWord.hanzi}
                       compact
                     />
+                    {dictationTonePattern?.isSandhi && (
+                      <p className="font-clarity text-[11px] text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-lg px-2.5 py-1.5">
+                        <span className="font-extrabold">⚡ Spoken Sandhi:</span> {dictationTonePattern.detailNote}
+                      </p>
+                    )}
                   </div>
 
                   {currentWord.exampleHanzi && (
@@ -2159,7 +2200,8 @@ export function AudioSpeechStageModal({
                     </div>
                   )}
                 </motion.div>
-              )}
+                );
+              })()}
             </div>
           )}
 
@@ -2567,7 +2609,7 @@ export function BossChallengeModal({
       const nextHeartsVal = pendingNextHeartsRef.current;
       feedbackTimerRef.current = setTimeout(() => {
         advanceBossTurnNow(nextHeartsVal);
-      }, 1400);
+      }, 2200);
     }
   }, [isInspectingExample, status, isAnswered, clearFeedbackTimer, advanceBossTurnNow]);
 
@@ -2605,7 +2647,12 @@ export function BossChallengeModal({
       setSelectedOptionId('timeout');
       const nextHearts = hearts - 1;
       setHearts(nextHearts);
-      scheduleBossTurnAdvance(1800, nextHearts);
+      const timeoutDelayMs = computePostAnswerAutoAdvanceMs({
+        isCorrect: false,
+        explanationText: currentQuestion?.explanation || '',
+        hasSubstantiveExplanation: Boolean(currentQuestion?.explanation)
+      });
+      scheduleBossTurnAdvance(timeoutDelayMs, nextHearts);
       return;
     }
 
@@ -2644,6 +2691,12 @@ export function BossChallengeModal({
         ? 'cloze'
         : 'meaning_mc';
 
+    const turnDelayMs = computePostAnswerAutoAdvanceMs({
+      isCorrect: Boolean(option?.isCorrect),
+      explanationText: currentQuestion?.explanation || '',
+      hasSubstantiveExplanation: Boolean(!option?.isCorrect && currentQuestion?.explanation)
+    });
+
     if (option.isCorrect) {
       speakMandarin(currentQuestion.speechText, 1.0);
       setBossHp((prev) => Math.max(0, prev - 1));
@@ -2668,7 +2721,7 @@ export function BossChallengeModal({
       setCorrectWordIds((prev) =>
         prev.includes(currentQuestion.wordId) ? prev : [...prev, currentQuestion.wordId]
       );
-      scheduleBossTurnAdvance(1400, hearts);
+      scheduleBossTurnAdvance(turnDelayMs, hearts);
     } else {
       soundFX.playMistake();
       setCombo(0);
@@ -2682,7 +2735,7 @@ export function BossChallengeModal({
 
       const nextHearts = hearts - 1;
       setHearts(nextHearts);
-      scheduleBossTurnAdvance(1800, nextHearts);
+      scheduleBossTurnAdvance(turnDelayMs, nextHearts);
     }
   };
 
